@@ -34,6 +34,13 @@
 #include "vision/PitchModel.hpp"
 #include "vision/TrackKeyframeEditor.hpp"
 #include "vision/TurfSegmentation.hpp"
+#include "telestration/SceneGraph.hpp"
+#include "telestration/objects/ArrowPathObject.hpp"
+#include "telestration/objects/OffsideLineObject.hpp"
+#include "telestration/objects/PlayerRingObject.hpp"
+#include "telestration/objects/SpotlightObject.hpp"
+#include "render/FrameCompositor.hpp"
+#include "render/ShaderLibrary.hpp"
 #include "ui/AppShell.hpp"
 
 #include <opencv2/imgproc.hpp>
@@ -1782,6 +1789,83 @@ int runSmokeUi(
         all_ok = false;
     }
 
+    // Verify all 5 GLSL 3.30 Core shaders compile and 4-pass FrameCompositor renders with GL_NO_ERROR.
+    bool compositor_4pass_ok = false;
+    {
+        ShaderLibrary comp_shaders;
+        comp_shaders.initialize(paths.assetsDir() / L"shaders");
+        FrameCompositor compositor;
+        if (compositor.initialize(comp_shaders).ok()) {
+            constexpr int kCW = 320;
+            constexpr int kCH = 180;
+            std::vector<uint8_t> y_plane(static_cast<size_t>(kCW * kCH), 115);
+            std::vector<uint8_t> u_plane(static_cast<size_t>((kCW / 2) * (kCH / 2)), 96);
+            std::vector<uint8_t> v_plane(static_cast<size_t>((kCW / 2) * (kCH / 2)), 104);
+
+            CompositorVideoInput vid;
+            vid.width = kCW;
+            vid.height = kCH;
+            vid.pixel_format = 1; // YUV420P
+            vid.color_space = 1;  // BT.709
+            vid.full_range = 0;
+            vid.plane_y = y_plane.data();
+            vid.plane_u = u_plane.data();
+            vid.plane_v = v_plane.data();
+            vid.stride_y = kCW;
+            vid.stride_u = kCW / 2;
+            vid.stride_v = kCW / 2;
+
+            const vision::PitchModel pitch = vision::PitchModel::createFifa105x68();
+            const Mat3x3 H_p2i = makeVisionSelfTestHomography(kCW, kCH, 0.0);
+            const auto H_i2p = vision::HomographySolver::invert(H_p2i);
+
+            telestration::SceneGraph sg;
+            sg.scene().mode = telestration::DrawMode::Hybrid3D;
+            sg.scene().turf_key_enabled = true;
+
+            auto ring = std::make_unique<telestration::PlayerRingObject>();
+            ring->id = "smoke_ring";
+            sg.addObject(std::move(ring));
+
+            auto spot = std::make_unique<telestration::SpotlightObject>();
+            spot->id = "smoke_spot";
+            sg.addObject(std::move(spot));
+
+            auto arrow = std::make_unique<telestration::ArrowPathObject>();
+            arrow->id = "smoke_arrow";
+            sg.addObject(std::move(arrow));
+
+            auto offside = std::make_unique<telestration::OffsideLineObject>();
+            offside->id = "smoke_offside";
+            sg.addObject(std::move(offside));
+
+            telestration::EvaluationContext eval_ctx;
+            eval_ctx.scene_mode = telestration::DrawMode::Hybrid3D;
+            eval_ctx.video_width = kCW;
+            eval_ctx.video_height = kCH;
+            eval_ctx.H_pitch_to_img = &H_p2i;
+            eval_ctx.H_img_to_pitch = H_i2p.has_value() ? &(*H_i2p) : nullptr;
+            eval_ctx.pitch = &pitch;
+
+            CompositorOptions opts;
+            opts.turf_keying_enabled = true;
+            const auto r_key_on = compositor.renderFrame(vid, &sg, 1000, eval_ctx, opts);
+
+            opts.turf_keying_enabled = false;
+            const auto r_key_off = compositor.renderFrame(vid, &sg, 1000, eval_ctx, opts);
+
+            compositor_4pass_ok =
+                r_key_on.ok() && r_key_off.ok() &&
+                compositor.outputTextureId() != 0 &&
+                (glGetError() == GL_NO_ERROR);
+            compositor.shutdown();
+        }
+        comp_shaders.clear();
+    }
+    if (!compositor_4pass_ok) {
+        all_ok = false;
+    }
+
     shell.closeProject();
     shell.shutdown();
     std::filesystem::remove_all(smoke_proj_dir, ec);
@@ -1801,7 +1885,8 @@ int runSmokeUi(
         " workspaces=4 settings_tab05=ok lineup=ok i18n=" + (i18n_keys_ok ? "ok" : "fail") +
         " themes=dark/light/dark langs=id/en/id logo_tex=" +
         (logo_ok ? "ok" : "missing") +
-        " yuv_shader_fbo=" + (shader_fbo_ok ? "ok" : "fail") + ")"
+        " yuv_shader_fbo=" + (shader_fbo_ok ? "ok" : "fail") +
+        " compositor_4pass=" + (compositor_4pass_ok ? "ok" : "fail") + ")"
     );
 
     nlohmann::json summary = {
@@ -1818,6 +1903,7 @@ int runSmokeUi(
             {"i18n_tagging_keys_ok", i18n_keys_ok},
             {"logo_texture_loaded", logo_ok},
             {"yuv_shader_fbo_ready", shader_fbo_ok},
+            {"compositor_4pass_ok", compositor_4pass_ok},
             {"temp_cleanup_ok", cleanup_ok}
         }}
     };

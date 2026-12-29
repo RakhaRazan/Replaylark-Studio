@@ -84,6 +84,17 @@ add_library(ReplaylarkCoreLib STATIC
     src/vision/TurfSegmentation.cpp
     src/vision/ClassicalTracker.cpp
     src/vision/TrackKeyframeEditor.cpp
+    src/telestration/AnimationEvaluator.cpp
+    src/telestration/SnappingGuides.cpp
+    src/telestration/SceneGraph.cpp
+    src/telestration/objects/PlayerRingObject.cpp
+    src/telestration/objects/SpotlightObject.cpp
+    src/telestration/objects/ArrowPathObject.cpp
+    src/telestration/objects/ZonePolygonObject.cpp
+    src/telestration/objects/RulerMeasureObject.cpp
+    src/telestration/objects/OffsideLineObject.cpp
+    src/telestration/objects/ConnectedLineObject.cpp
+    src/telestration/objects/TextCalloutObject.cpp
 )
 
 replaylark_apply_common_options(ReplaylarkCoreLib)
@@ -143,6 +154,7 @@ add_executable(ReplaylarkCore WIN32
     src/main.cpp
     src/render/GlContextManager.cpp
     src/render/ShaderLibrary.cpp
+    src/render/FrameCompositor.cpp
     src/ui/ThemeManager.cpp
     src/ui/HardwareStatusBar.cpp
     src/ui/StudioSettingsModal.cpp
@@ -283,6 +295,23 @@ add_test(
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 )
 
-set_tests_properties(test_coding_board_xml test_packet_index_vfr test_tagging_engine test_homography_accuracy PROPERTIES
+add_executable(test_telestration_scene
+    tests/test_telestration_scene.cpp
+)
+
+replaylark_apply_common_options(test_telestration_scene)
+
+target_link_libraries(test_telestration_scene PRIVATE
+    ReplaylarkCoreLib
+    GTest::gtest_main
+)
+
+add_test(
+    NAME test_telestration_scene
+    COMMAND test_telestration_scene
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+)
+
+set_tests_properties(test_coding_board_xml test_packet_index_vfr test_tagging_engine test_homography_accuracy test_telestration_scene PROPERTIES
     ENVIRONMENT "PATH=${CMAKE_SOURCE_DIR}/runtime;$ENV{PATH}"
 )
