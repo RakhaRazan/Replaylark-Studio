@@ -75,6 +75,7 @@ add_library(ReplaylarkCoreLib STATIC
     src/media/VideoDecoder.cpp
     src/media/AudioDecoder.cpp
     src/media/AudioEngine.cpp
+    src/media/VoiceOverRecorder.cpp
     src/media/ProxyGenerator.cpp
     src/media/ThumbnailStripGen.cpp
     src/vision/PitchModel.cpp
@@ -95,6 +96,10 @@ add_library(ReplaylarkCoreLib STATIC
     src/telestration/objects/OffsideLineObject.cpp
     src/telestration/objects/ConnectedLineObject.cpp
     src/telestration/objects/TextCalloutObject.cpp
+    src/timeline/SequenceModel.cpp
+    src/timeline/TimeRemapper.cpp
+    src/timeline/TimelineOperations.cpp
+    src/timeline/TitleCardBuilder.cpp
 )
 
 replaylark_apply_common_options(ReplaylarkCoreLib)
@@ -314,6 +319,23 @@ add_test(
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 )
 
-set_tests_properties(test_coding_board_xml test_packet_index_vfr test_tagging_engine test_homography_accuracy test_telestration_scene PROPERTIES
+add_executable(test_time_remapper_stopframe
+    tests/test_time_remapper_stopframe.cpp
+)
+
+replaylark_apply_common_options(test_time_remapper_stopframe)
+
+target_link_libraries(test_time_remapper_stopframe PRIVATE
+    ReplaylarkCoreLib
+    GTest::gtest_main
+)
+
+add_test(
+    NAME test_time_remapper_stopframe
+    COMMAND test_time_remapper_stopframe
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+)
+
+set_tests_properties(test_coding_board_xml test_packet_index_vfr test_tagging_engine test_homography_accuracy test_telestration_scene test_time_remapper_stopframe PROPERTIES
     ENVIRONMENT "PATH=${CMAKE_SOURCE_DIR}/runtime;$ENV{PATH}"
 )
