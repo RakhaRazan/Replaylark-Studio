@@ -85,6 +85,9 @@ public:
         TimecodeMs snap_threshold_ms = kDefaultSnapThresholdMs
     ) noexcept;
 
+    // Inserts a new strip onto the sequence via CommandStack (undoable + persisted).
+    Result<std::string> insertStrip(TimelineStrip strip, std::string label = "Insert Strip");
+
     // Shared undoable commit helper used by TimelineOperations and TitleCardBuilder.
     static Result<void> commitSequenceMutation(
         SequenceModel& model,

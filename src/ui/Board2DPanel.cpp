@@ -1,0 +1,1464 @@
+#include "ui/Board2DPanel.hpp"
+
+#include <imgui.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+namespace replaylark {
+
+namespace {
+
+constexpr float kPi = 3.14159265358979323846f;
+
+void pushAccentButton(const ThemePalette& pal) {
+    ImGui::PushStyleColor(ImGuiCol_Button, pal.accent);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal.accent_hover);
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, pal.accent_active);
+    ImGui::PushStyleColor(ImGuiCol_Text, pal.accent_text);
+}
+
+void popAccentButton() {
+    ImGui::PopStyleColor(4);
+}
+
+ImVec2 toIm(Vec2 p) noexcept {
+    return ImVec2(p.x, p.y);
+}
+
+void drawDashedPolylineImGui(
+    ImDrawList* dl,
+    const std::vector<Vec2>& pts,
+    ImU32 col,
+    float thickness,
+    float dash_len,
+    float gap_len
+) {
+    if (pts.size() < 2) {
+        return;
+    }
+    const float cycle = std::max(2.0f, dash_len + gap_len);
+    float dist_acc = 0.0f;
+    for (size_t i = 0; i + 1 < pts.size(); ++i) {
+        const Vec2 a = pts[i];
+        const Vec2 b = pts[i + 1];
+        const float dx = b.x - a.x;
+        const float dy = b.y - a.y;
+        const float seg_len = std::hypot(dx, dy);
+        if (seg_len < 0.5f) {
+            continue;
+        }
+        const float ux = dx / seg_len;
+        const float uy = dy / seg_len;
+        float pos = 0.0f;
+        while (pos < seg_len) {
+            const float phase = std::fmod(dist_acc, cycle);
+            if (phase < dash_len) {
+                const float draw_len = std::min(dash_len - phase, seg_len - pos);
+                dl->AddLine(
+                    ImVec2(a.x + ux * pos, a.y + uy * pos),
+                    ImVec2(a.x + ux * (pos + draw_len), a.y + uy * (pos + draw_len)),
+                    col,
+                    thickness
+                );
+                pos += draw_len;
+                dist_acc += draw_len;
+            } else {
+                const float skip_len = std::min(cycle - phase, seg_len - pos);
+                pos += skip_len;
+                dist_acc += skip_len;
+            }
+        }
+    }
+}
+
+void drawArrowHeadImGui(
+    ImDrawList* dl,
+    Vec2 from,
+    Vec2 tip,
+    ImU32 col,
+    float head_len
+) {
+    const float dx = tip.x - from.x;
+    const float dy = tip.y - from.y;
+    const float len = std::hypot(dx, dy);
+    if (len < 1.0f) {
+        return;
+    }
+    const float ux = dx / len;
+    const float uy = dy / len;
+    const float px = -uy;
+    const float py = ux;
+    const float hw = head_len * 0.44f;
+    const Vec2 base{tip.x - ux * head_len, tip.y - uy * head_len};
+    dl->AddTriangleFilled(
+        toIm(tip),
+        ImVec2(base.x + px * hw, base.y + py * hw),
+        ImVec2(base.x - px * hw, base.y - py * hw),
+        col
+    );
+}
+
+void copyStringToBuf(const std::string& src, char* dst, size_t dst_size) noexcept {
+    if (dst == nullptr || dst_size == 0) {
+        return;
+    }
+    const size_t n = std::min(src.size(), dst_size - 1);
+    if (n > 0) {
+        std::memcpy(dst, src.data(), n);
+    }
+    dst[n] = '\0';
+}
+
+Vec2 clampPitchPos(Vec2 p, float len_m, float wid_m, float margin_m = 0.8f) noexcept {
+    const float mx = std::min(margin_m, len_m * 0.2f);
+    const float my = std::min(margin_m, wid_m * 0.2f);
+    return Vec2{
+        std::clamp(p.x, mx, std::max(mx, len_m - mx)),
+        std::clamp(p.y, my, std::max(my, wid_m - my))
+    };
+}
+
+} // namespace
+
+void Board2DPanel::resetSelection() noexcept {
+    selected_token_id_.clear();
+    selected_ann_id_.clear();
+    ball_selected_ = false;
+    drag_mode_ = DragMode::None;
+}
+
+void Board2DPanel::stopPlayback() noexcept {
+    is_playing_ = false;
+    playhead_ms_ = 0;
+}
+
+std::string Board2DPanel::colorFloat3ToHex(const float rgb[3]) {
+    const int r = std::clamp(static_cast<int>(std::lround(rgb[0] * 255.0f)), 0, 255);
+    const int g = std::clamp(static_cast<int>(std::lround(rgb[1] * 255.0f)), 0, 255);
+    const int b = std::clamp(static_cast<int>(std::lround(rgb[2] * 255.0f)), 0, 255);
+    char buf[16] = {};
+    std::snprintf(buf, sizeof(buf), "#%02X%02X%02X", r, g, b);
+    return std::string(buf);
+}
+
+void Board2DPanel::hexToColorFloat3(const std::string& hex, float out_rgb[3]) noexcept {
+    const ImVec4 c = ThemeManager::parseHexColor(hex, ImVec4(0.2f, 0.12f, 0.54f, 1.0f));
+    out_rgb[0] = c.x;
+    out_rgb[1] = c.y;
+    out_rgb[2] = c.z;
+}
+
+void Board2DPanel::drawPitchVectorImGui(
+    ImDrawList* dl,
+    const board2d::BoardPitchRect& rect,
+    board2d::PitchMode mode,
+    const ThemePalette& pal,
+    bool is_mini_preview
+) {
+    const float L = rect.pitch_length_m;
+    const float W = rect.pitch_width_m;
+    const ImU32 line_col = ThemePalette::toU32(pal.pitch_lines);
+    const float lw = is_mini_preview ? 1.0f : 1.75f;
+
+    // Domain pitch grass with subtle alternating mowed stripes.
+    const ImVec4 base_grass = pal.pitch_grass;
+    const ImVec4 stripe_grass(
+        std::max(0.0f, base_grass.x - 0.03f),
+        std::max(0.0f, base_grass.y - 0.04f),
+        std::max(0.0f, base_grass.z - 0.02f),
+        1.0f
+    );
+    const ImU32 grass_a = ThemePalette::toU32(base_grass);
+    const ImU32 grass_b = ThemePalette::toU32(stripe_grass);
+
+    const int stripes = is_mini_preview ? 6 : (mode == board2d::PitchMode::HalfPitch ? 6 : 10);
+    for (int i = 0; i < stripes; ++i) {
+        const float x0 = (static_cast<float>(i) / static_cast<float>(stripes)) * L;
+        const float x1 = (static_cast<float>(i + 1) / static_cast<float>(stripes)) * L;
+        const Vec2 p0 = rect.pitchToPixel({x0, 0.0f});
+        const Vec2 p1 = rect.pitchToPixel({x1, W});
+        dl->AddRectFilled(
+            ImVec2(std::min(p0.x, p1.x), std::min(p0.y, p1.y)),
+            ImVec2(std::max(p0.x, p1.x), std::max(p0.y, p1.y)),
+            (i % 2 == 0) ? grass_a : grass_b
+        );
+    }
+
+    auto lineM = [&](Vec2 a, Vec2 b) {
+        dl->AddLine(toIm(rect.pitchToPixel(a)), toIm(rect.pitchToPixel(b)), line_col, lw);
+    };
+    auto rectM = [&](float x0, float y0, float x1, float y1) {
+        lineM({x0, y0}, {x1, y0});
+        lineM({x1, y0}, {x1, y1});
+        lineM({x1, y1}, {x0, y1});
+        lineM({x0, y1}, {x0, y0});
+    };
+
+    rectM(0.0f, 0.0f, L, W);
+
+    if (mode == board2d::PitchMode::HalfPitch) {
+        const float cy = W * 0.5f;
+        rectM(L - 16.5f, cy - 20.16f, L, cy + 20.16f);
+        if (!is_mini_preview) {
+            rectM(L - 5.5f, cy - 9.16f, L, cy + 9.16f);
+            dl->AddCircleFilled(toIm(rect.pitchToPixel({L - 11.0f, cy})), 2.8f, line_col);
+            rectM(L, cy - 3.66f, L + 1.8f, cy + 3.66f);
+        }
+        return;
+    }
+
+    const float cx = L * 0.5f;
+    const float cy = W * 0.5f;
+    lineM({cx, 0.0f}, {cx, W});
+
+    const float cc_r = (mode == board2d::PitchMode::Futsal) ? 3.0f
+                     : (mode == board2d::PitchMode::MiniSoccer) ? 6.0f
+                     : 9.15f;
+    dl->AddCircle(
+        toIm(rect.pitchToPixel({cx, cy})),
+        std::max(3.0f, rect.metersToPixels(cc_r)),
+        line_col,
+        is_mini_preview ? 16 : 40,
+        lw
+    );
+
+    const float pa_d = (mode == board2d::PitchMode::Futsal) ? 6.0f
+                     : (mode == board2d::PitchMode::MiniSoccer) ? 10.0f
+                     : 16.5f;
+    const float pa_w = (mode == board2d::PitchMode::Futsal) ? 12.0f
+                     : (mode == board2d::PitchMode::MiniSoccer) ? 22.0f
+                     : 40.32f;
+    rectM(0.0f, cy - pa_w * 0.5f, pa_d, cy + pa_w * 0.5f);
+    rectM(L - pa_d, cy - pa_w * 0.5f, L, cy + pa_w * 0.5f);
+
+    if (!is_mini_preview) {
+        dl->AddCircleFilled(toIm(rect.pitchToPixel({cx, cy})), 3.0f, line_col);
+        const float ga_d = (mode == board2d::PitchMode::Futsal) ? 0.0f
+                         : (mode == board2d::PitchMode::MiniSoccer) ? 3.5f
+                         : 5.5f;
+        const float ga_w = (mode == board2d::PitchMode::Futsal) ? 0.0f
+                         : (mode == board2d::PitchMode::MiniSoccer) ? 10.0f
+                         : 18.32f;
+        if (ga_d > 0.0f) {
+            rectM(0.0f, cy - ga_w * 0.5f, ga_d, cy + ga_w * 0.5f);
+            rectM(L - ga_d, cy - ga_w * 0.5f, L, cy + ga_w * 0.5f);
+        }
+        const float p_spot = (mode == board2d::PitchMode::Futsal) ? 6.0f
+                           : (mode == board2d::PitchMode::MiniSoccer) ? 8.0f
+                           : 11.0f;
+        dl->AddCircleFilled(toIm(rect.pitchToPixel({p_spot, cy})), 2.8f, line_col);
+        dl->AddCircleFilled(toIm(rect.pitchToPixel({L - p_spot, cy})), 2.8f, line_col);
+
+        const float goal_w = (mode == board2d::PitchMode::Futsal) ? 3.0f
+                           : (mode == board2d::PitchMode::MiniSoccer) ? 5.0f
+                           : 7.32f;
+        const float gd = std::max(1.0f, L * 0.018f);
+        rectM(-gd, cy - goal_w * 0.5f, 0.0f, cy + goal_w * 0.5f);
+        rectM(L, cy - goal_w * 0.5f, L + gd, cy + goal_w * 0.5f);
+    }
+}
+
+void Board2DPanel::drawFrameStateImGui(
+    ImDrawList* dl,
+    const board2d::BoardPitchRect& rect,
+    const board2d::BoardFrameState& state,
+    const ThemePalette& pal,
+    const std::string& selected_token_id,
+    const std::string& selected_ann_id,
+    bool ball_selected,
+    bool is_mini_preview
+) {
+    drawPitchVectorImGui(dl, rect, state.pitch_mode, pal, is_mini_preview);
+
+    const float scale_ref = std::min(rect.w, rect.h);
+    const float stroke_w = is_mini_preview ? 1.2f : std::max(2.2f, scale_ref * 0.0055f);
+
+    // 1. Zones underneath everything.
+    for (const auto& ann : state.annotations) {
+        if (ann.type != board2d::BoardAnnotationType::ZonePolygon || ann.points_m.size() < 3) {
+            continue;
+        }
+        ImVec4 col_v = ThemeManager::parseHexColor(ann.color_hex, pal.accent);
+        const ImU32 stroke_col = ThemePalette::toU32(col_v);
+        col_v.w = std::clamp(ann.opacity, 0.08f, 0.75f);
+        const ImU32 fill_col = ThemePalette::toU32(col_v);
+
+        std::vector<ImVec2> pts;
+        pts.reserve(ann.points_m.size());
+        for (const auto& pm : ann.points_m) {
+            pts.push_back(toIm(rect.pitchToPixel(pm)));
+        }
+        dl->AddConvexPolyFilled(pts.data(), static_cast<int>(pts.size()), fill_col);
+        dl->AddPolyline(pts.data(), static_cast<int>(pts.size()), stroke_col, ImDrawFlags_Closed, stroke_w);
+    }
+
+    // 2. Arrows, formation lines, and text callouts.
+    for (const auto& ann : state.annotations) {
+        const ImVec4 col_v = ThemeManager::parseHexColor(ann.color_hex, pal.warning);
+        const ImU32 col = ThemePalette::toU32(col_v);
+        const bool is_sel = (!is_mini_preview && ann.id == selected_ann_id);
+        const float w_use = is_sel ? stroke_w + 1.5f : stroke_w;
+
+        if (ann.type == board2d::BoardAnnotationType::ConnectedLine && ann.points_m.size() >= 2) {
+            std::vector<Vec2> px_pts;
+            px_pts.reserve(ann.points_m.size());
+            for (const auto& pm : ann.points_m) {
+                px_pts.push_back(rect.pitchToPixel(pm));
+            }
+            if (ann.dashed) {
+                drawDashedPolylineImGui(dl, px_pts, col, w_use, 10.0f, 7.0f);
+            } else {
+                for (size_t i = 0; i + 1 < px_pts.size(); ++i) {
+                    dl->AddLine(toIm(px_pts[i]), toIm(px_pts[i + 1]), col, w_use);
+                }
+            }
+        } else if (ann.type == board2d::BoardAnnotationType::ArrowPath && ann.points_m.size() >= 2) {
+            const Vec2 p0 = rect.pitchToPixel(ann.points_m.front());
+            const Vec2 p1 = rect.pitchToPixel(ann.points_m.back());
+            std::vector<Vec2> curve_pts;
+            if (ann.curve_ctrl.has_value()) {
+                const Vec2 c = rect.pitchToPixel(*ann.curve_ctrl);
+                constexpr int kSegs = 20;
+                for (int i = 0; i <= kSegs; ++i) {
+                    curve_pts.push_back(board2d::BoardAnimator::evaluateQuadraticBezier(
+                        p0, c, p1, static_cast<float>(i) / static_cast<float>(kSegs)
+                    ));
+                }
+            } else {
+                curve_pts = {p0, p1};
+            }
+            if (ann.dashed) {
+                drawDashedPolylineImGui(dl, curve_pts, col, w_use, 10.0f, 7.0f);
+            } else {
+                for (size_t i = 0; i + 1 < curve_pts.size(); ++i) {
+                    dl->AddLine(toIm(curve_pts[i]), toIm(curve_pts[i + 1]), col, w_use);
+                }
+            }
+            const Vec2 dir_from = curve_pts.size() >= 2 ? curve_pts[curve_pts.size() - 2] : p0;
+            drawArrowHeadImGui(dl, dir_from, curve_pts.back(), col, is_mini_preview ? 5.0f : 12.0f);
+        } else if (!is_mini_preview && ann.type == board2d::BoardAnnotationType::TextCallout &&
+                   !ann.points_m.empty() && !ann.text.empty()) {
+            const Vec2 anchor = rect.pitchToPixel(ann.points_m.front());
+            const ImVec2 tsz = ImGui::CalcTextSize(ann.text.c_str());
+            const ImVec2 tl(anchor.x - tsz.x * 0.5f - 7.0f, anchor.y - tsz.y * 0.5f - 4.0f);
+            const ImVec2 br(anchor.x + tsz.x * 0.5f + 7.0f, anchor.y + tsz.y * 0.5f + 4.0f);
+            dl->AddRectFilled(tl, br, ThemePalette::toU32(pal.panel), 4.0f);
+            dl->AddRect(tl, br, col, 4.0f, 0, is_sel ? 2.0f : 1.0f);
+            dl->AddText(ImVec2(tl.x + 7.0f, tl.y + 4.0f), ThemePalette::toU32(pal.ink), ann.text.c_str());
+        }
+    }
+
+    // 3. Player tokens (domain team kit colors).
+    const float token_r = is_mini_preview ? 3.2f : std::clamp(scale_ref * 0.029f, 11.0f, 20.0f);
+    const ImU32 home_fill = ThemePalette::toU32(ThemeManager::parseHexColor(state.home_color_hex, pal.accent));
+    const ImU32 home_txt = ThemePalette::toU32(ThemeManager::parseHexColor(state.home_text_hex, pal.accent_text));
+    const ImU32 away_fill = ThemePalette::toU32(ThemeManager::parseHexColor(state.away_color_hex, pal.negative));
+    const ImU32 away_txt = ThemePalette::toU32(ThemeManager::parseHexColor(state.away_text_hex, pal.accent_text));
+    const ImU32 rim_col = ThemePalette::toU32(pal.pitch_lines);
+    const ImU32 sel_ring = ThemePalette::toU32(pal.accent);
+
+    for (const auto& pl : state.players) {
+        const Vec2 c = rect.pitchToPixel({pl.x_m, pl.y_m});
+        const ImU32 fill = (pl.team == board2d::TeamSide::Home) ? home_fill : away_fill;
+        const ImU32 txt = (pl.team == board2d::TeamSide::Home) ? home_txt : away_txt;
+
+        if (!is_mini_preview && pl.id == selected_token_id) {
+            dl->AddCircle(toIm(c), token_r + 4.0f, sel_ring, 28, 2.5f);
+        }
+        dl->AddCircleFilled(toIm(c), token_r, fill, is_mini_preview ? 12 : 28);
+        if (!is_mini_preview) {
+            dl->AddCircle(toIm(c), token_r, rim_col, 28, 1.8f);
+            if (!pl.num.empty()) {
+                const ImVec2 tsz = ImGui::CalcTextSize(pl.num.c_str());
+                dl->AddText(ImVec2(c.x - tsz.x * 0.5f, c.y - tsz.y * 0.5f), txt, pl.num.c_str());
+            }
+            if (!pl.label.empty()) {
+                const ImVec2 lsz = ImGui::CalcTextSize(pl.label.c_str());
+                dl->AddText(
+                    ImVec2(c.x - lsz.x * 0.5f, c.y + token_r + 2.0f),
+                    rim_col,
+                    pl.label.c_str()
+                );
+            }
+        }
+    }
+
+    // 4. Ball token.
+    const float ball_r = is_mini_preview ? 2.4f : std::max(6.5f, token_r * 0.52f);
+    const Vec2 b = rect.pitchToPixel({state.ball.x_m, state.ball.y_m});
+    if (!is_mini_preview && ball_selected) {
+        dl->AddCircle(toIm(b), ball_r + 4.0f, sel_ring, 20, 2.2f);
+    }
+    dl->AddCircleFilled(toIm(b), ball_r, rim_col, 20);
+    if (!is_mini_preview) {
+        dl->AddCircle(toIm(b), ball_r, ThemePalette::toU32(pal.canvas), 20, 1.8f);
+        dl->AddCircleFilled(toIm(b), ball_r * 0.32f, ThemePalette::toU32(pal.canvas), 12);
+    }
+}
+
+void Board2DPanel::render(
+    std::vector<board2d::BoardDocument>& documents,
+    CommandStack& command_stack,
+    ProjectDatabase* db,
+    const ThemeManager& theme,
+    const LocalizationManager& i18n,
+    float w,
+    float h,
+    const Board2DPanelCallbacks& cb
+) {
+    if (documents.empty()) {
+        documents.push_back(board2d::BoardDocument::createDefault());
+        active_doc_index_ = 0;
+    }
+    if (active_doc_index_ >= documents.size()) {
+        active_doc_index_ = 0;
+    }
+
+    board2d::BoardDocument& doc = documents[active_doc_index_];
+    doc.ensureAtLeastOneKeyframe();
+    if (active_step_index_ >= doc.keyframes.size()) {
+        active_step_index_ = doc.keyframes.size() - 1;
+    }
+
+    // Keyboard shortcuts (safely suppressed when typing in text inputs).
+    const ImGuiIO& io = ImGui::GetIO();
+    if (!io.WantTextInput) {
+        if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
+            is_playing_ = !is_playing_;
+            if (is_playing_ && playhead_ms_ >= doc.totalDurationMs()) {
+                playhead_ms_ = 0;
+            }
+        }
+        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
+            (void)command_stack.undo();
+            if (active_step_index_ >= doc.keyframes.size()) {
+                active_step_index_ = doc.keyframes.size() - 1;
+            }
+        }
+        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Y, false)) {
+            (void)command_stack.redo();
+            if (active_step_index_ >= doc.keyframes.size()) {
+                active_step_index_ = doc.keyframes.size() - 1;
+            }
+        }
+    }
+
+    // Advance smooth playback when active.
+    if (is_playing_) {
+        const TimecodeMs dt_ms = static_cast<TimecodeMs>(std::lround(io.DeltaTime * 1000.0f));
+        playhead_ms_ += std::max<TimecodeMs>(1, dt_ms);
+        const TimecodeMs total_ms = doc.totalDurationMs();
+        if (playhead_ms_ >= total_ms) {
+            playhead_ms_ = 0;
+        }
+    }
+
+    const ThemePalette& pal = theme.palette();
+    const float pad = 8.0f;
+    const float bottom_h = 130.0f;
+    const float top_h = std::max(200.0f, h - bottom_h - pad * 3.0f);
+    const float left_w = 240.0f;
+    const float right_w = 260.0f;
+    const float center_w = std::max(260.0f, w - pad * 2.0f - left_w - right_w - 16.0f);
+
+    // 1. Left 240 px Squad & Tools Panel
+    ImGui::BeginChild("##Board2DSquadTools", ImVec2(left_w, top_h), ImGuiChildFlags_Border);
+    renderLeftSquadPanel(documents, doc, command_stack, db, theme, i18n, cb);
+    ImGui::EndChild();
+
+    ImGui::SameLine(0.0f, 8.0f);
+
+    // 2. Center Dominant Top-Down Pitch Canvas
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.canvas);
+    ImGui::BeginChild("##Board2DPitchCanvas", ImVec2(center_w, top_h), ImGuiChildFlags_Border);
+    renderCenterPitchCanvas(doc, command_stack, db, theme, i18n);
+    ImGui::EndChild();
+    ImGui::PopStyleColor();
+
+    ImGui::SameLine(0.0f, 8.0f);
+
+    // 3. Right 260 px Step Inspector
+    ImGui::BeginChild("##Board2DStepInspector", ImVec2(right_w, top_h), ImGuiChildFlags_Border);
+    renderRightStepInspector(doc, command_stack, db, theme, i18n);
+    ImGui::EndChild();
+
+    ImGui::Spacing();
+
+    // 4. Bottom 130 px Keyframe Strip
+    ImGui::BeginChild("##Board2DKeyframeStrip", ImVec2(w - pad * 2.0f, bottom_h), ImGuiChildFlags_Border);
+    renderBottomKeyframeStrip(doc, command_stack, db, theme, i18n, cb);
+    ImGui::EndChild();
+}
+
+void Board2DPanel::renderLeftSquadPanel(
+    std::vector<board2d::BoardDocument>& documents,
+    board2d::BoardDocument& doc,
+    CommandStack& command_stack,
+    ProjectDatabase* db,
+    const ThemeManager& theme,
+    const LocalizationManager& i18n,
+    const Board2DPanelCallbacks& cb
+) {
+    const ThemePalette& pal = theme.palette();
+
+    ImGui::PushFont(theme.fontBold());
+    ImGui::TextUnformatted(i18n.tr("board2d.squad_tools_title").c_str());
+    ImGui::PopFont();
+    ImGui::Separator();
+
+    // Document Switcher (New / Duplicate / Delete)
+    ImGui::TextColored(pal.muted, "%s", i18n.tr("board2d.documents").c_str());
+    ImGui::SetNextItemWidth(-1.0f);
+    if (ImGui::BeginCombo("##BoardDocCombo", doc.name.c_str())) {
+        for (size_t i = 0; i < documents.size(); ++i) {
+            const bool is_sel = (i == active_doc_index_);
+            const std::string item_lbl = documents[i].name + "##DocItem" + std::to_string(i);
+            if (ImGui::Selectable(item_lbl.c_str(), is_sel)) {
+                active_doc_index_ = i;
+                active_step_index_ = 0;
+                stopPlayback();
+                resetSelection();
+            }
+            if (is_sel) {
+                ImGui::SetItemDefaultFocus();
+            }
+        }
+        ImGui::EndCombo();
+    }
+
+    const float doc_btn_w = (ImGui::GetContentRegionAvail().x - 8.0f) / 3.0f;
+    if (ImGui::Button((i18n.tr("board2d.doc_new") + "##NewBoardDoc").c_str(), ImVec2(doc_btn_w, 0.0f))) {
+        const size_t n = documents.size() + 1;
+        auto nd = board2d::BoardDocument::createDefault(
+            "board2d_" + std::to_string(n),
+            "Tactical Play " + std::to_string(n)
+        );
+        if (db != nullptr && db->isOpen()) {
+            (void)nd.saveToDatabase(*db);
+        }
+        documents.push_back(std::move(nd));
+        active_doc_index_ = documents.size() - 1;
+        active_step_index_ = 0;
+        stopPlayback();
+        resetSelection();
+        return;
+    }
+    ImGui::SameLine(0.0f, 4.0f);
+    if (ImGui::Button((i18n.tr("board2d.doc_duplicate") + "##DupBoardDoc").c_str(), ImVec2(doc_btn_w, 0.0f))) {
+        board2d::BoardDocument copy = doc;
+        const size_t n = documents.size() + 1;
+        copy.id = "board2d_" + std::to_string(n);
+        copy.name = doc.name + " (Copy)";
+        if (db != nullptr && db->isOpen()) {
+            (void)copy.saveToDatabase(*db);
+        }
+        documents.push_back(std::move(copy));
+        active_doc_index_ = documents.size() - 1;
+        active_step_index_ = 0;
+        stopPlayback();
+        resetSelection();
+        return;
+    }
+    ImGui::SameLine(0.0f, 4.0f);
+    ImGui::BeginDisabled(documents.size() <= 1);
+    if (ImGui::Button((i18n.tr("board2d.doc_delete") + "##DelBoardDoc").c_str(), ImVec2(doc_btn_w, 0.0f))) {
+        const std::string del_id = doc.id;
+        if (cb.on_delete_document) {
+            cb.on_delete_document(del_id);
+        } else if (db != nullptr && db->isOpen()) {
+            (void)db->deleteBoard2dDocument(del_id);
+        }
+        documents.erase(documents.begin() + static_cast<std::ptrdiff_t>(active_doc_index_));
+        if (active_doc_index_ >= documents.size()) {
+            active_doc_index_ = documents.size() - 1;
+        }
+        active_step_index_ = 0;
+        stopPlayback();
+        resetSelection();
+        ImGui::EndDisabled();
+        return;
+    }
+    ImGui::EndDisabled();
+
+    // Document Name Input
+    if (synced_doc_id_ != doc.id) {
+        copyStringToBuf(doc.name, doc_name_buf_, sizeof(doc_name_buf_));
+        synced_doc_id_ = doc.id;
+    }
+    ImGui::SetNextItemWidth(-1.0f);
+    if (ImGui::InputText("##BoardDocName", doc_name_buf_, sizeof(doc_name_buf_))) {
+        doc.name = doc_name_buf_;
+        if (db != nullptr && db->isOpen()) {
+            (void)doc.saveToDatabase(*db);
+        }
+    }
+
+    ImGui::Spacing();
+    ImGui::Separator();
+
+    // Pitch Mode & Orientation
+    ImGui::TextColored(pal.muted, "%s", i18n.tr("board2d.pitch_mode").c_str());
+    const std::string mode_labels[4] = {
+        i18n.tr("board2d.pitch_full_11v11"),
+        i18n.tr("board2d.pitch_half"),
+        i18n.tr("board2d.pitch_futsal"),
+        i18n.tr("board2d.pitch_mini_soccer")
+    };
+    int mode_idx = static_cast<int>(doc.pitch_mode);
+    ImGui::SetNextItemWidth(-1.0f);
+    if (ImGui::BeginCombo("##PitchModeCombo", mode_labels[std::clamp(mode_idx, 0, 3)].c_str())) {
+        for (int i = 0; i < 4; ++i) {
+            const bool sel = (i == mode_idx);
+            if (ImGui::Selectable((mode_labels[i] + "##PM" + std::to_string(i)).c_str(), sel)) {
+                board2d::BoardDocument before = doc;
+                board2d::BoardDocument after = doc;
+                after.setPitchMode(static_cast<board2d::PitchMode>(i), true);
+                board2d::BoardDocument::commitMutation(
+                    doc, command_stack, db, "Change Pitch Mode", std::move(before), std::move(after)
+                );
+            }
+        }
+        ImGui::EndCombo();
+    }
+
+    const float half_w = (ImGui::GetContentRegionAvail().x - 4.0f) * 0.5f;
+    const bool is_horiz = (doc.orientation == board2d::PitchOrientation::Horizontal);
+    if (is_horiz) pushAccentButton(pal);
+    if (ImGui::Button((i18n.tr("board2d.orient_horizontal") + "##OrientH").c_str(), ImVec2(half_w, 0.0f))) {
+        if (!is_horiz) {
+            board2d::BoardDocument before = doc;
+            board2d::BoardDocument after = doc;
+            after.orientation = board2d::PitchOrientation::Horizontal;
+            board2d::BoardDocument::commitMutation(
+                doc, command_stack, db, "Horizontal Pitch", std::move(before), std::move(after)
+            );
+        }
+    }
+    if (is_horiz) popAccentButton();
+    ImGui::SameLine(0.0f, 4.0f);
+    if (!is_horiz) pushAccentButton(pal);
+    if (ImGui::Button((i18n.tr("board2d.orient_vertical") + "##OrientV").c_str(), ImVec2(half_w, 0.0f))) {
+        if (is_horiz) {
+            board2d::BoardDocument before = doc;
+            board2d::BoardDocument after = doc;
+            after.orientation = board2d::PitchOrientation::Vertical;
+            board2d::BoardDocument::commitMutation(
+                doc, command_stack, db, "Vertical Pitch", std::move(before), std::move(after)
+            );
+        }
+    }
+    if (!is_horiz) popAccentButton();
+
+    ImGui::Spacing();
+    ImGui::Separator();
+
+    // Home / Away Kit Color Pickers
+    ImGui::TextColored(pal.muted, "%s", i18n.tr("board2d.teams").c_str());
+    float home_rgb[3] = {};
+    float away_rgb[3] = {};
+    hexToColorFloat3(doc.home_color_hex, home_rgb);
+    hexToColorFloat3(doc.away_color_hex, away_rgb);
+    if (ImGui::ColorEdit3((i18n.tr("board2d.home_kit") + "##HomeKitCol").c_str(), home_rgb, ImGuiColorEditFlags_NoInputs)) {
+        doc.home_color_hex = colorFloat3ToHex(home_rgb);
+        if (db != nullptr && db->isOpen()) {
+            (void)doc.saveToDatabase(*db);
+        }
+    }
+    if (ImGui::ColorEdit3((i18n.tr("board2d.away_kit") + "##AwayKitCol").c_str(), away_rgb, ImGuiColorEditFlags_NoInputs)) {
+        doc.away_color_hex = colorFloat3ToHex(away_rgb);
+        if (db != nullptr && db->isOpen()) {
+            (void)doc.saveToDatabase(*db);
+        }
+    }
+
+    ImGui::Spacing();
+    ImGui::Separator();
+
+    // Formation Presets
+    ImGui::TextColored(pal.muted, "%s", i18n.tr("board2d.formations").c_str());
+    int team_int = (formation_target_team_ == board2d::TeamSide::Home) ? 0 : 1;
+    ImGui::RadioButton((i18n.tr("board2d.apply_home") + "##FmtHome").c_str(), &team_int, 0);
+    ImGui::SameLine();
+    ImGui::RadioButton((i18n.tr("board2d.apply_away") + "##FmtAway").c_str(), &team_int, 1);
+    formation_target_team_ = (team_int == 0) ? board2d::TeamSide::Home : board2d::TeamSide::Away;
+
+    struct FmtBtn { const char* id; const char* tr_key; };
+    const FmtBtn fmts[] = {
+        {"4-3-3",   "board2d.formation_433"},
+        {"4-2-3-1", "board2d.formation_4231"},
+        {"3-5-2",   "board2d.formation_352"},
+        {"4-4-2",   "board2d.formation_442"},
+        {"1-2-1",   "board2d.formation_121_futsal"}
+    };
+    for (int i = 0; i < 5; ++i) {
+        const bool full_row = (i == 4);
+        const float bw = full_row ? -1.0f : half_w;
+        if (ImGui::Button((i18n.tr(fmts[i].tr_key) + "##FmtBtn" + std::to_string(i)).c_str(), ImVec2(bw, 0.0f))) {
+            board2d::BoardDocument before = doc;
+            board2d::BoardDocument after = doc;
+            after.applyFormationPreset(formation_target_team_, fmts[i].id, active_step_index_);
+            board2d::BoardDocument::commitMutation(
+                doc, command_stack, db, std::string("Apply ") + fmts[i].id, std::move(before), std::move(after)
+            );
+        }
+        if (!full_row && (i % 2 == 0)) {
+            ImGui::SameLine(0.0f, 4.0f);
+        }
+    }
+
+    ImGui::Spacing();
+    ImGui::Separator();
+
+    // Compact Tool Selector
+    ImGui::TextColored(pal.muted, "%s", i18n.tr("board2d.tools").c_str());
+    struct ToolDef { Board2DTool tool; const char* tr_key; };
+    const ToolDef tools[] = {
+        {Board2DTool::Select,         "board2d.tool_select"},
+        {Board2DTool::AddPlayer,      "board2d.tool_add_player"},
+        {Board2DTool::PassArrow,      "board2d.tool_pass_arrow"},
+        {Board2DTool::RunArrowDashed, "board2d.tool_run_arrow"},
+        {Board2DTool::SpaceZone,      "board2d.tool_space_zone"},
+        {Board2DTool::FormationLine,  "board2d.tool_formation_line"},
+        {Board2DTool::TextNote,       "board2d.tool_text_note"}
+    };
+    for (int i = 0; i < 7; ++i) {
+        const bool active = (active_tool_ == tools[i].tool);
+        if (active) pushAccentButton(pal);
+        if (ImGui::Button((i18n.tr(tools[i].tr_key) + "##B2DTool" + std::to_string(i)).c_str(), ImVec2(-1.0f, 0.0f))) {
+            active_tool_ = tools[i].tool;
+        }
+        if (active) popAccentButton();
+    }
+}
+
+void Board2DPanel::renderCenterPitchCanvas(
+    board2d::BoardDocument& doc,
+    CommandStack& command_stack,
+    ProjectDatabase* db,
+    const ThemeManager& theme,
+    const LocalizationManager& /*i18n*/
+) {
+    const ThemePalette& pal = theme.palette();
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+
+    const board2d::BoardFrameState state = is_playing_
+        ? board2d::BoardAnimator::evaluateAt(doc, playhead_ms_)
+        : board2d::BoardAnimator::evaluateStep(doc, active_step_index_);
+
+    const float caption_h = state.caption.empty() ? 0.0f : 34.0f;
+    const board2d::BoardPitchRect rect = board2d::BoardAnimator::computePitchRect(
+        origin.x,
+        origin.y,
+        avail.x,
+        std::max(80.0f, avail.y - caption_h),
+        doc.pitchLengthMeters(),
+        doc.pitchWidthMeters(),
+        doc.orientation,
+        22.0f
+    );
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+
+    // Draw interactive pitch + tokens + ball + annotations.
+    drawFrameStateImGui(
+        dl,
+        rect,
+        state,
+        pal,
+        is_playing_ ? std::string{} : selected_token_id_,
+        is_playing_ ? std::string{} : selected_ann_id_,
+        !is_playing_ && ball_selected_,
+        false
+    );
+
+    // Draw motion trajectory preview + magnetic curve handles when editing step > 0.
+    std::vector<std::pair<std::string, Vec2>> curve_handles_px; // id ("__ball__" or token id) -> handle px
+    if (!is_playing_ && active_step_index_ > 0 && active_step_index_ < doc.keyframes.size()) {
+        const auto& prev_kf = doc.keyframes[active_step_index_ - 1];
+        const auto& curr_kf = doc.keyframes[active_step_index_];
+        const ImU32 guide_col = ThemePalette::toU32(pal.accent_subtle);
+        const ImU32 handle_col = ThemePalette::toU32(pal.accent);
+
+        // Ball motion path preview.
+        const float b_dist = std::hypot(curr_kf.ball.x_m - prev_kf.ball.x_m, curr_kf.ball.y_m - prev_kf.ball.y_m);
+        if (b_dist > 1.0f) {
+            const Vec2 p0 = rect.pitchToPixel({prev_kf.ball.x_m, prev_kf.ball.y_m});
+            const Vec2 p1 = rect.pitchToPixel({curr_kf.ball.x_m, curr_kf.ball.y_m});
+            const Vec2 ctrl_m = curr_kf.ball.curve_ctrl.value_or(
+                Vec2{(prev_kf.ball.x_m + curr_kf.ball.x_m) * 0.5f, (prev_kf.ball.y_m + curr_kf.ball.y_m) * 0.5f}
+            );
+            const Vec2 c = rect.pitchToPixel(ctrl_m);
+            std::vector<Vec2> pts;
+            for (int i = 0; i <= 16; ++i) {
+                pts.push_back(board2d::BoardAnimator::evaluateQuadraticBezier(
+                    p0, c, p1, static_cast<float>(i) / 16.0f
+                ));
+            }
+            drawDashedPolylineImGui(dl, pts, guide_col, 1.8f, 6.0f, 5.0f);
+            const Vec2 mid = board2d::BoardAnimator::evaluateQuadraticBezier(p0, c, p1, 0.5f);
+            dl->AddCircleFilled(toIm(mid), 5.0f, handle_col);
+            curve_handles_px.emplace_back("__ball__", mid);
+        }
+
+        // Token motion path previews.
+        for (const auto& pl : curr_kf.players) {
+            for (const auto& prev_pl : prev_kf.players) {
+                if (prev_pl.id != pl.id) {
+                    continue;
+                }
+                const float d = std::hypot(pl.x_m - prev_pl.x_m, pl.y_m - prev_pl.y_m);
+                if (d > 1.0f) {
+                    const Vec2 p0 = rect.pitchToPixel({prev_pl.x_m, prev_pl.y_m});
+                    const Vec2 p1 = rect.pitchToPixel({pl.x_m, pl.y_m});
+                    const Vec2 ctrl_m = pl.curve_ctrl.value_or(
+                        Vec2{(prev_pl.x_m + pl.x_m) * 0.5f, (prev_pl.y_m + pl.y_m) * 0.5f}
+                    );
+                    const Vec2 c = rect.pitchToPixel(ctrl_m);
+                    std::vector<Vec2> pts;
+                    for (int i = 0; i <= 16; ++i) {
+                        pts.push_back(board2d::BoardAnimator::evaluateQuadraticBezier(
+                            p0, c, p1, static_cast<float>(i) / 16.0f
+                        ));
+                    }
+                    drawDashedPolylineImGui(dl, pts, guide_col, 1.8f, 6.0f, 5.0f);
+                    const Vec2 mid = board2d::BoardAnimator::evaluateQuadraticBezier(p0, c, p1, 0.5f);
+                    dl->AddCircleFilled(toIm(mid), 5.0f, handle_col);
+                    curve_handles_px.emplace_back(pl.id, mid);
+                }
+                break;
+            }
+        }
+    }
+
+    // Live drag preview for drawing annotations.
+    if (drag_mode_ == DragMode::DrawAnnotation) {
+        const Vec2 p0 = rect.pitchToPixel(draw_start_m_);
+        const Vec2 p1 = rect.pitchToPixel(draw_current_m_);
+        const ImU32 prev_col = ThemePalette::toU32(pal.warning);
+        if (active_tool_ == Board2DTool::SpaceZone) {
+            dl->AddRect(
+                ImVec2(std::min(p0.x, p1.x), std::min(p0.y, p1.y)),
+                ImVec2(std::max(p0.x, p1.x), std::max(p0.y, p1.y)),
+                prev_col,
+                0.0f,
+                0,
+                2.0f
+            );
+        } else {
+            dl->AddLine(toIm(p0), toIm(p1), prev_col, 2.5f);
+            if (active_tool_ == Board2DTool::PassArrow || active_tool_ == Board2DTool::RunArrowDashed) {
+                drawArrowHeadImGui(dl, p0, p1, prev_col, 11.0f);
+            }
+        }
+    }
+
+    // Interactive invisible button covering the pitch canvas.
+    ImGui::SetCursorScreenPos(origin);
+    ImGui::InvisibleButton("##PitchCanvasHitbox", ImVec2(std::max(1.0f, avail.x), std::max(1.0f, avail.y - caption_h)));
+    const bool hovered = ImGui::IsItemHovered();
+    const ImVec2 mouse_im = ImGui::GetIO().MousePos;
+    const Vec2 mouse_px{mouse_im.x, mouse_im.y};
+    const Vec2 mouse_m = clampPitchPos(rect.pixelToPitch(mouse_px), doc.pitchLengthMeters(), doc.pitchWidthMeters());
+
+    if (!is_playing_ && hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        auto& kf = doc.keyframes[active_step_index_];
+        if (active_tool_ == Board2DTool::AddPlayer) {
+            board2d::BoardDocument before = doc;
+            board2d::BoardDocument after = doc;
+            board2d::BoardPlayerToken tok;
+            tok.id = after.generateUniqueTokenId(formation_target_team_);
+            tok.team = formation_target_team_;
+            tok.num = std::to_string(after.keyframes[active_step_index_].players.size() + 1);
+            tok.x_m = mouse_m.x;
+            tok.y_m = mouse_m.y;
+            after.keyframes[active_step_index_].players.push_back(tok);
+            selected_token_id_ = tok.id;
+            selected_ann_id_.clear();
+            ball_selected_ = false;
+            board2d::BoardDocument::commitMutation(
+                doc, command_stack, db, "Add Player Token", std::move(before), std::move(after)
+            );
+        } else if (active_tool_ == Board2DTool::TextNote) {
+            board2d::BoardDocument before = doc;
+            board2d::BoardDocument after = doc;
+            board2d::BoardAnnotation ann;
+            ann.id = after.generateUniqueAnnotationId();
+            ann.type = board2d::BoardAnnotationType::TextCallout;
+            ann.points_m = {mouse_m};
+            ann.color_hex = "#FFD166";
+            ann.text = "Tactical Note";
+            after.keyframes[active_step_index_].annotations.push_back(ann);
+            selected_ann_id_ = ann.id;
+            selected_token_id_.clear();
+            ball_selected_ = false;
+            board2d::BoardDocument::commitMutation(
+                doc, command_stack, db, "Add Text Note", std::move(before), std::move(after)
+            );
+            active_tool_ = Board2DTool::Select;
+        } else if (active_tool_ == Board2DTool::PassArrow ||
+                   active_tool_ == Board2DTool::RunArrowDashed ||
+                   active_tool_ == Board2DTool::SpaceZone ||
+                   active_tool_ == Board2DTool::FormationLine) {
+            drag_mode_ = DragMode::DrawAnnotation;
+            drag_before_snapshot_ = doc;
+            draw_start_m_ = mouse_m;
+            draw_current_m_ = mouse_m;
+        } else {
+            // Select / Move mode: hit-test curve handles, ball, player tokens, annotations.
+            bool hit = false;
+            for (const auto& [hid, hpx] : curve_handles_px) {
+                if (std::hypot(mouse_px.x - hpx.x, mouse_px.y - hpx.y) <= 10.0f) {
+                    drag_before_snapshot_ = doc;
+                    drag_target_id_ = hid;
+                    if (hid == "__ball__") {
+                        drag_mode_ = DragMode::MoveBallCurve;
+                        ball_selected_ = true;
+                        selected_token_id_.clear();
+                        selected_ann_id_.clear();
+                    } else {
+                        drag_mode_ = DragMode::MoveTokenCurve;
+                        selected_token_id_ = hid;
+                        ball_selected_ = false;
+                        selected_ann_id_.clear();
+                    }
+                    hit = true;
+                    break;
+                }
+            }
+
+            if (!hit) {
+                const Vec2 b_px = rect.pitchToPixel({kf.ball.x_m, kf.ball.y_m});
+                if (std::hypot(mouse_px.x - b_px.x, mouse_px.y - b_px.y) <= 14.0f) {
+                    drag_mode_ = DragMode::MoveBall;
+                    drag_before_snapshot_ = doc;
+                    ball_selected_ = true;
+                    selected_token_id_.clear();
+                    selected_ann_id_.clear();
+                    hit = true;
+                }
+            }
+
+            if (!hit) {
+                for (auto it = kf.players.rbegin(); it != kf.players.rend(); ++it) {
+                    const Vec2 p_px = rect.pitchToPixel({it->x_m, it->y_m});
+                    if (std::hypot(mouse_px.x - p_px.x, mouse_px.y - p_px.y) <= 20.0f) {
+                        drag_mode_ = DragMode::MoveToken;
+                        drag_target_id_ = it->id;
+                        drag_before_snapshot_ = doc;
+                        selected_token_id_ = it->id;
+                        selected_ann_id_.clear();
+                        ball_selected_ = false;
+                        hit = true;
+                        break;
+                    }
+                }
+            }
+
+            if (!hit) {
+                for (auto it = kf.annotations.rbegin(); it != kf.annotations.rend(); ++it) {
+                    if (it->points_m.empty()) continue;
+                    const Vec2 a_px = rect.pitchToPixel(it->points_m.front());
+                    if (std::hypot(mouse_px.x - a_px.x, mouse_px.y - a_px.y) <= 24.0f) {
+                        selected_ann_id_ = it->id;
+                        selected_token_id_.clear();
+                        ball_selected_ = false;
+                        hit = true;
+                        break;
+                    }
+                }
+            }
+
+            if (!hit) {
+                selected_token_id_.clear();
+                selected_ann_id_.clear();
+                ball_selected_ = false;
+            }
+        }
+    }
+
+    // Active drag update.
+    if (drag_mode_ != DragMode::None && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        auto& kf = doc.keyframes[active_step_index_];
+        if (drag_mode_ == DragMode::MoveBall) {
+            kf.ball.x_m = mouse_m.x;
+            kf.ball.y_m = mouse_m.y;
+        } else if (drag_mode_ == DragMode::MoveToken) {
+            for (auto& pl : kf.players) {
+                if (pl.id == drag_target_id_) {
+                    pl.x_m = mouse_m.x;
+                    pl.y_m = mouse_m.y;
+                    break;
+                }
+            }
+        } else if (drag_mode_ == DragMode::MoveBallCurve && active_step_index_ > 0) {
+            // Convert dragged midpoint to Bezier control point: C = 2*M - 0.5*(P0 + P1)
+            const auto& prev_kf = doc.keyframes[active_step_index_ - 1];
+            kf.ball.curve_ctrl = Vec2{
+                2.0f * mouse_m.x - 0.5f * (prev_kf.ball.x_m + kf.ball.x_m),
+                2.0f * mouse_m.y - 0.5f * (prev_kf.ball.y_m + kf.ball.y_m)
+            };
+        } else if (drag_mode_ == DragMode::MoveTokenCurve && active_step_index_ > 0) {
+            const auto& prev_kf = doc.keyframes[active_step_index_ - 1];
+            for (auto& pl : kf.players) {
+                if (pl.id != drag_target_id_) continue;
+                for (const auto& prev_pl : prev_kf.players) {
+                    if (prev_pl.id == pl.id) {
+                        pl.curve_ctrl = Vec2{
+                            2.0f * mouse_m.x - 0.5f * (prev_pl.x_m + pl.x_m),
+                            2.0f * mouse_m.y - 0.5f * (prev_pl.y_m + pl.y_m)
+                        };
+                        break;
+                    }
+                }
+                break;
+            }
+        } else if (drag_mode_ == DragMode::DrawAnnotation) {
+            draw_current_m_ = mouse_m;
+        }
+    }
+
+    // Drag release -> commit undoable CommandStack mutation.
+    if (drag_mode_ != DragMode::None && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+        if (drag_mode_ == DragMode::DrawAnnotation) {
+            const float dist = std::hypot(draw_current_m_.x - draw_start_m_.x, draw_current_m_.y - draw_start_m_.y);
+            if (dist > 1.5f) {
+                board2d::BoardDocument after = drag_before_snapshot_;
+                board2d::BoardAnnotation ann;
+                ann.id = after.generateUniqueAnnotationId();
+                if (active_tool_ == Board2DTool::PassArrow) {
+                    ann.type = board2d::BoardAnnotationType::ArrowPath;
+                    ann.points_m = {draw_start_m_, draw_current_m_};
+                    ann.color_hex = "#FFD166";
+                    ann.dashed = false;
+                } else if (active_tool_ == Board2DTool::RunArrowDashed) {
+                    ann.type = board2d::BoardAnnotationType::ArrowPath;
+                    ann.points_m = {draw_start_m_, draw_current_m_};
+                    ann.color_hex = "#F8B4CB";
+                    ann.dashed = true;
+                } else if (active_tool_ == Board2DTool::SpaceZone) {
+                    ann.type = board2d::BoardAnnotationType::ZonePolygon;
+                    const float x0 = std::min(draw_start_m_.x, draw_current_m_.x);
+                    const float x1 = std::max(draw_start_m_.x, draw_current_m_.x);
+                    const float y0 = std::min(draw_start_m_.y, draw_current_m_.y);
+                    const float y1 = std::max(draw_start_m_.y, draw_current_m_.y);
+                    ann.points_m = {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}};
+                    ann.color_hex = "#5B4CE6";
+                    ann.opacity = 0.28f;
+                } else if (active_tool_ == Board2DTool::FormationLine) {
+                    ann.type = board2d::BoardAnnotationType::ConnectedLine;
+                    ann.points_m = {draw_start_m_, draw_current_m_};
+                    ann.color_hex = "#FFFFFF";
+                    ann.dashed = false;
+                }
+                after.keyframes[active_step_index_].annotations.push_back(ann);
+                selected_ann_id_ = ann.id;
+                selected_token_id_.clear();
+                ball_selected_ = false;
+                board2d::BoardDocument::commitMutation(
+                    doc, command_stack, db, "Add Tactical Annotation",
+                    std::move(drag_before_snapshot_), std::move(after)
+                );
+            }
+            active_tool_ = Board2DTool::Select;
+        } else {
+            board2d::BoardDocument after = doc;
+            board2d::BoardDocument::commitMutation(
+                doc, command_stack, db, "Move Board Element",
+                std::move(drag_before_snapshot_), std::move(after)
+            );
+        }
+        drag_mode_ = DragMode::None;
+    }
+
+    // Clean caption overlay bar at bottom of pitch canvas.
+    if (!state.caption.empty()) {
+        const ImVec2 bar_tl(origin.x + 12.0f, origin.y + avail.y - 30.0f);
+        const ImVec2 bar_br(origin.x + avail.x - 12.0f, origin.y + avail.y - 4.0f);
+        dl->AddRectFilled(bar_tl, bar_br, ThemePalette::toU32(pal.card), 4.0f);
+        dl->AddRect(bar_tl, bar_br, ThemePalette::toU32(pal.hairline), 4.0f);
+        const ImVec2 tsz = ImGui::CalcTextSize(state.caption.c_str());
+        const float tx = bar_tl.x + std::max(8.0f, (bar_br.x - bar_tl.x - tsz.x) * 0.5f);
+        const float ty = bar_tl.y + (bar_br.y - bar_tl.y - tsz.y) * 0.5f;
+        dl->AddText(ImVec2(tx, ty), ThemePalette::toU32(pal.ink), state.caption.c_str());
+    }
+}
+
+void Board2DPanel::renderRightStepInspector(
+    board2d::BoardDocument& doc,
+    CommandStack& command_stack,
+    ProjectDatabase* db,
+    const ThemeManager& theme,
+    const LocalizationManager& i18n
+) {
+    const ThemePalette& pal = theme.palette();
+    auto& kf = doc.keyframes[active_step_index_];
+
+    ImGui::PushFont(theme.fontBold());
+    ImGui::Text("%s - %s %zu",
+                i18n.tr("board2d.inspector_title").c_str(),
+                i18n.tr("board2d.step_label").c_str(),
+                active_step_index_ + 1);
+    ImGui::PopFont();
+    ImGui::Separator();
+
+    // Step duration slider (0.5s .. 8.0s)
+    float dur_sec = static_cast<float>(kf.duration_ms) / 1000.0f;
+    ImGui::TextColored(pal.muted, "%s", i18n.tr("board2d.step_duration").c_str());
+    ImGui::SetNextItemWidth(-1.0f);
+    if (ImGui::SliderFloat("##StepDurSlider", &dur_sec, 0.5f, 8.0f, "%.1f s")) {
+        kf.duration_ms = std::clamp<int64_t>(
+            static_cast<int64_t>(std::lround(dur_sec * 1000.0f)),
+            board2d::BoardDocument::kMinStepDurationMs,
+            board2d::BoardDocument::kMaxStepDurationMs
+        );
+    }
+    if (ImGui::IsItemDeactivatedAfterEdit() && db != nullptr && db->isOpen()) {
+        (void)doc.saveToDatabase(*db);
+    }
+
+    // Easing dropdown
+    const std::string easing_labels[3] = {
+        i18n.tr("board2d.easing_linear"),
+        i18n.tr("board2d.easing_ease_out"),
+        i18n.tr("board2d.easing_ease_in_out")
+    };
+    int ease_idx = static_cast<int>(kf.easing);
+    ImGui::TextColored(pal.muted, "%s", i18n.tr("board2d.step_easing").c_str());
+    ImGui::SetNextItemWidth(-1.0f);
+    if (ImGui::BeginCombo("##StepEasingCombo", easing_labels[std::clamp(ease_idx, 0, 2)].c_str())) {
+        for (int i = 0; i < 3; ++i) {
+            if (ImGui::Selectable((easing_labels[i] + "##Ease" + std::to_string(i)).c_str(), i == ease_idx)) {
+                board2d::BoardDocument before = doc;
+                board2d::BoardDocument after = doc;
+                after.keyframes[active_step_index_].easing = static_cast<telestration::EasingType>(i);
+                board2d::BoardDocument::commitMutation(
+                    doc, command_stack, db, "Change Step Easing", std::move(before), std::move(after)
+                );
+            }
+        }
+        ImGui::EndCombo();
+    }
+
+    // Curve Reset Button (for selected token or ball)
+    if (ball_selected_ && kf.ball.curve_ctrl.has_value()) {
+        if (ImGui::Button((i18n.tr("board2d.reset_curve") + "##ResetBallCurve").c_str(), ImVec2(-1.0f, 0.0f))) {
+            board2d::BoardDocument before = doc;
+            board2d::BoardDocument after = doc;
+            after.keyframes[active_step_index_].ball.curve_ctrl.reset();
+            board2d::BoardDocument::commitMutation(
+                doc, command_stack, db, "Reset Ball Curve", std::move(before), std::move(after)
+            );
+        }
+    }
+
+    ImGui::Spacing();
+    ImGui::Separator();
+
+    // Selected Token Editor
+    if (!selected_token_id_.empty()) {
+        board2d::BoardPlayerToken* tok = nullptr;
+        for (auto& pl : kf.players) {
+            if (pl.id == selected_token_id_) {
+                tok = &pl;
+                break;
+            }
+        }
+        if (tok != nullptr) {
+            ImGui::TextColored(pal.muted, "%s", i18n.tr("board2d.selected_token").c_str());
+            if (synced_token_id_ != tok->id || synced_step_idx_ != active_step_index_) {
+                copyStringToBuf(tok->num, token_num_buf_, sizeof(token_num_buf_));
+                copyStringToBuf(tok->label, token_label_buf_, sizeof(token_label_buf_));
+                synced_token_id_ = tok->id;
+            }
+            ImGui::SetNextItemWidth(-1.0f);
+            if (ImGui::InputText((i18n.tr("board2d.jersey_number") + "##TokNum").c_str(), token_num_buf_, sizeof(token_num_buf_))) {
+                tok->num = token_num_buf_;
+                if (db != nullptr && db->isOpen()) {
+                    (void)doc.saveToDatabase(*db);
+                }
+            }
+            ImGui::SetNextItemWidth(-1.0f);
+            if (ImGui::InputText((i18n.tr("board2d.player_label") + "##TokLbl").c_str(), token_label_buf_, sizeof(token_label_buf_))) {
+                tok->label = token_label_buf_;
+                if (db != nullptr && db->isOpen()) {
+                    (void)doc.saveToDatabase(*db);
+                }
+            }
+            if (tok->curve_ctrl.has_value()) {
+                if (ImGui::Button((i18n.tr("board2d.reset_curve") + "##ResetTokCurve").c_str(), ImVec2(-1.0f, 0.0f))) {
+                    board2d::BoardDocument before = doc;
+                    board2d::BoardDocument after = doc;
+                    for (auto& p : after.keyframes[active_step_index_].players) {
+                        if (p.id == tok->id) {
+                            p.curve_ctrl.reset();
+                            break;
+                        }
+                    }
+                    board2d::BoardDocument::commitMutation(
+                        doc, command_stack, db, "Reset Token Curve", std::move(before), std::move(after)
+                    );
+                }
+            }
+            if (ImGui::Button((i18n.tr("board2d.delete_token") + "##DelTokBtn").c_str(), ImVec2(-1.0f, 0.0f))) {
+                board2d::BoardDocument before = doc;
+                board2d::BoardDocument after = doc;
+                auto& players = after.keyframes[active_step_index_].players;
+                players.erase(
+                    std::remove_if(players.begin(), players.end(), [&](const auto& p) { return p.id == selected_token_id_; }),
+                    players.end()
+                );
+                selected_token_id_.clear();
+                board2d::BoardDocument::commitMutation(
+                    doc, command_stack, db, "Delete Token", std::move(before), std::move(after)
+                );
+            }
+            ImGui::Spacing();
+            ImGui::Separator();
+        }
+    }
+
+    // Selected Annotation Editor
+    if (!selected_ann_id_.empty()) {
+        board2d::BoardAnnotation* ann = nullptr;
+        for (auto& a : kf.annotations) {
+            if (a.id == selected_ann_id_) {
+                ann = &a;
+                break;
+            }
+        }
+        if (ann != nullptr) {
+            ImGui::TextColored(pal.muted, "%s", i18n.tr("board2d.annotation_props").c_str());
+            float rgb[3] = {};
+            hexToColorFloat3(ann->color_hex, rgb);
+            if (ImGui::ColorEdit3((i18n.tr("board2d.annotation_color") + "##AnnCol").c_str(), rgb, ImGuiColorEditFlags_NoInputs)) {
+                ann->color_hex = colorFloat3ToHex(rgb);
+                if (db != nullptr && db->isOpen()) {
+                    (void)doc.saveToDatabase(*db);
+                }
+            }
+            if (ann->type == board2d::BoardAnnotationType::ArrowPath ||
+                ann->type == board2d::BoardAnnotationType::ConnectedLine) {
+                if (ImGui::Checkbox((i18n.tr("board2d.annotation_dashed") + "##AnnDash").c_str(), &ann->dashed)) {
+                    if (db != nullptr && db->isOpen()) {
+                        (void)doc.saveToDatabase(*db);
+                    }
+                }
+            }
+            if (ann->type == board2d::BoardAnnotationType::ZonePolygon) {
+                ImGui::SetNextItemWidth(-1.0f);
+                if (ImGui::SliderFloat("##AnnOpac", &ann->opacity, 0.08f, 0.75f, "%.2f")) {
+                    if (db != nullptr && db->isOpen()) {
+                        (void)doc.saveToDatabase(*db);
+                    }
+                }
+            }
+            if (ann->type == board2d::BoardAnnotationType::TextCallout) {
+                if (synced_ann_id_ != ann->id) {
+                    copyStringToBuf(ann->text, ann_text_buf_, sizeof(ann_text_buf_));
+                    synced_ann_id_ = ann->id;
+                }
+                ImGui::SetNextItemWidth(-1.0f);
+                if (ImGui::InputText((i18n.tr("board2d.annotation_text") + "##AnnTxt").c_str(), ann_text_buf_, sizeof(ann_text_buf_))) {
+                    ann->text = ann_text_buf_;
+                    if (db != nullptr && db->isOpen()) {
+                        (void)doc.saveToDatabase(*db);
+                    }
+                }
+            }
+            if (ImGui::Button((i18n.tr("board2d.delete_annotation") + "##DelAnnBtn").c_str(), ImVec2(-1.0f, 0.0f))) {
+                board2d::BoardDocument before = doc;
+                board2d::BoardDocument after = doc;
+                auto& anns = after.keyframes[active_step_index_].annotations;
+                anns.erase(
+                    std::remove_if(anns.begin(), anns.end(), [&](const auto& a) { return a.id == selected_ann_id_; }),
+                    anns.end()
+                );
+                selected_ann_id_.clear();
+                board2d::BoardDocument::commitMutation(
+                    doc, command_stack, db, "Delete Annotation", std::move(before), std::move(after)
+                );
+            }
+            ImGui::Spacing();
+            ImGui::Separator();
+        }
+    }
+
+    // Tactical Caption Multi-Line Input
+    if (synced_step_idx_ != active_step_index_ || synced_doc_id_ != doc.id) {
+        copyStringToBuf(kf.caption, caption_buf_, sizeof(caption_buf_));
+        synced_step_idx_ = active_step_index_;
+    }
+    ImGui::TextColored(pal.muted, "%s", i18n.tr("board2d.step_caption").c_str());
+    const float cap_h = std::max(60.0f, ImGui::GetContentRegionAvail().y - 6.0f);
+    if (ImGui::InputTextMultiline("##StepCaptionInput", caption_buf_, sizeof(caption_buf_), ImVec2(-1.0f, cap_h))) {
+        kf.caption = caption_buf_;
+        if (db != nullptr && db->isOpen()) {
+            (void)doc.saveToDatabase(*db);
+        }
+    }
+}
+
+void Board2DPanel::renderBottomKeyframeStrip(
+    board2d::BoardDocument& doc,
+    CommandStack& command_stack,
+    ProjectDatabase* db,
+    const ThemeManager& theme,
+    const LocalizationManager& i18n,
+    const Board2DPanelCallbacks& cb
+) {
+    const ThemePalette& pal = theme.palette();
+
+    // Top row: Transport + Keyframe Step Actions + Export + Insert into Video Timeline CTA
+    const std::string play_lbl = (is_playing_ ? i18n.tr("board2d.pause") : i18n.tr("board2d.play")) + "##B2DPlayBtn";
+    if (ImGui::Button(play_lbl.c_str())) {
+        is_playing_ = !is_playing_;
+        if (is_playing_ && playhead_ms_ >= doc.totalDurationMs()) {
+            playhead_ms_ = 0;
+        }
+    }
+    ImGui::SameLine(0.0f, 6.0f);
+    if (ImGui::Button((i18n.tr("board2d.stop") + "##B2DStopBtn").c_str())) {
+        stopPlayback();
+    }
+    ImGui::SameLine(0.0f, 12.0f);
+
+    if (ImGui::Button((i18n.tr("board2d.add_step") + "##B2DAddStep").c_str())) {
+        board2d::BoardDocument before = doc;
+        board2d::BoardDocument after = doc;
+        const size_t new_idx = after.addKeyframe();
+        board2d::BoardDocument::commitMutation(
+            doc, command_stack, db, "Add Board Keyframe", std::move(before), std::move(after)
+        );
+        active_step_index_ = new_idx;
+        stopPlayback();
+    }
+    ImGui::SameLine(0.0f, 6.0f);
+    if (ImGui::Button((i18n.tr("board2d.duplicate_step") + "##B2DDupStep").c_str())) {
+        board2d::BoardDocument before = doc;
+        board2d::BoardDocument after = doc;
+        const size_t new_idx = after.duplicateKeyframe(active_step_index_);
+        board2d::BoardDocument::commitMutation(
+            doc, command_stack, db, "Duplicate Board Keyframe", std::move(before), std::move(after)
+        );
+        active_step_index_ = new_idx;
+        stopPlayback();
+    }
+    ImGui::SameLine(0.0f, 6.0f);
+    ImGui::BeginDisabled(doc.keyframes.size() <= 1);
+    if (ImGui::Button((i18n.tr("board2d.delete_step") + "##B2DDelStep").c_str())) {
+        board2d::BoardDocument before = doc;
+        board2d::BoardDocument after = doc;
+        if (after.removeKeyframe(active_step_index_)) {
+            board2d::BoardDocument::commitMutation(
+                doc, command_stack, db, "Delete Board Keyframe", std::move(before), std::move(after)
+            );
+            if (active_step_index_ >= doc.keyframes.size()) {
+                active_step_index_ = doc.keyframes.size() - 1;
+            }
+            stopPlayback();
+        }
+    }
+    ImGui::EndDisabled();
+
+    // Right-aligned Export PNG / Export MP4 / Primary Accent Insert into Video Timeline
+    const std::string png_lbl = i18n.tr("board2d.export_png") + "##B2DExportPng";
+    const std::string mp4_lbl = i18n.tr("board2d.export_mp4") + "##B2DExportMp4";
+    const std::string ins_lbl = i18n.tr("board2d.insert_into_timeline") + "##B2DInsertTimeline";
+
+    const float btn_pad = ImGui::GetStyle().FramePadding.x * 2.0f;
+    const float w_png = ImGui::CalcTextSize(i18n.tr("board2d.export_png").c_str()).x + btn_pad;
+    const float w_mp4 = ImGui::CalcTextSize(i18n.tr("board2d.export_mp4").c_str()).x + btn_pad;
+    const float w_ins = ImGui::CalcTextSize(i18n.tr("board2d.insert_into_timeline").c_str()).x + btn_pad + 8.0f;
+    const float right_group_w = w_png + w_mp4 + w_ins + 16.0f;
+    const float cur_x = ImGui::GetCursorPosX();
+    const float target_x = ImGui::GetWindowContentRegionMax().x - right_group_w;
+    if (target_x > cur_x + 8.0f) {
+        ImGui::SameLine();
+        ImGui::SetCursorPosX(target_x);
+    } else {
+        ImGui::SameLine(0.0f, 12.0f);
+    }
+
+    if (ImGui::Button(png_lbl.c_str(), ImVec2(w_png, 0.0f))) {
+        if (cb.on_export_png) {
+            cb.on_export_png(doc, active_step_index_);
+        }
+    }
+    ImGui::SameLine(0.0f, 6.0f);
+    if (ImGui::Button(mp4_lbl.c_str(), ImVec2(w_mp4, 0.0f))) {
+        if (cb.on_export_mp4) {
+            cb.on_export_mp4(doc);
+        }
+    }
+    ImGui::SameLine(0.0f, 8.0f);
+    pushAccentButton(pal);
+    if (ImGui::Button(ins_lbl.c_str(), ImVec2(w_ins, 0.0f))) {
+        if (cb.on_insert_into_timeline) {
+            cb.on_insert_into_timeline(doc);
+        }
+    }
+    popAccentButton();
+
+    ImGui::Spacing();
+
+    // Horizontal scrollable keyframe cards with mini pitch previews
+    ImGui::BeginChild(
+        "##Board2DKeyframeCards",
+        ImVec2(-1.0f, -1.0f),
+        ImGuiChildFlags_None,
+        ImGuiWindowFlags_HorizontalScrollbar
+    );
+    {
+        const float card_w = 132.0f;
+        const float card_h = std::max(58.0f, ImGui::GetContentRegionAvail().y - 4.0f);
+        for (size_t i = 0; i < doc.keyframes.size(); ++i) {
+            if (i > 0) {
+                ImGui::SameLine(0.0f, 8.0f);
+            }
+            const bool is_sel = (i == active_step_index_);
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, is_sel ? pal.card_hover : pal.card);
+            ImGui::PushStyleColor(ImGuiCol_Border, is_sel ? pal.accent : pal.hairline);
+            const std::string cid = "##StepCard" + std::to_string(i);
+            if (ImGui::BeginChild(cid.c_str(), ImVec2(card_w, card_h), ImGuiChildFlags_Border)) {
+                const ImVec2 c_min = ImGui::GetWindowPos();
+                const ImVec2 c_avail = ImGui::GetContentRegionAvail();
+
+                ImGui::Text("%s %zu  (%.1fs)",
+                            i18n.tr("board2d.step_label").c_str(),
+                            i + 1,
+                            static_cast<double>(doc.keyframes[i].duration_ms) / 1000.0);
+
+                const ImVec2 mini_origin = ImGui::GetCursorScreenPos();
+                const float mini_h = std::max(24.0f, c_avail.y - 20.0f);
+                const board2d::BoardPitchRect mini_rect = board2d::BoardAnimator::computePitchRect(
+                    mini_origin.x,
+                    mini_origin.y,
+                    std::max(30.0f, c_avail.x),
+                    mini_h,
+                    doc.pitchLengthMeters(),
+                    doc.pitchWidthMeters(),
+                    doc.orientation,
+                    2.0f
+                );
+                const board2d::BoardFrameState mini_st = board2d::BoardAnimator::evaluateStep(doc, i);
+                drawFrameStateImGui(ImGui::GetWindowDrawList(), mini_rect, mini_st, pal, {}, {}, false, true);
+
+                ImGui::SetCursorScreenPos(c_min);
+                if (ImGui::InvisibleButton(("##StepSelectBtn" + std::to_string(i)).c_str(), ImVec2(card_w, card_h))) {
+                    active_step_index_ = i;
+                    is_playing_ = false;
+                    playhead_ms_ = doc.keyframeStartMs(i);
+                }
+            }
+            ImGui::EndChild();
+            ImGui::PopStyleColor(2);
+        }
+    }
+    ImGui::EndChild();
+}
+
+} // namespace replaylark

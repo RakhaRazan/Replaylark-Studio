@@ -111,6 +111,11 @@ public:
     void seekToTimeMs(TimecodeMs ms);
     void setPlaybackRate(double rate);
 
+    // Optional live RGBA frame override (used by Workspace 2 when playhead enters a board2d strip).
+    void setOverrideFrameRgba(const uint8_t* rgba, int width, int height);
+    void clearOverrideFrame() noexcept;
+    bool hasOverrideFrame() const noexcept { return has_override_frame_ && override_tex_.valid(); }
+
     bool hasVideo() const noexcept { return video_decoder_.isOpen(); }
     bool isPlaying() const noexcept { return audio_engine_.isPlaying(); }
     bool isShaderAndFboReady() const noexcept {
@@ -118,6 +123,9 @@ public:
     }
     bool isCompositorReady() const noexcept { return compositor_.isInitialized(); }
     GLuint outputTextureId() const noexcept {
+        if (has_override_frame_ && override_tex_.valid()) {
+            return override_tex_.id();
+        }
         return compositor_.outputTextureId() != 0 ? compositor_.outputTextureId() : rgba_tex_;
     }
     int videoFrameWidth() const noexcept { return fbo_w_; }
@@ -199,6 +207,10 @@ private:
     GLuint rgba_tex_ = 0;
     int fbo_w_ = 0;
     int fbo_h_ = 0;
+
+    // Optional RGBA override texture (e.g. Workspace 2 preview of an inserted 2D board strip).
+    GlTexture override_tex_;
+    bool has_override_frame_ = false;
 
     media::VideoDecoder video_decoder_;
     media::AudioEngine audio_engine_;

@@ -475,6 +475,37 @@ Result<std::string> TimelineOperations::duplicateStrip(
     return Result<std::string>::success(new_id);
 }
 
+Result<std::string> TimelineOperations::insertStrip(TimelineStrip strip, std::string label) {
+    std::vector<TimelineStrip> before = model_.strips();
+    std::vector<TimelineStrip> after = before;
+
+    if (strip.id.empty()) {
+        strip.id = generateUniqueIdInVec(after, stripTypeToString(strip.type));
+    }
+    if (strip.sequence_id.empty()) {
+        strip.sequence_id = model_.metadata().id;
+    }
+    strip.timeline_start_ms = std::max<TimecodeMs>(0, strip.timeline_start_ms);
+    strip.timeline_duration_ms = std::max<TimecodeMs>(kMinStripDurationMs, strip.timeline_duration_ms);
+
+    const std::string inserted_id = strip.id;
+    after.push_back(std::move(strip));
+
+    const auto commit_res = commitSequenceMutation(
+        model_,
+        command_stack_,
+        db_,
+        std::move(label),
+        std::move(before),
+        std::move(after)
+    );
+    if (!commit_res) {
+        return Result<std::string>::failure(commit_res.error().code, commit_res.error().message);
+    }
+
+    return Result<std::string>::success(inserted_id);
+}
+
 Result<std::string> TimelineOperations::addStopFrame(
     const std::string& video_strip_id,
     TimecodeMs timeline_ms,

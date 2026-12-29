@@ -126,6 +126,8 @@ void ViewportCanvas::shutdown() noexcept {
         quad_vao_ = 0;
     }
 
+    override_tex_.reset();
+    has_override_frame_ = false;
     yuv_shader_ = nullptr;
     initialized_ = false;
 }
@@ -422,7 +424,33 @@ Result<void> ViewportCanvas::openVideo(
     return Result<void>::success();
 }
 
+void ViewportCanvas::setOverrideFrameRgba(const uint8_t* rgba, int width, int height) {
+    if (rgba == nullptr || width <= 0 || height <= 0) {
+        clearOverrideFrame();
+        return;
+    }
+    if (!override_tex_.valid() || override_tex_.width() != width || override_tex_.height() != height) {
+        GLuint id = 0;
+        glGenTextures(1, &id);
+        override_tex_.assign(id, width, height);
+        configureLinearClampTexture(override_tex_.id());
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    } else {
+        glBindTexture(GL_TEXTURE_2D, override_tex_.id());
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    }
+    glBindTexture(GL_TEXTURE_2D, 0);
+    has_override_frame_ = true;
+}
+
+void ViewportCanvas::clearOverrideFrame() noexcept {
+    has_override_frame_ = false;
+}
+
 void ViewportCanvas::closeVideo() {
+    clearOverrideFrame();
     proxy_gen_.reset();
     thumb_gen_.cancel();
     strip_thumb_textures_.clear();
@@ -532,7 +560,7 @@ std::filesystem::path ViewportCanvas::activeProxyPath() const {
 }
 
 void ViewportCanvas::togglePlayPause() {
-    if (!hasVideo()) {
+    if (!hasVideo() && !hasOverrideFrame()) {
         return;
     }
     if (isPlaying()) {
@@ -543,7 +571,7 @@ void ViewportCanvas::togglePlayPause() {
 }
 
 void ViewportCanvas::play() {
-    if (!hasVideo()) {
+    if (!hasVideo() && !hasOverrideFrame()) {
         return;
     }
     if (duration_ms_ > 0 && current_time_ms_ >= duration_ms_ - 20) {
@@ -561,7 +589,7 @@ void ViewportCanvas::pause() {
 }
 
 void ViewportCanvas::stepFrame(int64_t delta) {
-    if (!hasVideo()) {
+    if (!hasVideo() && !hasOverrideFrame()) {
         return;
     }
     pause();
@@ -575,7 +603,7 @@ void ViewportCanvas::stepFrame(int64_t delta) {
 }
 
 void ViewportCanvas::jumpSeconds(double delta_sec) {
-    if (!hasVideo()) {
+    if (!hasVideo() && !hasOverrideFrame()) {
         return;
     }
     const TimecodeMs target = std::clamp<TimecodeMs>(
@@ -587,7 +615,7 @@ void ViewportCanvas::jumpSeconds(double delta_sec) {
 }
 
 void ViewportCanvas::seekToTimeMs(TimecodeMs ms) {
-    if (!hasVideo()) {
+    if (!hasVideo() && !hasOverrideFrame()) {
         return;
     }
     const TimecodeMs clamped = std::clamp<TimecodeMs>(ms, 0, duration_ms_);
@@ -651,7 +679,7 @@ void ViewportCanvas::update(bool handle_shortcuts) {
         }
     }
 
-    if (!hasVideo()) {
+    if (!hasVideo() && !hasOverrideFrame()) {
         return;
     }
 
@@ -759,7 +787,7 @@ void ViewportCanvas::render(
     const ThemePalette& pal = theme.palette();
     const ImVec2 avail = ImGui::GetContentRegionAvail();
 
-    if (!hasVideo()) {
+    if (!hasVideo() && !hasOverrideFrame()) {
         // Polished Empty State Card centered inside neutral video canvas.
         const ImVec2 card_sz(
             std::min(420.0f, std::max(260.0f, avail.x - 24.0f)),
@@ -812,9 +840,12 @@ void ViewportCanvas::render(
     ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.canvas);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
     if (ImGui::BeginChild("##VideoFrameArea", ImVec2(avail.x, video_area_h), ImGuiChildFlags_None)) {
+        const bool use_override = hasOverrideFrame();
+        const int active_w = use_override ? override_tex_.width() : fbo_w_;
+        const int active_h = use_override ? override_tex_.height() : fbo_h_;
         const ImVec2 area = ImGui::GetContentRegionAvail();
-        const float src_w = static_cast<float>(std::max(1, fbo_w_));
-        const float src_h = static_cast<float>(std::max(1, fbo_h_));
+        const float src_w = static_cast<float>(std::max(1, active_w));
+        const float src_h = static_cast<float>(std::max(1, active_h));
         const float src_aspect = src_w / src_h;
         const float area_aspect = area.x / std::max(1.0f, area.y);
 
@@ -833,8 +864,9 @@ void ViewportCanvas::render(
         ImGui::SetCursorPos(ImVec2(pad_x, pad_y));
         const ImVec2 img_screen_min = ImGui::GetCursorScreenPos();
 
-        GLuint display_tex = rgba_tex_;
-        if (telestration != nullptr &&
+        GLuint display_tex = use_override ? override_tex_.id() : rgba_tex_;
+        if (!use_override &&
+            telestration != nullptr &&
             telestration->scene_graph != nullptr &&
             compositor_.isInitialized() &&
             rgba_tex_ != 0 && fbo_w_ > 0 && fbo_h_ > 0) {

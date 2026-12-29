@@ -1,5 +1,6 @@
 #include "ui/AppShell.hpp"
 #include "timeline/TimeRemapper.hpp"
+#include "timeline/TimelineOperations.hpp"
 #include "core/Logger.hpp"
 #include "data/CodingBoardSerializer.hpp"
 #include "data/XmlInterchange.hpp"
@@ -172,6 +173,11 @@ Result<void> AppShell::initialize(
         return vp_res;
     }
 
+    // Seed default Workspace 3 2D tactical board document.
+    if (board2d_documents_.empty()) {
+        board2d_documents_.push_back(board2d::BoardDocument::createDefault());
+    }
+
     // Enable drag-and-drop video loading directly onto the window.
     glfwSetWindowUserPointer(gl_ctx_.window(), this);
     glfwSetDropCallback(gl_ctx_.window(), &AppShell::onFilesDropped);
@@ -282,6 +288,16 @@ Result<void> AppShell::openExistingProjectDir(const std::filesystem::path& proje
         }
     }
 
+    auto b2d_res = board2d::BoardDocument::listFromDatabase(project_db_);
+    if (b2d_res.ok() && !b2d_res.value().empty()) {
+        board2d_documents_ = std::move(b2d_res.value());
+    } else {
+        board2d_documents_.clear();
+        board2d_documents_.push_back(board2d::BoardDocument::createDefault());
+    }
+    board2d_panel_.resetSelection();
+    board2d_panel_.stopPlayback();
+
     active_tab_ = WorkspaceTab::Tagging;
     return Result<void>::success();
 }
@@ -307,6 +323,10 @@ void AppShell::closeProject() {
     if (clip_manager_) {
         clip_manager_->clearSelection();
     }
+    board2d_documents_.clear();
+    board2d_documents_.push_back(board2d::BoardDocument::createDefault());
+    board2d_panel_.resetSelection();
+    board2d_panel_.stopPlayback();
 }
 
 void AppShell::promptOpenVideoDialog() {
@@ -1097,15 +1117,7 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
         {
             TimelinePanelCallbacks tl_cb;
             tl_cb.on_playhead_changed = [this](TimecodeMs tl_ms) {
-                for (const auto* s : editor_sequence_.stripsAtTime(tl_ms)) {
-                    if (s->type == timeline::StripType::Video) {
-                        const auto remap = timeline::TimeRemapper::mapTimelineToSource(*s, tl_ms);
-                        if (viewport_.hasVideo()) {
-                            viewport_.seekToTimeMs(remap.source_ms);
-                        }
-                        break;
-                    }
-                }
+                updateViewportForTimelinePlayhead(tl_ms);
             };
             tl_cb.on_open_render_dialog = [this]() {
                 render_export_dialog_.openForMontage(
@@ -1155,101 +1167,97 @@ void AppShell::renderWorkspaceBoard2D(float x, float y, float w, float h) {
         ImGuiWindowFlags_NoSavedSettings;
 
     if (ImGui::Begin("##WorkspaceBoard2D", nullptr, kHostFlags)) {
-        const float pad = 8.0f;
-        const float bottom_h = 130.0f;
-        const float top_h = std::max(200.0f, h - bottom_h - pad * 3.0f);
-        const float left_w = 240.0f;
-        const float right_w = 260.0f;
-        const float center_w = std::max(260.0f, w - pad * 2.0f - left_w - right_w - 16.0f);
-
-        // Left 240 px Squad & Pitch Preset
-        ImGui::BeginChild("##Board2DSquad", ImVec2(left_w, top_h), ImGuiChildFlags_Border);
-        {
-            ImGui::PushFont(theme_.fontBold());
-            ImGui::TextUnformatted("Squad & Pitch Blueprint");
-            ImGui::PopFont();
-            ImGui::Separator();
-
-            ImGui::RadioButton("FIFA 105 x 68 m##PitchFifa", &pitch_preset_idx_, 0);
-            ImGui::RadioButton("Futsal 40 x 20 m##PitchFutsal", &pitch_preset_idx_, 1);
-            ImGui::Spacing();
-            ImGui::Separator();
-            ImGui::TextColored(pal.muted, "Home (Indigo) vs Away (Red)");
-            ImGui::TextWrapped("Drag-and-drop animated tokens and passing lanes plug in at Phase 6.");
-        }
-        ImGui::EndChild();
-
-        ImGui::SameLine(0.0f, 8.0f);
-
-        // Center Top-Down 2D Vector Pitch Preview
-        ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.canvas);
-        ImGui::BeginChild("##Board2DPitch", ImVec2(center_w, top_h), ImGuiChildFlags_Border);
-        {
-            const ImVec2 avail = ImGui::GetContentRegionAvail();
-            const ImVec2 origin = ImGui::GetCursorScreenPos();
-            const float aspect = (pitch_preset_idx_ == 0) ? (105.0f / 68.0f) : (40.0f / 20.0f);
-
-            float pw = avail.x - 40.0f;
-            float ph = pw / aspect;
-            if (ph > avail.y - 40.0f) {
-                ph = avail.y - 40.0f;
-                pw = ph * aspect;
+        Board2DPanelCallbacks bcb;
+        bcb.on_insert_into_timeline = [this](const board2d::BoardDocument& doc) {
+            if (project_db_.isOpen()) {
+                (void)doc.saveToDatabase(project_db_);
             }
-            const float px = origin.x + (avail.x - pw) * 0.5f;
-            const float py = origin.y + (avail.y - ph) * 0.5f;
+            timeline::TimelineOperations ops(
+                editor_sequence_,
+                command_stack_,
+                project_db_.isOpen() ? &project_db_ : nullptr
+            );
+            const auto res = board2d::BoardExporter::insertIntoTimeline(
+                doc,
+                editor_sequence_,
+                ops,
+                editor_sequence_.totalDurationMs()
+            );
+            if (res.ok()) {
+                showToast(i18n_->tr("board2d.inserted_toast"), true);
+            } else {
+                showToast(res.error().message, false);
+            }
+        };
+        bcb.on_export_mp4 = [this](const board2d::BoardDocument& doc) {
+            const auto out_path = showWin32SaveDialog(
+                L"MP4 Video (*.mp4)",
+                L"*.mp4",
+                L"mp4",
+                doc.name.empty() ? "tactical_board" : doc.name
+            );
+            if (out_path.empty()) {
+                return;
+            }
+            const auto res = board2d::BoardExporter::exportToMp4(
+                doc,
+                out_path,
+                1280,
+                720,
+                doc.fps,
+                hw_ != nullptr ? *hw_ : HardwareCapabilities{},
+                settings_mgr_ != nullptr ? settings_mgr_->settings().encode_backend : "auto"
+            );
+            if (res.ok()) {
+                showToast(i18n_->tr("board2d.exported_mp4_toast"), false);
+            } else {
+                showToast(i18n_->tr("board2d.export_failed_toast") + ": " + res.error().message, false);
+            }
+        };
+        bcb.on_export_png = [this](const board2d::BoardDocument& doc, size_t step_idx) {
+            const std::string stem = (doc.name.empty() ? "tactical_board" : doc.name) +
+                "_step" + std::to_string(step_idx + 1);
+            const auto out_path = showWin32SaveDialog(
+                L"PNG Image (*.png)",
+                L"*.png",
+                L"png",
+                stem
+            );
+            if (out_path.empty()) {
+                return;
+            }
+            const auto res = board2d::BoardExporter::exportKeyframeToPng(
+                doc,
+                step_idx,
+                out_path,
+                1920,
+                1080
+            );
+            if (res.ok()) {
+                showToast(i18n_->tr("board2d.exported_png_toast"), false);
+            } else {
+                showToast(i18n_->tr("board2d.export_failed_toast") + ": " + res.error().message, false);
+            }
+        };
+        bcb.on_delete_document = [this](const std::string& doc_id) {
+            if (project_db_.isOpen()) {
+                (void)project_db_.deleteBoard2dDocument(doc_id);
+            }
+        };
+        bcb.on_toast = [this](const std::string& msg) {
+            showToast(msg, false);
+        };
 
-            ImDrawList* dl = ImGui::GetWindowDrawList();
-            const ImU32 grass = ThemePalette::toU32(pal.pitch_grass);
-            const ImU32 line = ThemePalette::toU32(pal.pitch_lines);
-
-            dl->AddRectFilled(ImVec2(px, py), ImVec2(px + pw, py + ph), grass, 4.0f);
-            dl->AddRect(ImVec2(px, py), ImVec2(px + pw, py + ph), line, 0.0f, 0, 1.8f);
-            // Halfway line & center circle
-            dl->AddLine(ImVec2(px + pw * 0.5f, py), ImVec2(px + pw * 0.5f, py + ph), line, 1.5f);
-            dl->AddCircle(ImVec2(px + pw * 0.5f, py + ph * 0.5f), ph * 0.135f, line, 48, 1.5f);
-            dl->AddCircleFilled(ImVec2(px + pw * 0.5f, py + ph * 0.5f), 3.0f, line);
-            // Penalty boxes
-            const float box_w = pw * 0.157f;
-            const float box_h = ph * 0.59f;
-            const float box_y = py + (ph - box_h) * 0.5f;
-            dl->AddRect(ImVec2(px, box_y), ImVec2(px + box_w, box_y + box_h), line, 0.0f, 0, 1.5f);
-            dl->AddRect(ImVec2(px + pw - box_w, box_y), ImVec2(px + pw, box_y + box_h), line, 0.0f, 0, 1.5f);
-        }
-        ImGui::EndChild();
-        ImGui::PopStyleColor();
-
-        ImGui::SameLine(0.0f, 8.0f);
-
-        // Right 260 px Step Inspector
-        ImGui::BeginChild("##Board2DInspector", ImVec2(right_w, top_h), ImGuiChildFlags_Border);
-        {
-            ImGui::PushFont(theme_.fontBold());
-            ImGui::TextUnformatted("Step Inspector");
-            ImGui::PopFont();
-            ImGui::Separator();
-            ImGui::TextColored(pal.muted, "Duration: 6.0 s @ 30 FPS");
-            ImGui::TextColored(pal.muted, "Easing: Ease In / Out");
-        }
-        ImGui::EndChild();
-
-        ImGui::Spacing();
-
-        // Bottom 130 px Keyframe strip
-        ImGui::BeginChild("##Board2DKeyframes", ImVec2(w - pad * 2.0f, bottom_h), ImGuiChildFlags_Border);
-        {
-            ImGui::PushFont(theme_.fontBold());
-            ImGui::TextUnformatted("Board Keyframes");
-            ImGui::PopFont();
-            ImGui::SameLine(w - pad * 2.0f - 340.0f);
-            pushAccentButton(pal);
-            ImGui::Button("Insert into Video Timeline##InsertBoardBtn", ImVec2(195.0f, 26.0f));
-            popAccentButton();
-            ImGui::SameLine(0.0f, 8.0f);
-            ImGui::Button("Export MP4 / PNG##ExportBoardBtn", ImVec2(125.0f, 26.0f));
-            ImGui::Separator();
-            ImGui::TextColored(pal.muted, "Keyframe 01 (00:00.0)  ->  Keyframe 02 (00:03.0)  ->  Keyframe 03 (00:06.0)");
-        }
-        ImGui::EndChild();
+        board2d_panel_.render(
+            board2d_documents_,
+            command_stack_,
+            project_db_.isOpen() ? &project_db_ : nullptr,
+            theme_,
+            *i18n_,
+            w,
+            h,
+            bcb
+        );
     }
     ImGui::End();
 
@@ -2190,6 +2198,9 @@ render::OffscreenRenderContext AppShell::buildOffscreenRenderContext() const {
             ctx.homography_img_to_pitch[editor_scene_graph_.scene().id] = editor_H_img_to_pitch_;
         }
     }
+    for (const auto& doc : board2d_documents_) {
+        ctx.board2d_docs_by_id[doc.id] = &doc;
+    }
     ctx.homography_edit_width = std::max(1, viewport_.videoFrameWidth());
     ctx.homography_edit_height = std::max(1, viewport_.videoFrameHeight());
     ctx.pitch_model = &editor_pitch_model_;
@@ -2233,6 +2244,43 @@ void AppShell::appendClipsToEditorSequence() {
     if (project_db_.isOpen()) {
         (void)editor_sequence_.saveToDatabase(project_db_);
     }
+}
+
+void AppShell::updateViewportForTimelinePlayhead(TimecodeMs tl_ms) {
+    for (const auto* s : editor_sequence_.stripsAtTime(tl_ms)) {
+        if (s->type == timeline::StripType::Board2d) {
+            std::string doc_id = s->board2d_id;
+            if (doc_id.empty() && !s->payload_json.empty()) {
+                try {
+                    const auto pj = nlohmann::json::parse(s->payload_json);
+                    if (pj.is_object() && pj.contains("board2d_doc_id") && pj["board2d_doc_id"].is_string()) {
+                        doc_id = pj["board2d_doc_id"].get<std::string>();
+                    }
+                } catch (...) {
+                }
+            }
+            for (const auto& doc : board2d_documents_) {
+                if (doc.id == doc_id) {
+                    const TimecodeMs local_ms = std::max<TimecodeMs>(0, tl_ms - s->timeline_start_ms);
+                    constexpr int kPreviewW = 1280;
+                    constexpr int kPreviewH = 720;
+                    if (board2d::BoardExporter::renderFrameToRgba(
+                            doc, local_ms, kPreviewW, kPreviewH, board2d_preview_rgba_, true).ok()) {
+                        viewport_.setOverrideFrameRgba(board2d_preview_rgba_.data(), kPreviewW, kPreviewH);
+                    }
+                    return;
+                }
+            }
+        } else if (s->type == timeline::StripType::Video) {
+            viewport_.clearOverrideFrame();
+            const auto remap = timeline::TimeRemapper::mapTimelineToSource(*s, tl_ms);
+            if (viewport_.hasVideo()) {
+                viewport_.seekToTimeMs(remap.source_ms);
+            }
+            return;
+        }
+    }
+    viewport_.clearOverrideFrame();
 }
 
 } // namespace replaylark

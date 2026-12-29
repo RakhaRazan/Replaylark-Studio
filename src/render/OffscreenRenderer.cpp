@@ -1,9 +1,12 @@
 #include "render/OffscreenRenderer.hpp"
+#include "board2d/BoardAnimator.hpp"
 #include "core/PortablePaths.hpp"
 #include "media/VideoDecoder.hpp"
 #include "timeline/TimeRemapper.hpp"
 #include "timeline/TitleCardBuilder.hpp"
 #include "vision/HomographySolver.hpp"
+
+#include <nlohmann/json.hpp>
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -570,7 +573,33 @@ Result<void> OffscreenRenderer::renderFrameRgba(
         effective_source_ms = remap.source_ms;
 
         bool video_ready = false;
-        if (!video_strip->media_id.empty()) {
+        if (video_strip->type == timeline::StripType::Board2d) {
+            std::string doc_id = video_strip->board2d_id;
+            if (doc_id.empty() && !video_strip->payload_json.empty()) {
+                try {
+                    const auto pj = nlohmann::json::parse(video_strip->payload_json);
+                    if (pj.is_object() && pj.contains("board2d_doc_id") && pj["board2d_doc_id"].is_string()) {
+                        doc_id = pj["board2d_doc_id"].get<std::string>();
+                    }
+                } catch (...) {
+                }
+            }
+            const auto doc_it = ctx.board2d_docs_by_id.find(doc_id);
+            if (doc_it != ctx.board2d_docs_by_id.end() && doc_it->second != nullptr) {
+                const TimecodeMs local_ms = std::max<TimecodeMs>(0, timeline_ms - video_strip->timeline_start_ms);
+                const board2d::BoardFrameState bstate = board2d::BoardAnimator::evaluateAt(*doc_it->second, local_ms);
+                std::vector<uint8_t> board_rgba;
+                if (board2d::BoardAnimator::renderFrameToRgba(
+                        bstate, target_width_, target_height_, board_rgba, true).ok() &&
+                    board_rgba.size() == static_cast<size_t>(target_width_) * static_cast<size_t>(target_height_) * 4u) {
+                    uploadRgbaTexture(synthetic_video_tex_, board_rgba.data(), target_width_, target_height_);
+                    video_input.existing_rgb_tex = synthetic_video_tex_.id();
+                    video_input.width = target_width_;
+                    video_input.height = target_height_;
+                    video_ready = true;
+                }
+            }
+        } else if (!video_strip->media_id.empty()) {
             const auto path_it = ctx.media_paths.find(video_strip->media_id);
             if (path_it != ctx.media_paths.end() && std::filesystem::exists(path_it->second)) {
                 if (auto* dec = getOrOpenDecoder(video_strip->media_id, path_it->second, ctx.hw_caps)) {

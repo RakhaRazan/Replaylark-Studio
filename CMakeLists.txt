@@ -100,6 +100,10 @@ add_library(ReplaylarkCoreLib STATIC
     src/timeline/TimeRemapper.cpp
     src/timeline/TimelineOperations.cpp
     src/timeline/TitleCardBuilder.cpp
+    src/render/VideoEncoder.cpp
+    src/board2d/BoardDocument.cpp
+    src/board2d/BoardAnimator.cpp
+    src/board2d/BoardExporter.cpp
 )
 
 replaylark_apply_common_options(ReplaylarkCoreLib)
@@ -161,7 +165,6 @@ add_executable(ReplaylarkCore WIN32
     src/render/ShaderLibrary.cpp
     src/render/FrameCompositor.cpp
     src/render/OffscreenRenderer.cpp
-    src/render/VideoEncoder.cpp
     src/render/ExportJobQueue.cpp
     src/render/DualScreenPresenter.cpp
     src/ui/ThemeManager.cpp
@@ -175,6 +178,7 @@ add_executable(ReplaylarkCore WIN32
     src/ui/InspectorPanel.cpp
     src/ui/TimelinePanel.cpp
     src/ui/RenderExportDialog.cpp
+    src/ui/Board2DPanel.cpp
     src/ui/AppShell.cpp
     assets/app.rc
 )
@@ -342,6 +346,23 @@ add_test(
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 )
 
-set_tests_properties(test_coding_board_xml test_packet_index_vfr test_tagging_engine test_homography_accuracy test_telestration_scene test_time_remapper_stopframe PROPERTIES
+add_executable(test_board2d_and_report
+    tests/test_board2d_and_report.cpp
+)
+
+replaylark_apply_common_options(test_board2d_and_report)
+
+target_link_libraries(test_board2d_and_report PRIVATE
+    ReplaylarkCoreLib
+    GTest::gtest_main
+)
+
+add_test(
+    NAME test_board2d_and_report
+    COMMAND test_board2d_and_report
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+)
+
+set_tests_properties(test_coding_board_xml test_packet_index_vfr test_tagging_engine test_homography_accuracy test_telestration_scene test_time_remapper_stopframe test_board2d_and_report PROPERTIES
     ENVIRONMENT "PATH=${CMAKE_SOURCE_DIR}/runtime;$ENV{PATH}"
 )

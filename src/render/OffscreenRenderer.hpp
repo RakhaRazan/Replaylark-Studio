@@ -1,5 +1,6 @@
 #pragma once
 
+#include "board2d/BoardDocument.hpp"
 #include "core/HardwareCapabilities.hpp"
 #include "core/Types.hpp"
 #include "render/FrameCompositor.hpp"
@@ -32,6 +33,9 @@ struct OffscreenRenderContext {
 
     // Maps drawing_scene_id (or strip_id) -> SceneGraph for telestration rendering.
     std::unordered_map<std::string, const telestration::SceneGraph*> scenes_by_id;
+
+    // Maps board2d_doc_id -> BoardDocument for seamless on-the-fly 2D board strip rendering.
+    std::unordered_map<std::string, const board2d::BoardDocument*> board2d_docs_by_id;
 
     // Maps drawing_scene_id (or strip_id) -> calibrated image-to-pitch homography at editing resolution.
     std::unordered_map<std::string, Mat3x3> homography_img_to_pitch;

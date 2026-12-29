@@ -1,5 +1,7 @@
 #pragma once
 
+#include "board2d/BoardDocument.hpp"
+#include "board2d/BoardExporter.hpp"
 #include "core/CommandStack.hpp"
 #include "core/HardwareCapabilities.hpp"
 #include "core/LocalizationManager.hpp"
@@ -17,6 +19,7 @@
 #include "tagging/CodingBoardModel.hpp"
 #include "tagging/HotkeyRouter.hpp"
 #include "timeline/SequenceModel.hpp"
+#include "ui/Board2DPanel.hpp"
 #include "ui/ClipListPanel.hpp"
 #include "ui/CodingBoardPanel.hpp"
 #include "ui/DrawingToolbar.hpp"
@@ -139,6 +142,7 @@ private:
     void switchEditorPitchBlueprint(const std::string& blueprint_id);
     render::OffscreenRenderContext buildOffscreenRenderContext() const;
     void appendClipsToEditorSequence();
+    void updateViewportForTimelinePlayhead(TimecodeMs tl_ms);
 
     const PortablePaths* paths_ = nullptr;
     const HardwareCapabilities* hw_ = nullptr;
@@ -223,8 +227,10 @@ private:
     render::DualScreenPresenter dual_screen_presenter_;
     float timeline_height_ = TimelinePanel::kDefaultHeightPx;
 
-    // Workspace 3 state
-    int pitch_preset_idx_ = 0; // 0 = FIFA 105x68m, 1 = Futsal 40x20m
+    // Workspace 3 state (2D Animated Tactical Board)
+    std::vector<board2d::BoardDocument> board2d_documents_;
+    Board2DPanel board2d_panel_;
+    std::vector<uint8_t> board2d_preview_rgba_;
 
     // Workspace 4 state
     std::string report_notes_;
