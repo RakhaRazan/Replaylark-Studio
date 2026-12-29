@@ -107,6 +107,9 @@ void SettingsManager::validate() {
     if (!isInSet(settings_.default_pitch_blueprint, {"fifa_105x68", "futsal_40x20"})) {
         settings_.default_pitch_blueprint = "fifa_105x68";
     }
+    if (!isInSet(settings_.onnx_execution_provider, {"auto_dml", "cpu_only"})) {
+        settings_.onnx_execution_provider = "auto_dml";
+    }
     if (settings_.models_dir_rel.empty()) {
         settings_.models_dir_rel = "./models/";
     }
@@ -227,6 +230,8 @@ Result<void> SettingsManager::load(const std::filesystem::path& path) {
         settings_.default_pitch_blueprint = readOr<std::string>(t, "default_pitch_blueprint", settings_.default_pitch_blueprint);
         settings_.default_turf_keying = readOr<bool>(t, "default_turf_keying", settings_.default_turf_keying);
         settings_.enable_directml_onnx = readOr<bool>(t, "enable_directml_onnx", settings_.enable_directml_onnx);
+        settings_.onnx_execution_provider = readOr<std::string>(t, "onnx_execution_provider", settings_.onnx_execution_provider);
+        settings_.custom_yolo_model_path = readOr<std::string>(t, "custom_yolo_model_path", settings_.custom_yolo_model_path);
         settings_.models_dir_rel = readOr<std::string>(t, "models_dir_rel", settings_.models_dir_rel);
     }
 
@@ -302,6 +307,8 @@ Result<void> SettingsManager::save(const std::filesystem::path& path) const {
             {"default_pitch_blueprint", s.default_pitch_blueprint},
             {"default_turf_keying", s.default_turf_keying},
             {"enable_directml_onnx", s.enable_directml_onnx},
+            {"onnx_execution_provider", s.onnx_execution_provider},
+            {"custom_yolo_model_path", s.custom_yolo_model_path},
             {"models_dir_rel", s.models_dir_rel}
         }},
         {"shortcuts", {

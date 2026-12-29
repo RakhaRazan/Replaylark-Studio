@@ -283,22 +283,12 @@ void InspectorPanel::render(
             return;
         }
 
-        // 4. Player Tracking Controls (Dynamic 3D mode)
+        // 4. Selected-Object Tracking Controls (Dynamic 3D mode)
         if (scene_graph.scene().mode == telestration::DrawMode::Dynamic3D) {
             ImGui::Separator();
             ImGui::TextColored(pal.muted, "%s", i18n.tr("telestration.tracking_section").c_str());
 
-            if (tracking_state.is_tracking_async) {
-                ImGui::ProgressBar(tracking_state.progress, ImVec2(-1.0f, 18.0f));
-                if (!tracking_state.status_text.empty()) {
-                    ImGui::TextColored(pal.muted, "%s", tracking_state.status_text.c_str());
-                }
-                if (ImGui::Button((i18n.tr("telestration.cancel_tracking") + "##CancelTrk").c_str(), ImVec2(-1.0f, 24.0f))) {
-                    if (callbacks.on_cancel_player_tracking) {
-                        callbacks.on_cancel_player_tracking();
-                    }
-                }
-            } else {
+            if (!tracking_state.is_tracking_async) {
                 pushAccentBtn(pal);
                 if (ImGui::Button((i18n.tr("telestration.track_player") + "##TrackPlr").c_str(), ImVec2(-1.0f, 26.0f))) {
                     if (callbacks.on_start_player_tracking) {
@@ -332,6 +322,71 @@ void InspectorPanel::render(
         }
     } else {
         ImGui::TextColored(pal.muted, "%s", i18n.tr("telestration.no_selection").c_str());
+    }
+
+    // 4b. Multi-Player AI Auto-Tracking (Dynamic 3D mode, available with or without selection)
+    if (scene_graph.scene().mode == telestration::DrawMode::Dynamic3D) {
+        if (obj == nullptr) {
+            ImGui::Separator();
+            ImGui::TextColored(pal.muted, "%s", i18n.tr("telestration.tracking_section").c_str());
+        } else {
+            ImGui::Spacing();
+        }
+
+        if (tracking_state.is_tracking_async) {
+            char prog_overlay[32] = {};
+            std::snprintf(prog_overlay, sizeof(prog_overlay), "%.0f%%", tracking_state.progress * 100.0f);
+            ImGui::ProgressBar(tracking_state.progress, ImVec2(-1.0f, 18.0f), prog_overlay);
+            if (!tracking_state.status_text.empty()) {
+                ImGui::TextWrapped("%s", tracking_state.status_text.c_str());
+            }
+            if (ImGui::Button((i18n.tr("telestration.cancel_tracking") + "##CancelTrk").c_str(), ImVec2(-1.0f, 24.0f))) {
+                if (callbacks.on_cancel_player_tracking) {
+                    callbacks.on_cancel_player_tracking();
+                }
+            }
+        } else {
+            if (tracking_state.ai_model_ready) {
+                pushAccentBtn(pal);
+            }
+            if (ImGui::Button((i18n.tr("telestration.auto_track_all_ai") + "##AutoTrackAllAI").c_str(), ImVec2(-1.0f, 26.0f))) {
+                if (tracking_state.ai_model_ready) {
+                    show_ai_missing_prompt_ = false;
+                    if (callbacks.on_auto_track_all_players) {
+                        callbacks.on_auto_track_all_players();
+                    }
+                } else {
+                    show_ai_missing_prompt_ = true;
+                }
+            }
+            if (tracking_state.ai_model_ready) {
+                popAccentBtn();
+            }
+
+            if (tracking_state.ai_model_ready && tracking_state.detected_track_count > 0) {
+                bool show_boxes = tracking_state.show_ai_boxes;
+                if (ImGui::Checkbox((i18n.tr("telestration.show_ai_boxes") + "##ShowAiBoxes").c_str(), &show_boxes)) {
+                    if (callbacks.on_toggle_ai_boxes) {
+                        callbacks.on_toggle_ai_boxes(show_boxes);
+                    }
+                }
+                ImGui::TextColored(pal.muted, "%s", i18n.tr("telestration.click_ai_box_hint").c_str());
+            } else if (!tracking_state.ai_model_ready && show_ai_missing_prompt_) {
+                ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.card);
+                if (ImGui::BeginChild("##AiMissingCard", ImVec2(-1.0f, 84.0f), ImGuiChildFlags_Border)) {
+                    ImGui::TextWrapped("%s", i18n.tr("telestration.ai_model_missing_prompt").c_str());
+                    ImGui::Spacing();
+                    if (ImGui::Button((i18n.tr("telestration.open_vision_settings") + "##OpenVisSet").c_str(), ImVec2(-1.0f, 22.0f))) {
+                        show_ai_missing_prompt_ = false;
+                        if (callbacks.on_open_vision_settings) {
+                            callbacks.on_open_vision_settings();
+                        }
+                    }
+                }
+                ImGui::EndChild();
+                ImGui::PopStyleColor();
+            }
+        }
     }
 
     ImGui::Separator();

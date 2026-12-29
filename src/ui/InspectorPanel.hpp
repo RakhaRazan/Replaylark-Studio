@@ -15,6 +15,9 @@ struct InspectorCallbacks {
     std::function<void(const std::string&)> on_duplicate_object;
     std::function<void(const std::string&)> on_delete_object;
     std::function<void(const std::string&)> on_start_player_tracking;
+    std::function<void()> on_auto_track_all_players;
+    std::function<void()> on_open_vision_settings;
+    std::function<void(bool)> on_toggle_ai_boxes;
     std::function<void()> on_cancel_player_tracking;
     std::function<void(const std::string&)> on_correct_player_position;
     std::function<void(const std::string&, bool)> on_toggle_manual_mode;
@@ -25,6 +28,9 @@ struct PlayerTrackingUiState {
     bool is_tracking_async = false;
     float progress = 0.0f; // [0.0 .. 1.0]
     std::string status_text;
+    bool ai_model_ready = false;
+    int detected_track_count = 0;
+    bool show_ai_boxes = true;
 };
 
 // Right 290 px Object Inspector, Saved States, Player Tracking, & Turf Keying Fine-Tune.
@@ -50,6 +56,7 @@ private:
 
     char save_preset_name_buf_[64] = "Custom Tactical";
     bool show_save_preset_input_ = false;
+    bool show_ai_missing_prompt_ = false;
     int selected_preset_idx_ = -1;
 };
 

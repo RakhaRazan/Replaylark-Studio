@@ -179,6 +179,10 @@ Result<void> AppShell::initialize(
     }
     pdf_report_panel_.initialize(paths.assetsDir(), paths.localesDir(), s.report_language);
 
+    // Initialize BELOW_NORMAL ThreadPool for optional Phase 7 AI multi-player tracking.
+    ai_thread_pool_ = std::make_unique<ThreadPool>(hw.cpu_physical_cores, true);
+    refreshAiVisionConfig();
+
     // Enable drag-and-drop video loading directly onto the window.
     glfwSetWindowUserPointer(gl_ctx_.window(), this);
     glfwSetDropCallback(gl_ctx_.window(), &AppShell::onFilesDropped);
@@ -338,6 +342,13 @@ void AppShell::promptOpenVideoDialog() {
 }
 
 void AppShell::shutdown() noexcept {
+    cancelAutoTrackAllPlayers();
+    if (ai_thread_pool_) {
+        ai_thread_pool_->shutdown();
+        ai_thread_pool_.reset();
+    }
+    onnx_tracker_.unloadModel();
+    pitch_auto_detector_.unloadOnnxKeypointsModel();
     dual_screen_presenter_.close();
     dual_screen_active_ = false;
     if (gl_ctx_.window() != nullptr) {
@@ -492,6 +503,12 @@ bool AppShell::renderOneFrame() {
         project_db_.isOpen() ? &project_db_ : nullptr,
         [this]() {
             (void)toggleDualScreenPresenter();
+        },
+        [this]() {
+            refreshAiVisionConfig();
+        },
+        [this]() {
+            unloadAiModels();
         }
     );
 
@@ -1050,6 +1067,26 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
             tele.on_calibration_changed = [this]() { recomputeEditorHomography(); };
             tele.on_switch_pitch_blueprint = [this](const std::string& bp_id) { switchEditorPitchBlueprint(bp_id); };
 
+            pollAsyncAiTracking();
+            const int64_t cur_vid_frame = static_cast<int64_t>(
+                (static_cast<double>(viewport_.currentTimeMs()) * std::max(1.0, viewport_.videoFps())) / 1000.0
+            );
+            const std::vector<vision::TrackedObject>* cur_ai_dets = nullptr;
+            if (tracking_ui_state_.show_ai_boxes && !ai_detected_per_frame_.empty()) {
+                auto it = ai_detected_per_frame_.lower_bound(cur_vid_frame);
+                if (it == ai_detected_per_frame_.end() && it != ai_detected_per_frame_.begin()) {
+                    --it;
+                }
+                if (it != ai_detected_per_frame_.end() &&
+                    std::llabs(it->first - cur_vid_frame) <= 3) {
+                    cur_ai_dets = &it->second;
+                }
+            }
+            tele.detected_players = cur_ai_dets;
+            tele.on_click_detected_player = [this](const vision::TrackedObject& det) {
+                attachToolToDetectedPlayer(det);
+            };
+
             viewport_.render(
                 theme_,
                 *i18n_,
@@ -1083,8 +1120,16 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
                 }
             };
             insp_cb.on_cancel_player_tracking = [this]() {
-                tracking_ui_state_.is_tracking_async = false;
-                tracking_ui_state_.progress = 0.0f;
+                cancelAutoTrackAllPlayers();
+            };
+            insp_cb.on_auto_track_all_players = [this]() {
+                startAutoTrackAllPlayersAsync();
+            };
+            insp_cb.on_open_vision_settings = [this]() {
+                openSettingsTab(3);
+            };
+            insp_cb.on_toggle_ai_boxes = [this](bool show) {
+                tracking_ui_state_.show_ai_boxes = show;
             };
             insp_cb.on_correct_player_position = [this](const std::string& id) {
                 if (auto* obj = editor_scene_graph_.findObject(id)) {
@@ -2295,6 +2340,265 @@ void AppShell::updateViewportForTimelinePlayhead(TimecodeMs tl_ms) {
         }
     }
     viewport_.clearOverrideFrame();
+}
+
+void AppShell::refreshAiVisionConfig() {
+    if (paths_ == nullptr || settings_mgr_ == nullptr || hw_ == nullptr) {
+        return;
+    }
+    const auto& s = settings_mgr_->settings();
+    const bool prefer_dml = (s.onnx_execution_provider != "cpu_only");
+    onnx_tracker_.setExecutionProviderPreference(
+        prefer_dml ? vision::ExecutionProviderPreference::AutoDirectML
+                   : vision::ExecutionProviderPreference::CpuOnly
+    );
+    onnx_tracker_.setPhysicalCores(hw_->cpu_physical_cores);
+
+    const std::filesystem::path yolo_path = vision::OnnxDetectorTracker::resolveYoloModelPath(
+        paths_->modelsDir(),
+        s.custom_yolo_model_path
+    );
+    std::error_code ec;
+    const bool yolo_ready =
+        std::filesystem::exists(yolo_path, ec) && !ec &&
+        std::filesystem::is_regular_file(yolo_path, ec) && !ec &&
+        std::filesystem::file_size(yolo_path, ec) >= 64 && !ec;
+    tracking_ui_state_.ai_model_ready = yolo_ready;
+
+    // Wire optional pitch_keypoints_lite.onnx hook (falls back cleanly to classical Hough if absent).
+    (void)pitch_auto_detector_.configureOnnxKeypointsModel(
+        paths_->modelsDir(),
+        prefer_dml,
+        hw_->cpu_physical_cores
+    );
+}
+
+void AppShell::unloadAiModels() {
+    cancelAutoTrackAllPlayers();
+    onnx_tracker_.unloadModel();
+    pitch_auto_detector_.unloadOnnxKeypointsModel();
+    ai_detected_per_frame_.clear();
+    tracking_ui_state_.detected_track_count = 0;
+    showToast(i18n_->tr("settings.tracking.unload_ai_done"));
+}
+
+void AppShell::cancelAutoTrackAllPlayers() {
+    ai_track_stop_source_.request_stop();
+    if (ai_track_future_.valid()) {
+        try {
+            (void)ai_track_future_.get();
+        } catch (...) {
+        }
+    }
+    tracking_ui_state_.is_tracking_async = false;
+    tracking_ui_state_.progress = 0.0f;
+}
+
+void AppShell::startAutoTrackAllPlayersAsync() {
+    if (tracking_ui_state_.is_tracking_async || !ai_thread_pool_ ||
+        paths_ == nullptr || settings_mgr_ == nullptr || hw_ == nullptr) {
+        return;
+    }
+    if (!viewport_.hasVideo() || viewport_.loadedVideoPath().empty()) {
+        showToast(i18n_->tr("tagging.lineup_no_video_frame"));
+        return;
+    }
+
+    const auto& s = settings_mgr_->settings();
+    const std::filesystem::path model_path = vision::OnnxDetectorTracker::resolveYoloModelPath(
+        paths_->modelsDir(),
+        s.custom_yolo_model_path
+    );
+    const std::filesystem::path video_path = viewport_.loadedVideoPath();
+    const HardwareCapabilities hw_copy = *hw_;
+    const std::string dec_backend = s.decode_backend;
+
+    // Determine active clip segment window (bounded to <= 12 s / 360 frames for RAM safety).
+    TimecodeMs seg_start_ms = std::max<TimecodeMs>(0, viewport_.currentTimeMs());
+    TimecodeMs seg_end_ms = std::min<TimecodeMs>(viewport_.durationMs(), seg_start_ms + 8000);
+    for (const auto* st : editor_sequence_.stripsAtTime(timeline_panel_.playheadMs())) {
+        if (st->type == timeline::StripType::Video) {
+            seg_start_ms = std::max<TimecodeMs>(0, st->source_in_ms);
+            seg_end_ms = std::min<TimecodeMs>(
+                viewport_.durationMs(),
+                std::min<TimecodeMs>(st->source_out_ms, seg_start_ms + 12000)
+            );
+            break;
+        }
+    }
+    if (seg_end_ms <= seg_start_ms) {
+        seg_end_ms = std::min<TimecodeMs>(viewport_.durationMs(), seg_start_ms + 3000);
+    }
+
+    ai_track_stop_source_ = std::stop_source{};
+    const std::stop_token stop_tok = ai_track_stop_source_.get_token();
+    tracking_ui_state_.is_tracking_async = true;
+    tracking_ui_state_.progress = 0.0f;
+    tracking_ui_state_.status_text = "Loading ONNX model...";
+    {
+        std::lock_guard<std::mutex> lock(ai_progress_mutex_);
+        ai_progress_shared_ = 0.0f;
+        ai_status_shared_ = "Loading ONNX model...";
+    }
+
+    ai_track_future_ = ai_thread_pool_->submit([this, model_path, video_path, hw_copy, dec_backend, seg_start_ms, seg_end_ms, stop_tok]() -> Result<vision::MultiTrackClipResult> {
+        const auto load_res = onnx_tracker_.loadModel(model_path);
+        if (!load_res.ok()) {
+            return Result<vision::MultiTrackClipResult>::failure(
+                load_res.error().code,
+                load_res.error().message
+            );
+        }
+
+        media::VideoDecoder dec;
+        const auto open_res = dec.open(video_path, hw_copy, dec_backend, 16);
+        if (!open_res.ok()) {
+            return Result<vision::MultiTrackClipResult>::failure(
+                open_res.error().code,
+                open_res.error().message
+            );
+        }
+
+        const int64_t f_start = dec.packetIndex().frameForTimeMs(seg_start_ms);
+        const int64_t f_end = std::min<int64_t>(
+            dec.totalFrames() - 1,
+            std::max<int64_t>(f_start, dec.packetIndex().frameForTimeMs(seg_end_ms))
+        );
+        const int64_t max_frames = std::min<int64_t>(f_end - f_start + 1, 240);
+
+        std::vector<vision::ClipFrameInput> frames;
+        frames.reserve(static_cast<size_t>(std::max<int64_t>(1, max_frames)));
+
+        for (int64_t i = 0; i < max_frames; ++i) {
+            if (stop_tok.stop_requested()) {
+                break;
+            }
+            auto fr = (i == 0) ? dec.seekToFrame(f_start) : dec.stepFrame(1);
+            if (!fr.ok() || !fr.value()) {
+                break;
+            }
+            const auto& df = *fr.value();
+            if (df.width <= 0 || df.height <= 0 || df.plane_y.empty()) {
+                continue;
+            }
+
+            cv::Mat bgr;
+            if (df.pixel_format == media::VideoPixelFormat::YUV420P &&
+                !df.plane_u.empty() && !df.plane_v.empty()) {
+                cv::Mat yuv(df.height + df.height / 2, df.width, CV_8UC1);
+                for (int r = 0; r < df.height; ++r) {
+                    std::memcpy(yuv.ptr<uint8_t>(r), df.plane_y.data() + static_cast<size_t>(r) * static_cast<size_t>(df.stride_y), static_cast<size_t>(df.width));
+                }
+                const int half_w = df.width / 2;
+                const int half_h = df.height / 2;
+                uint8_t* u_dst = yuv.ptr<uint8_t>(df.height);
+                for (int r = 0; r < half_h; ++r) {
+                    std::memcpy(u_dst + static_cast<size_t>(r) * static_cast<size_t>(half_w), df.plane_u.data() + static_cast<size_t>(r) * static_cast<size_t>(df.stride_u), static_cast<size_t>(half_w));
+                }
+                uint8_t* v_dst = u_dst + static_cast<size_t>(half_h) * static_cast<size_t>(half_w);
+                for (int r = 0; r < half_h; ++r) {
+                    std::memcpy(v_dst + static_cast<size_t>(r) * static_cast<size_t>(half_w), df.plane_v.data() + static_cast<size_t>(r) * static_cast<size_t>(df.stride_v), static_cast<size_t>(half_w));
+                }
+                cv::cvtColor(yuv, bgr, cv::COLOR_YUV2BGR_I420);
+            } else if (df.pixel_format == media::VideoPixelFormat::NV12 && !df.plane_u.empty()) {
+                cv::Mat nv12(df.height + df.height / 2, df.width, CV_8UC1);
+                for (int r = 0; r < df.height; ++r) {
+                    std::memcpy(nv12.ptr<uint8_t>(r), df.plane_y.data() + static_cast<size_t>(r) * static_cast<size_t>(df.stride_y), static_cast<size_t>(df.width));
+                }
+                const int half_h = df.height / 2;
+                for (int r = 0; r < half_h; ++r) {
+                    std::memcpy(nv12.ptr<uint8_t>(df.height + r), df.plane_u.data() + static_cast<size_t>(r) * static_cast<size_t>(df.stride_u), static_cast<size_t>(df.width));
+                }
+                cv::cvtColor(nv12, bgr, cv::COLOR_YUV2BGR_NV12);
+            } else {
+                continue;
+            }
+
+            frames.push_back(vision::ClipFrameInput{df.frame_index, df.time_ms, std::move(bgr)});
+            {
+                std::lock_guard<std::mutex> lock(ai_progress_mutex_);
+                ai_progress_shared_ = 0.25f * (static_cast<float>(i + 1) / static_cast<float>(std::max<int64_t>(1, max_frames)));
+                ai_status_shared_ = "Decoding frames " + std::to_string(i + 1) + "/" + std::to_string(max_frames);
+            }
+        }
+        dec.close();
+
+        return onnx_tracker_.trackClipSegment(
+            frames,
+            [this](float pct, const std::string& msg) {
+                std::lock_guard<std::mutex> lock(ai_progress_mutex_);
+                ai_progress_shared_ = 0.25f + 0.75f * pct;
+                ai_status_shared_ = msg;
+            },
+            stop_tok
+        );
+    });
+}
+
+void AppShell::pollAsyncAiTracking() {
+    if (!tracking_ui_state_.is_tracking_async || !ai_track_future_.valid()) {
+        return;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(ai_progress_mutex_);
+        tracking_ui_state_.progress = ai_progress_shared_;
+        tracking_ui_state_.status_text = ai_status_shared_;
+    }
+
+    if (ai_track_future_.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
+        return;
+    }
+
+    tracking_ui_state_.is_tracking_async = false;
+    auto res = ai_track_future_.get();
+    if (!res.ok()) {
+        tracking_ui_state_.progress = 0.0f;
+        tracking_ui_state_.status_text = res.error().message;
+        showToast(res.error().message);
+        return;
+    }
+
+    auto& data = res.value();
+    ai_detected_per_frame_ = std::move(data.per_frame_objects);
+    for (auto& [tid, tr] : data.tracks) {
+        entity_tracks_[tr.entity_id] = vision::TrackKeyframeEditor(std::move(tr));
+    }
+    tracking_ui_state_.detected_track_count = static_cast<int>(data.tracks.size());
+    tracking_ui_state_.progress = 1.0f;
+    tracking_ui_state_.status_text =
+        std::to_string(data.tracks.size()) + " tracks (" +
+        vision::activeProviderToString(onnx_tracker_.activeProvider()) + ")";
+    showToast(i18n_->tr("telestration.ai_track_complete"));
+}
+
+void AppShell::attachToolToDetectedPlayer(const vision::TrackedObject& det) {
+    telestration::GraphicObjectType target_type = telestration::GraphicObjectType::PlayerRing;
+    switch (active_tool_) {
+        case DrawingTool::Spotlight:
+            target_type = telestration::GraphicObjectType::Spotlight;
+            break;
+        case DrawingTool::ConnectedLine:
+            target_type = telestration::GraphicObjectType::ConnectedLine;
+            break;
+        case DrawingTool::OffsideLine:
+            target_type = telestration::GraphicObjectType::OffsideLine;
+            break;
+        default:
+            target_type = telestration::GraphicObjectType::PlayerRing;
+            break;
+    }
+
+    const Vec2 start_px = det.foot_px;
+    const Vec2 end_px{det.foot_px.x + std::max(24.0f, det.box.w), det.foot_px.y};
+    createEditorObjectCommand(target_type, start_px, end_px);
+
+    if (!selected_editor_obj_id_.empty()) {
+        if (auto* obj = editor_scene_graph_.findObject(selected_editor_obj_id_)) {
+            obj->linked_entity_id = "ai_track_" + std::to_string(det.track_id);
+            persistEditorScene();
+        }
+    }
 }
 
 } // namespace replaylark

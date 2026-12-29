@@ -45,6 +45,8 @@ struct StudioSettings {
     std::string default_pitch_blueprint = "fifa_105x68"; // "fifa_105x68" | "futsal_40x20"
     bool default_turf_keying = true;
     bool enable_directml_onnx = false;
+    std::string onnx_execution_provider = "auto_dml"; // "auto_dml" | "cpu_only"
+    std::string custom_yolo_model_path;               // Optional custom .onnx override
     std::string models_dir_rel = "./models/";
 
     // 06 Shortcuts & Storage

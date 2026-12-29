@@ -4,6 +4,8 @@
 
 #include <windows.h>
 #include <commdlg.h>
+#include <shobjidl.h>
+#include <shellapi.h>
 
 #include <imgui.h>
 
@@ -62,6 +64,95 @@ void popAccentButtonStyle() {
     ImGui::PopStyleColor(4);
 }
 
+// Win32 COM IFileOpenDialog for selecting a local .onnx model file.
+std::filesystem::path browseLocalOnnxFile() {
+    std::filesystem::path result;
+    const HRESULT co_hr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    const bool need_uninit = SUCCEEDED(co_hr);
+
+    IFileOpenDialog* pDialog = nullptr;
+    if (SUCCEEDED(::CoCreateInstance(
+            CLSID_FileOpenDialog,
+            nullptr,
+            CLSCTX_INPROC_SERVER,
+            IID_PPV_ARGS(&pDialog))) &&
+        pDialog != nullptr) {
+        static constexpr COMDLG_FILTERSPEC kFilters[] = {
+            {L"ONNX Models (*.onnx)", L"*.onnx"},
+            {L"All Files (*.*)", L"*.*"}
+        };
+        (void)pDialog->SetFileTypes(2, kFilters);
+        (void)pDialog->SetTitle(L"Import Local ONNX Model");
+        DWORD opts = 0;
+        if (SUCCEEDED(pDialog->GetOptions(&opts))) {
+            (void)pDialog->SetOptions(opts | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR);
+        }
+
+        if (SUCCEEDED(pDialog->Show(nullptr))) {
+            IShellItem* pItem = nullptr;
+            if (SUCCEEDED(pDialog->GetResult(&pItem)) && pItem != nullptr) {
+                PWSTR pszPath = nullptr;
+                if (SUCCEEDED(pItem->GetDisplayName(SIGDN_FILESYSPATH, &pszPath)) && pszPath != nullptr) {
+                    result = std::filesystem::path(pszPath);
+                    ::CoTaskMemFree(pszPath);
+                }
+                pItem->Release();
+            }
+        }
+        pDialog->Release();
+    }
+
+    if (need_uninit) {
+        ::CoUninitialize();
+    }
+    return result;
+}
+
+Result<std::filesystem::path> importOnnxModelAtomically(
+    const std::filesystem::path& src_path,
+    const std::filesystem::path& models_dir
+) {
+    std::error_code ec;
+    std::filesystem::create_directories(models_dir, ec);
+    if (ec) {
+        return Result<std::filesystem::path>::failure(
+            ErrorCode::IoError,
+            "Failed to create models directory"
+        );
+    }
+
+    const std::wstring safe_name = PortablePaths::sanitizeNtfsFilename(src_path.filename().wstring());
+    if (safe_name.empty()) {
+        return Result<std::filesystem::path>::failure(ErrorCode::InvalidArgument, "Invalid model filename");
+    }
+
+    const std::filesystem::path dst_path = models_dir / safe_name;
+    const std::filesystem::path tmp_path =
+        models_dir / (safe_name + L".tmp." + std::to_wstring(::GetCurrentProcessId()));
+
+    std::filesystem::copy_file(
+        src_path,
+        tmp_path,
+        std::filesystem::copy_options::overwrite_existing,
+        ec
+    );
+    if (ec) {
+        std::filesystem::remove(tmp_path, ec);
+        return Result<std::filesystem::path>::failure(
+            ErrorCode::IoError,
+            "Failed to copy ONNX file to staging path"
+        );
+    }
+
+    const auto mv_res = PortablePaths::atomicMoveFile(tmp_path, dst_path);
+    if (!mv_res.ok()) {
+        std::filesystem::remove(tmp_path, ec);
+        return Result<std::filesystem::path>::failure(mv_res.error().code, mv_res.error().message);
+    }
+
+    return Result<std::filesystem::path>::success(dst_path);
+}
+
 } // namespace
 
 void StudioSettingsModal::open() {
@@ -114,6 +205,8 @@ void StudioSettingsModal::resetCurrentTab(
             s.default_pitch_blueprint = def.default_pitch_blueprint;
             s.default_turf_keying = def.default_turf_keying;
             s.enable_directml_onnx = def.enable_directml_onnx;
+            s.onnx_execution_provider = def.onnx_execution_provider;
+            s.custom_yolo_model_path = def.custom_yolo_model_path;
             break;
         case 4:
             s.active_coding_board = def.active_coding_board;
@@ -475,9 +568,13 @@ void StudioSettingsModal::renderTab04Vision(
     const ThemeManager& theme,
     StudioSettings& s,
     const LocalizationManager& i18n,
-    const HardwareCapabilities& hw
+    const HardwareCapabilities& hw,
+    const PortablePaths& paths,
+    const std::function<void()>& on_vision_settings_changed,
+    const std::function<void()>& on_unload_ai_models
 ) {
     const ThemePalette& pal = theme.palette();
+    bool vision_changed = false;
 
     ImGui::PushFont(theme.fontBold());
     ImGui::TextUnformatted(i18n.tr("settings.tracking.title").c_str());
@@ -506,10 +603,11 @@ void StudioSettingsModal::renderTab04Vision(
         s.default_tracker_algo = kTrackerVals[tracker_idx];
         s.default_backend = (tracker_idx == 2) ? "directml_onnx" : "classical_opencv";
         s.enable_directml_onnx = (tracker_idx == 2);
+        vision_changed = true;
     }
 
     if (tracker_idx == 2) {
-        ImGui::TextColored(pal.warning, "Phase 7 Optional Plugin - falls back cleanly to Classical KCF (0 VRAM) when ./models/*.onnx is absent.");
+        ImGui::TextColored(pal.warning, "Optional ONNX DirectML + ByteTrack - falls back cleanly to Classical KCF (0 VRAM) when ./models/*.onnx is absent.");
     } else {
         ImGui::TextColored(pal.positive, "Active: 0 MB VRAM Classical OpenCV CPU path (safe for 2015 hardware).");
     }
@@ -518,7 +616,119 @@ void StudioSettingsModal::renderTab04Vision(
     ImGui::Separator();
     ImGui::Spacing();
 
-    // 2. Default Pitch Blueprint
+    // 2. Optional ONNX AI Model Manager
+    ImGui::PushFont(theme.fontBold());
+    ImGui::TextUnformatted(i18n.tr("settings.tracking.model_manager_title").c_str());
+    ImGui::PopFont();
+    ImGui::Spacing();
+
+    const std::filesystem::path models_dir = paths.modelsDir();
+    auto renderModelStatusCard = [&](const char* card_id, const char* filename, const char* purpose, const std::filesystem::path& path) {
+        std::error_code ec;
+        const bool exists = std::filesystem::exists(path, ec) && !ec &&
+                            std::filesystem::is_regular_file(path, ec) && !ec;
+        const uintmax_t bytes = exists ? std::filesystem::file_size(path, ec) : 0;
+        const bool valid = exists && bytes >= 64;
+
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.card);
+        if (ImGui::BeginChild(card_id, ImVec2(0.0f, 52.0f), ImGuiChildFlags_Border)) {
+            ImGui::PushFont(theme.fontMono());
+            ImGui::TextUnformatted(filename);
+            ImGui::PopFont();
+            ImGui::SameLine(270.0f);
+            if (valid) {
+                char sz_buf[64] = {};
+                std::snprintf(
+                    sz_buf,
+                    sizeof(sz_buf),
+                    "%s (%.1f MB)",
+                    i18n.tr("settings.tracking.model_ready").c_str(),
+                    static_cast<double>(bytes) / (1024.0 * 1024.0)
+                );
+                ImGui::TextColored(pal.positive, "%s", sz_buf);
+            } else {
+                ImGui::TextColored(pal.muted, "%s", i18n.tr("settings.tracking.model_not_installed").c_str());
+            }
+            ImGui::TextColored(pal.muted, "%s", purpose);
+        }
+        ImGui::EndChild();
+        ImGui::PopStyleColor();
+    };
+
+    const std::filesystem::path yolo_path = !s.custom_yolo_model_path.empty()
+        ? std::filesystem::path(PortablePaths::utf8ToWide(s.custom_yolo_model_path))
+        : (models_dir / L"yolo11n_football.onnx");
+    const std::filesystem::path pitch_kp_path = models_dir / L"pitch_keypoints_lite.onnx";
+
+    renderModelStatusCard(
+        "##ModelCardYolo",
+        "yolo11n_football.onnx",
+        "Multi-player + ball detection for ByteTrack auto-tracking",
+        yolo_path
+    );
+    ImGui::Spacing();
+    renderModelStatusCard(
+        "##ModelCardPitchKp",
+        "pitch_keypoints_lite.onnx",
+        "Single-frame pitch landmark homography initializer",
+        pitch_kp_path
+    );
+
+    ImGui::Spacing();
+    if (ImGui::Button((i18n.tr("settings.tracking.import_onnx_btn") + "##ImpOnnx").c_str(), ImVec2(175.0f, 26.0f))) {
+        const std::filesystem::path chosen = browseLocalOnnxFile();
+        if (!chosen.empty()) {
+            const auto imp_res = importOnnxModelAtomically(chosen, models_dir);
+            if (imp_res.ok()) {
+                const std::string fname = PortablePaths::wideToUtf8(imp_res.value().filename().wstring());
+                if (fname != "yolo11n_football.onnx" && fname != "pitch_keypoints_lite.onnx") {
+                    s.custom_yolo_model_path = PortablePaths::wideToUtf8(imp_res.value().wstring());
+                }
+                vision_status_note_ = i18n.tr("settings.tracking.import_onnx_success") + " (" + fname + ")";
+                vision_changed = true;
+            } else {
+                vision_status_note_ = i18n.tr("settings.tracking.import_onnx_failed") + ": " + imp_res.error().message;
+            }
+        }
+    }
+    ImGui::SameLine(0.0f, 8.0f);
+    if (ImGui::Button((i18n.tr("settings.tracking.open_models_folder") + "##OpenModDir").c_str(), ImVec2(165.0f, 26.0f))) {
+        std::error_code ec;
+        std::filesystem::create_directories(models_dir, ec);
+        ::ShellExecuteW(nullptr, L"open", models_dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
+    ImGui::SameLine(0.0f, 8.0f);
+    if (ImGui::Button((i18n.tr("settings.tracking.unload_ai_models") + "##UnloadAi").c_str(), ImVec2(210.0f, 26.0f))) {
+        if (on_unload_ai_models) {
+            on_unload_ai_models();
+        }
+        vision_status_note_ = i18n.tr("settings.tracking.unload_ai_done");
+    }
+
+    ImGui::Spacing();
+    const std::string ep_auto = i18n.tr("settings.tracking.provider_auto_dml");
+    const std::string ep_cpu = i18n.tr("settings.tracking.provider_cpu_only");
+    const char* ep_labels[2] = {ep_auto.c_str(), ep_cpu.c_str()};
+    int ep_idx = (s.onnx_execution_provider == "cpu_only") ? 1 : 0;
+    ImGui::SetNextItemWidth(260.0f);
+    if (ImGui::Combo(
+            (i18n.tr("settings.tracking.execution_provider") + "##OnnxEp").c_str(),
+            &ep_idx,
+            ep_labels,
+            2)) {
+        s.onnx_execution_provider = (ep_idx == 1) ? "cpu_only" : "auto_dml";
+        vision_changed = true;
+    }
+
+    if (!vision_status_note_.empty()) {
+        ImGui::TextColored(pal.positive, "%s", vision_status_note_.c_str());
+    }
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    // 3. Default Pitch Blueprint & Turf Keying
     const std::string lbl_fifa = i18n.tr("telestration.pitch_fifa");
     const std::string lbl_futsal = i18n.tr("telestration.pitch_futsal");
     const char* pitch_labels[2] = {lbl_fifa.c_str(), lbl_futsal.c_str()};
@@ -534,11 +744,6 @@ void StudioSettingsModal::renderTab04Vision(
         s.default_pitch_blueprint = kPitchVals[pitch_idx];
     }
 
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::Spacing();
-
-    // 3. Default Turf Keying toggle (ON for Tier 1/2, OFF recommended for Tier 0 legacy iGPU)
     ImGui::Checkbox(
         (i18n.tr("settings.tracking.default_turf_keying") + "##DefTurfKey").c_str(),
         &s.default_turf_keying
@@ -550,8 +755,11 @@ void StudioSettingsModal::renderTab04Vision(
         static_cast<int>(hw.tier)
     );
 
-    ImGui::Spacing();
     ImGui::TextColored(pal.muted, "%s: %s", i18n.tr("settings.tracking.models_path").c_str(), s.models_dir_rel.c_str());
+
+    if (vision_changed && on_vision_settings_changed) {
+        on_vision_settings_changed();
+    }
 }
 
 void StudioSettingsModal::renderTab05Shortcuts(
@@ -892,7 +1100,9 @@ void StudioSettingsModal::render(
     CodingBoardModel* coding_board,
     HotkeyRouter* hotkey_router,
     ProjectDatabase* project_db,
-    const std::function<void()>& on_test_dual_screen
+    const std::function<void()>& on_test_dual_screen,
+    const std::function<void()>& on_vision_settings_changed,
+    const std::function<void()>& on_unload_ai_models
 ) {
     if (!is_open_) {
         return;
@@ -1008,7 +1218,17 @@ void StudioSettingsModal::render(
                 case 0: renderTab01Appearance(theme, s, i18n); break;
                 case 1: renderTab02Language(theme, s, i18n); break;
                 case 2: renderTab03Hardware(theme, s, hw, on_hardware_settings_changed); break;
-                case 3: renderTab04Vision(theme, s, i18n, hw); break;
+                case 3:
+                    renderTab04Vision(
+                        theme,
+                        s,
+                        i18n,
+                        hw,
+                        paths,
+                        on_vision_settings_changed,
+                        on_unload_ai_models
+                    );
+                    break;
                 case 4:
                     renderTab05Shortcuts(
                         theme,

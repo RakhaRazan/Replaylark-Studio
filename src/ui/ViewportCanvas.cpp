@@ -1169,6 +1169,49 @@ void ViewportCanvas::renderTelestrationOverlay(
         }
     }
 
+    // 2b. Optional AI multi-player detected bounding boxes (click any box to attach active tool).
+    if (!calibrating && tele.detected_players != nullptr && !tele.detected_players->empty()) {
+        const ImVec2 mouse_pos = ImGui::GetMousePos();
+        const bool mouse_in_img =
+            mouse_pos.x >= img_min.x && mouse_pos.x <= img_min.x + img_size.x &&
+            mouse_pos.y >= img_min.y && mouse_pos.y <= img_min.y + img_size.y;
+        const bool clicked_box = mouse_in_img && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+        bool handled_click = false;
+
+        for (const auto& det : *tele.detected_players) {
+            const ImVec2 b0 = videoToScreen(Vec2{det.box.x, det.box.y});
+            const ImVec2 b1 = videoToScreen(Vec2{det.box.x + det.box.w, det.box.y + det.box.h});
+            const ImVec2 foot_s = videoToScreen(det.foot_px);
+            const bool hovered =
+                mouse_in_img &&
+                mouse_pos.x >= b0.x && mouse_pos.x <= b1.x &&
+                mouse_pos.y >= b0.y && mouse_pos.y <= b1.y;
+
+            ImVec4 col = hovered ? pal.accent : pal.positive;
+            col.w = hovered ? 0.95f : 0.70f;
+            dl->AddRect(b0, b1, ThemePalette::toU32(col), 3.0f, 0, hovered ? 2.2f : 1.4f);
+            dl->AddCircleFilled(foot_s, 3.5f, ThemePalette::toU32(col));
+
+            char id_lbl[24] = {};
+            std::snprintf(id_lbl, sizeof(id_lbl), "#%d", det.track_id);
+            const ImVec2 lbl_sz = ImGui::CalcTextSize(id_lbl);
+            ImVec4 badge_bg = pal.panel;
+            badge_bg.w = 0.82f;
+            dl->AddRectFilled(
+                ImVec2(b0.x, b0.y - lbl_sz.y - 4.0f),
+                ImVec2(b0.x + lbl_sz.x + 8.0f, b0.y),
+                ThemePalette::toU32(badge_bg),
+                3.0f
+            );
+            dl->AddText(ImVec2(b0.x + 4.0f, b0.y - lbl_sz.y - 2.0f), ThemePalette::toU32(col), id_lbl);
+
+            if (hovered && clicked_box && !handled_click && tele.on_click_detected_player) {
+                tele.on_click_detected_player(det);
+                handled_click = true;
+            }
+        }
+    }
+
     // 3. Draw active SnappingGuides hairlines while dragging.
     for (const auto& g : active_snap_guides_) {
         if (g.vertical) {

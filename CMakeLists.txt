@@ -11,6 +11,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 # Phase 1 dependencies
+include(FetchContent)
 find_package(nlohmann_json CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
 find_package(unofficial-sqlite3 CONFIG REQUIRED)
@@ -23,6 +24,26 @@ find_package(FFMPEG REQUIRED)
 find_package(OpenCV CONFIG REQUIRED)
 find_path(HPDF_INCLUDE_DIR NAMES hpdf.h REQUIRED)
 find_library(HPDF_LIBRARY NAMES hpdf libhpdf hpdfs libhpdfs REQUIRED)
+
+# Phase 7: Prebuilt ONNX Runtime DirectML + DirectML Redistributable (NuGet .nupkg = .zip)
+FetchContent_Declare(
+    onnxruntime_directml
+    URL "https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime.DirectML/1.24.4"
+    DOWNLOAD_NAME "Microsoft.ML.OnnxRuntime.DirectML.1.24.4.zip"
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+)
+FetchContent_Declare(
+    directml_redist
+    URL "https://www.nuget.org/api/v2/package/Microsoft.AI.DirectML/1.15.4"
+    DOWNLOAD_NAME "Microsoft.AI.DirectML.1.15.4.zip"
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+)
+FetchContent_MakeAvailable(onnxruntime_directml directml_redist)
+
+set(REPLAYLARK_ORT_INCLUDE_DIR "${onnxruntime_directml_SOURCE_DIR}/build/native/include")
+set(REPLAYLARK_ORT_LIB "${onnxruntime_directml_SOURCE_DIR}/runtimes/win-x64/native/onnxruntime.lib")
+set(REPLAYLARK_ORT_DLL "${onnxruntime_directml_SOURCE_DIR}/runtimes/win-x64/native/onnxruntime.dll")
+set(REPLAYLARK_DML_DLL "${directml_redist_SOURCE_DIR}/bin/x64-win/DirectML.dll")
 
 function(replaylark_apply_common_options target_name)
     target_compile_definitions(${target_name} PRIVATE
@@ -86,6 +107,8 @@ add_library(ReplaylarkCoreLib STATIC
     src/vision/CameraMotionTracker.cpp
     src/vision/TurfSegmentation.cpp
     src/vision/ClassicalTracker.cpp
+    src/vision/ByteTracker.cpp
+    src/vision/OnnxDetectorTracker.cpp
     src/vision/TrackKeyframeEditor.cpp
     src/telestration/AnimationEvaluator.cpp
     src/telestration/SnappingGuides.cpp
@@ -114,6 +137,10 @@ add_library(ReplaylarkCoreLib STATIC
 
 replaylark_apply_common_options(ReplaylarkCoreLib)
 
+target_compile_definitions(ReplaylarkCoreLib PUBLIC
+    REPLAYLARK_HAS_ONNXRUNTIME=1
+)
+
 target_include_directories(ReplaylarkCoreLib PUBLIC
     "${CMAKE_SOURCE_DIR}/src"
 )
@@ -122,6 +149,7 @@ target_include_directories(ReplaylarkCoreLib SYSTEM PUBLIC
     ${FFMPEG_INCLUDE_DIRS}
     ${OpenCV_INCLUDE_DIRS}
     ${HPDF_INCLUDE_DIR}
+    "${REPLAYLARK_ORT_INCLUDE_DIR}"
 )
 
 target_link_libraries(ReplaylarkCoreLib PUBLIC
@@ -131,6 +159,7 @@ target_link_libraries(ReplaylarkCoreLib PUBLIC
     ${FFMPEG_LIBRARIES}
     ${OpenCV_LIBS}
     ${HPDF_LIBRARY}
+    "${REPLAYLARK_ORT_LIB}"
     dxgi
     dwmapi
     shell32
@@ -139,6 +168,15 @@ target_link_libraries(ReplaylarkCoreLib PUBLIC
     user32
     gdi32
     dbghelp
+)
+
+add_custom_command(TARGET ReplaylarkCoreLib POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_SOURCE_DIR}/runtime"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${REPLAYLARK_ORT_DLL}"
+        "${REPLAYLARK_DML_DLL}"
+        "${CMAKE_SOURCE_DIR}/runtime"
+    COMMENT "Copying ONNX Runtime and DirectML DLLs to ./runtime/"
 )
 
 # ---------------------------------------------------------------------------
@@ -193,6 +231,10 @@ add_executable(ReplaylarkCore WIN32
 )
 
 replaylark_apply_common_options(ReplaylarkCore)
+
+target_compile_definitions(ReplaylarkCore PRIVATE
+    REPLAYLARK_HAS_ONNXRUNTIME=1
+)
 
 target_link_libraries(ReplaylarkCore PRIVATE
     ReplaylarkCoreLib
@@ -373,6 +415,33 @@ add_test(
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 )
 
-set_tests_properties(test_coding_board_xml test_packet_index_vfr test_tagging_engine test_homography_accuracy test_telestration_scene test_time_remapper_stopframe test_board2d_and_report PROPERTIES
+add_executable(test_onnx_bytetrack
+    tests/test_onnx_bytetrack.cpp
+)
+
+replaylark_apply_common_options(test_onnx_bytetrack)
+
+target_link_libraries(test_onnx_bytetrack PRIVATE
+    ReplaylarkCoreLib
+    GTest::gtest_main
+)
+
+# Copy pinned ONNX Runtime + DirectML DLLs next to the test binary so Windows
+# loader resolves our 1.24.4 DLL before C:\Windows\System32\onnxruntime.dll.
+add_custom_command(TARGET test_onnx_bytetrack POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${REPLAYLARK_ORT_DLL}"
+        "${REPLAYLARK_DML_DLL}"
+        "$<TARGET_FILE_DIR:test_onnx_bytetrack>"
+    COMMENT "Copying ONNX Runtime and DirectML DLLs next to test_onnx_bytetrack"
+)
+
+add_test(
+    NAME test_onnx_bytetrack
+    COMMAND test_onnx_bytetrack
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+)
+
+set_tests_properties(test_coding_board_xml test_packet_index_vfr test_tagging_engine test_homography_accuracy test_telestration_scene test_time_remapper_stopframe test_board2d_and_report test_onnx_bytetrack PROPERTIES
     ENVIRONMENT "PATH=${CMAKE_SOURCE_DIR}/runtime;$ENV{PATH}"
 )

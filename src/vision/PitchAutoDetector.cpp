@@ -1,9 +1,19 @@
 #include "vision/PitchAutoDetector.hpp"
 
+#include "core/Logger.hpp"
+#include "core/PortablePaths.hpp"
+#include "vision/OnnxDetectorTracker.hpp"
+
 #include <opencv2/imgproc.hpp>
 
+#if defined(REPLAYLARK_HAS_ONNXRUNTIME) && REPLAYLARK_HAS_ONNXRUNTIME
+#include <onnxruntime_cxx_api.h>
+#endif
+
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <mutex>
 
 namespace replaylark::vision {
 
@@ -84,12 +94,307 @@ std::vector<cv::Point2d> clusterPoints(
     return out;
 }
 
+#if defined(REPLAYLARK_HAS_ONNXRUNTIME) && REPLAYLARK_HAS_ONNXRUNTIME
+class OnnxPitchKeypointInitializer final : public IPitchKeypointInitializer {
+public:
+    OnnxPitchKeypointInitializer(
+        std::filesystem::path model_path,
+        bool prefer_directml,
+        uint32_t physical_cores
+    )
+        : model_path_(std::move(model_path)),
+          prefer_directml_(prefer_directml),
+          physical_cores_(physical_cores) {
+        tryLoad();
+    }
+
+    bool isLoaded() const noexcept {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return session_ != nullptr;
+    }
+
+    const char* backendName() const noexcept override {
+        return (active_provider_ == ActiveExecutionProvider::DirectML)
+            ? "directml_onnx_keypoints"
+            : "cpu_onnx_keypoints";
+    }
+
+    std::optional<std::vector<PointCorrespondence>> detectKeypoints(
+        const cv::Mat& frame_bgr,
+        const PitchModel& pitch
+    ) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!session_ || frame_bgr.empty()) {
+            return std::nullopt;
+        }
+
+        try {
+            const LetterboxParams lb = OnnxDetectorTracker::preprocessLetterbox(
+                frame_bgr,
+                input_size_,
+                input_buf_,
+                scratch_resized_,
+                scratch_padded_
+            );
+
+            const std::array<int64_t, 4> in_shape = {
+                1, 3, static_cast<int64_t>(input_size_), static_cast<int64_t>(input_size_)
+            };
+            Ort::MemoryInfo mem_info =
+                Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+            Ort::Value in_tensor = Ort::Value::CreateTensor<float>(
+                mem_info,
+                input_buf_.data(),
+                input_buf_.size(),
+                in_shape.data(),
+                in_shape.size()
+            );
+
+            const char* in_names[] = {input_name_.c_str()};
+            const char* out_names[] = {output_name_.c_str()};
+            auto outputs = session_->Run(
+                Ort::RunOptions{nullptr},
+                in_names,
+                &in_tensor,
+                1,
+                out_names,
+                1
+            );
+
+            if (outputs.empty() || !outputs[0].IsTensor()) {
+                return std::nullopt;
+            }
+
+            const auto out_info = outputs[0].GetTensorTypeAndShapeInfo();
+            const auto out_shape = out_info.GetShape();
+            const float* out_data = outputs[0].GetTensorData<float>();
+            if (out_data == nullptr) {
+                return std::nullopt;
+            }
+
+            // Canonical pitch landmark ordering matching PitchModel keys.
+            static constexpr std::array<const char*, 12> kCanonicalLandmarks = {{
+                "corner_tl",
+                "corner_tr",
+                "corner_br",
+                "corner_bl",
+                "halfway_top",
+                "halfway_bottom",
+                "center_spot",
+                "penalty_box_left_top_inner",
+                "penalty_box_left_bottom_inner",
+                "penalty_box_right_top_inner",
+                "penalty_box_right_bottom_inner",
+                "penalty_spot_left"
+            }};
+
+            struct ScoredCorr {
+                PointCorrespondence corr;
+                float conf = 0.0f;
+            };
+            std::vector<ScoredCorr> scored;
+
+            const float inv_scale = (lb.scale > 1e-6f) ? (1.0f / lb.scale) : 1.0f;
+            constexpr float kMinKeypointConf = 0.45f;
+
+            // Layout A: [1, K, 3] -> (x, y, conf) where x,y in [0..1] or [0..input_size].
+            if (out_shape.size() == 3 && out_shape[0] >= 1 && out_shape[2] >= 3) {
+                const int64_t K = std::min<int64_t>(
+                    out_shape[1],
+                    static_cast<int64_t>(kCanonicalLandmarks.size())
+                );
+                const int64_t stride = out_shape[2];
+                for (int64_t k = 0; k < K; ++k) {
+                    const float raw_x = out_data[k * stride + 0];
+                    const float raw_y = out_data[k * stride + 1];
+                    const float conf = out_data[k * stride + 2];
+                    if (conf < kMinKeypointConf) {
+                        continue;
+                    }
+                    const auto lm = pitch.landmark(kCanonicalLandmarks[static_cast<size_t>(k)]);
+                    if (!lm.has_value()) {
+                        continue;
+                    }
+                    const float lb_x = (raw_x <= 1.5f) ? (raw_x * static_cast<float>(input_size_)) : raw_x;
+                    const float lb_y = (raw_y <= 1.5f) ? (raw_y * static_cast<float>(input_size_)) : raw_y;
+                    const float img_x = (lb_x - lb.pad_x) * inv_scale;
+                    const float img_y = (lb_y - lb.pad_y) * inv_scale;
+                    if (img_x < -20.0f || img_x > frame_bgr.cols + 20.0f ||
+                        img_y < -20.0f || img_y > frame_bgr.rows + 20.0f) {
+                        continue;
+                    }
+                    scored.push_back(ScoredCorr{PointCorrespondence{Vec2{img_x, img_y}, *lm}, conf});
+                }
+            }
+            // Layout B: [1, K, H, W] heatmaps -> argmax per channel.
+            else if (out_shape.size() == 4 && out_shape[0] >= 1 &&
+                     out_shape[2] >= 8 && out_shape[3] >= 8) {
+                const int64_t K = std::min<int64_t>(
+                    out_shape[1],
+                    static_cast<int64_t>(kCanonicalLandmarks.size())
+                );
+                const int64_t hm_h = out_shape[2];
+                const int64_t hm_w = out_shape[3];
+                const int64_t plane = hm_h * hm_w;
+                for (int64_t k = 0; k < K; ++k) {
+                    const float* hm = out_data + k * plane;
+                    int64_t best_idx = 0;
+                    float best_val = hm[0];
+                    for (int64_t i = 1; i < plane; ++i) {
+                        if (hm[i] > best_val) {
+                            best_val = hm[i];
+                            best_idx = i;
+                        }
+                    }
+                    if (best_val < kMinKeypointConf) {
+                        continue;
+                    }
+                    const auto lm = pitch.landmark(kCanonicalLandmarks[static_cast<size_t>(k)]);
+                    if (!lm.has_value()) {
+                        continue;
+                    }
+                    const float hx = static_cast<float>(best_idx % hm_w) + 0.5f;
+                    const float hy = static_cast<float>(best_idx / hm_w) + 0.5f;
+                    const float lb_x = hx * (static_cast<float>(input_size_) / static_cast<float>(hm_w));
+                    const float lb_y = hy * (static_cast<float>(input_size_) / static_cast<float>(hm_h));
+                    const float img_x = (lb_x - lb.pad_x) * inv_scale;
+                    const float img_y = (lb_y - lb.pad_y) * inv_scale;
+                    scored.push_back(ScoredCorr{PointCorrespondence{Vec2{img_x, img_y}, *lm}, best_val});
+                }
+            }
+
+            if (scored.size() < 4) {
+                return std::nullopt;
+            }
+
+            std::sort(
+                scored.begin(),
+                scored.end(),
+                [](const ScoredCorr& a, const ScoredCorr& b) {
+                    return a.conf > b.conf;
+                }
+            );
+
+            std::vector<PointCorrespondence> corrs;
+            corrs.reserve(scored.size());
+            for (const auto& s : scored) {
+                corrs.push_back(s.corr);
+            }
+            return corrs;
+        } catch (const std::exception& ex) {
+            Logger::warn("ONNX pitch keypoint inference failed ({}); falling back to classical Hough.", ex.what());
+            return std::nullopt;
+        }
+    }
+
+private:
+    void tryLoad() {
+        std::error_code ec;
+        if (!std::filesystem::exists(model_path_, ec) || ec ||
+            std::filesystem::file_size(model_path_, ec) < 64 || ec) {
+            return;
+        }
+        try {
+            Ort::Env& env = OnnxRuntimeSupport::sharedEnv();
+            Ort::SessionOptions opts;
+            const ExecutionProviderPreference pref = prefer_directml_
+                ? ExecutionProviderPreference::AutoDirectML
+                : ExecutionProviderPreference::CpuOnly;
+            OnnxRuntimeSupport::configureSessionOptions(
+                opts,
+                pref,
+                physical_cores_,
+                0,
+                active_provider_
+            );
+
+            const std::wstring wpath = PortablePaths::toWin32LongPath(model_path_);
+            auto sess = std::make_unique<Ort::Session>(env, wpath.c_str(), opts);
+            if (sess->GetInputCount() < 1 || sess->GetOutputCount() < 1) {
+                return;
+            }
+
+            Ort::AllocatorWithDefaultOptions allocator;
+            input_name_ = sess->GetInputNameAllocated(0, allocator).get();
+            output_name_ = sess->GetOutputNameAllocated(0, allocator).get();
+
+            const auto in_shape = sess->GetInputTypeInfo(0).GetTensorTypeAndShapeInfo().GetShape();
+            if (in_shape.size() == 4 && in_shape[2] > 0 && in_shape[2] == in_shape[3]) {
+                input_size_ = std::clamp(static_cast<int>(in_shape[2]), 128, 1280);
+            }
+
+            session_ = std::move(sess);
+            Logger::info(
+                "Loaded optional pitch keypoint ONNX model '{}' (provider={})",
+                PortablePaths::wideToUtf8(model_path_.filename().wstring()),
+                activeProviderToString(active_provider_)
+            );
+        } catch (const std::exception& ex) {
+            Logger::warn("Could not load pitch_keypoints_lite.onnx ({}); using classical Hough.", ex.what());
+            session_.reset();
+        }
+    }
+
+    std::filesystem::path model_path_;
+    bool prefer_directml_ = true;
+    uint32_t physical_cores_ = 4;
+
+    mutable std::mutex mutex_;
+    std::unique_ptr<Ort::Session> session_;
+    std::string input_name_;
+    std::string output_name_;
+    int input_size_ = 320;
+    ActiveExecutionProvider active_provider_ = ActiveExecutionProvider::None;
+    std::vector<float> input_buf_;
+    cv::Mat scratch_resized_;
+    cv::Mat scratch_padded_;
+};
+#endif
+
 } // namespace
+
+std::shared_ptr<IPitchKeypointInitializer> createOnnxPitchKeypointInitializer(
+    const std::filesystem::path& model_path,
+    bool prefer_directml,
+    uint32_t physical_cores
+) {
+#if defined(REPLAYLARK_HAS_ONNXRUNTIME) && REPLAYLARK_HAS_ONNXRUNTIME
+    auto init = std::make_shared<OnnxPitchKeypointInitializer>(
+        model_path,
+        prefer_directml,
+        physical_cores
+    );
+    if (init->isLoaded()) {
+        return init;
+    }
+    return nullptr;
+#else
+    (void)model_path;
+    (void)prefer_directml;
+    (void)physical_cores;
+    return nullptr;
+#endif
+}
 
 void PitchAutoDetector::setExternalInitializer(
     std::shared_ptr<IPitchKeypointInitializer> initializer
 ) {
     external_initializer_ = std::move(initializer);
+}
+
+bool PitchAutoDetector::configureOnnxKeypointsModel(
+    const std::filesystem::path& models_dir,
+    bool prefer_directml,
+    uint32_t physical_cores
+) {
+    const std::filesystem::path model_path = models_dir / L"pitch_keypoints_lite.onnx";
+    auto init = createOnnxPitchKeypointInitializer(model_path, prefer_directml, physical_cores);
+    external_initializer_ = std::move(init);
+    return external_initializer_ != nullptr;
+}
+
+void PitchAutoDetector::unloadOnnxKeypointsModel() noexcept {
+    external_initializer_.reset();
 }
 
 std::optional<AutoPitchProposal> PitchAutoDetector::detect(

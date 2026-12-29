@@ -33,7 +33,9 @@ public:
         CodingBoardModel* coding_board = nullptr,
         HotkeyRouter* hotkey_router = nullptr,
         ProjectDatabase* project_db = nullptr,
-        const std::function<void()>& on_test_dual_screen = nullptr
+        const std::function<void()>& on_test_dual_screen = nullptr,
+        const std::function<void()>& on_vision_settings_changed = nullptr,
+        const std::function<void()>& on_unload_ai_models = nullptr
     );
 
 private:
@@ -49,7 +51,10 @@ private:
         const ThemeManager& theme,
         StudioSettings& s,
         const LocalizationManager& i18n,
-        const HardwareCapabilities& hw
+        const HardwareCapabilities& hw,
+        const PortablePaths& paths,
+        const std::function<void()>& on_vision_settings_changed,
+        const std::function<void()>& on_unload_ai_models
     );
     void renderTab05Shortcuts(
         const ThemeManager& theme,
@@ -76,6 +81,7 @@ private:
     uint64_t cached_disk_bytes_ = 0;
     bool cache_size_dirty_ = true;
     std::string cache_status_note_;
+    std::string vision_status_note_;
     std::string rebinding_button_id_;
     std::string shortcuts_status_note_;
 };

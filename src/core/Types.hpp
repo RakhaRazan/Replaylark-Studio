@@ -12,6 +12,7 @@ enum class ErrorCode : int {
     Ok = 0,
     InvalidArgument,
     NotFound,
+    ModelNotFound,
     AccessDenied,
     IoError,
     ParseError,

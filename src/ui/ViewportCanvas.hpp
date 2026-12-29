@@ -15,6 +15,7 @@
 #include "telestration/SnappingGuides.hpp"
 #include "ui/DrawingToolbar.hpp"
 #include "ui/ThemeManager.hpp"
+#include "vision/ByteTracker.hpp"
 #include "vision/HomographySolver.hpp"
 #include "vision/PitchModel.hpp"
 
@@ -55,6 +56,10 @@ struct TelestrationOverlayState {
     std::function<void()> on_auto_detect_pitch;
     std::function<void()> on_calibration_changed;
     std::function<void(const std::string&)> on_switch_pitch_blueprint;
+
+    // Optional AI multi-player detected boxes for 1-click tool attachment.
+    const std::vector<vision::TrackedObject>* detected_players = nullptr;
+    std::function<void(const vision::TrackedObject&)> on_click_detected_player;
 };
 
 // 60 FPS GPU-accelerated video viewport with rotating PBO uploads, YUV-to-RGB FBO pass,

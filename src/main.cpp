@@ -30,9 +30,11 @@
 #include "media/ProxyGenerator.hpp"
 #include "media/ThumbnailStripGen.hpp"
 #include "media/VideoDecoder.hpp"
+#include "vision/ByteTracker.hpp"
 #include "vision/CameraMotionTracker.hpp"
 #include "vision/ClassicalTracker.hpp"
 #include "vision/HomographySolver.hpp"
+#include "vision/OnnxDetectorTracker.hpp"
 #include "vision/PitchAutoDetector.hpp"
 #include "vision/PitchModel.hpp"
 #include "vision/TrackKeyframeEditor.hpp"
@@ -1646,6 +1648,59 @@ int runSelfTestVision(const PortablePaths& paths) {
             " max_err_px=" + std::to_string(max_player_err_px)
     );
 
+    // 5. Phase 7 ByteTracker occlusion/crossing stability + ONNX DirectML/CPU probe & missing-model fallback.
+    bool bytetrack_ok = false;
+    {
+        ByteTracker bt;
+        int id_a0 = -1, id_b0 = -1, id_a1 = -1, id_b1 = -1;
+        for (int f = 0; f < 30; ++f) {
+            const RectF ba{100.0f + static_cast<float>(f) * 12.0f, 140.0f + static_cast<float>(f) * 4.0f, 34.0f, 76.0f};
+            const RectF bb{440.0f - static_cast<float>(f) * 12.0f, 140.0f + static_cast<float>(f) * 4.0f, 34.0f, 76.0f};
+            std::vector<Detection> dets;
+            if (f < 12 || f > 15) {
+                dets.push_back(Detection{ba, (f == 22) ? 0.30f : 0.88f, 0});
+            }
+            dets.push_back(Detection{bb, 0.90f, 0});
+            const auto objs = bt.update(dets);
+            for (const auto& o : objs) {
+                if (f == 5) {
+                    if (ByteTracker::computeIoU(o.box, ba) > 0.5f) id_a0 = o.track_id;
+                    if (ByteTracker::computeIoU(o.box, bb) > 0.5f) id_b0 = o.track_id;
+                } else if (f == 25) {
+                    if (ByteTracker::computeIoU(o.box, ba) > 0.5f) id_a1 = o.track_id;
+                    if (ByteTracker::computeIoU(o.box, bb) > 0.5f) id_b1 = o.track_id;
+                }
+            }
+        }
+        bytetrack_ok = (id_a0 > 0) && (id_b0 > 0) && (id_a0 != id_b0) &&
+                       (id_a0 == id_a1) && (id_b0 == id_b1);
+    }
+    reportCheck(
+        "bytetrack_occlusion_crossing",
+        bytetrack_ok,
+        "30 frames + 4-frame occlusion + crossing players verified"
+    );
+
+    const ActiveExecutionProvider onnx_ep = OnnxRuntimeSupport::probeAvailableProvider(
+        ExecutionProviderPreference::AutoDirectML,
+        hw.cpu_physical_cores,
+        0
+    );
+    OnnxTrackerConfig missing_cfg;
+    missing_cfg.model_path = paths.modelsDir() / L"__missing_self_test_model__.onnx";
+    OnnxDetectorTracker onnx_probe(missing_cfg);
+    const auto missing_load = onnx_probe.loadModel();
+    const bool onnx_probe_ok =
+        OnnxRuntimeSupport::isCompiledWithOnnxRuntime() &&
+        (onnx_ep == ActiveExecutionProvider::DirectML || onnx_ep == ActiveExecutionProvider::Cpu) &&
+        !missing_load.ok() &&
+        missing_load.error().code == ErrorCode::ModelNotFound;
+    reportCheck(
+        "onnx_directml_probe_and_fallback",
+        onnx_probe_ok,
+        std::string("provider=") + activeProviderToString(onnx_ep) + " missing_model=ModelNotFound"
+    );
+
     const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - t0
     ).count();
@@ -1662,7 +1717,10 @@ int runSelfTestVision(const PortablePaths& paths) {
             {"camera_pan_max_drift_px", max_pan_drift_px},
             {"player_tracker_backend", tracker_backend},
             {"player_tracker_vram_mb", tracker_vram_mb},
-            {"player_tracker_max_err_px", max_player_err_px}
+            {"player_tracker_max_err_px", max_player_err_px},
+            {"bytetrack_ok", bytetrack_ok},
+            {"onnx_execution_provider", activeProviderToString(onnx_ep)},
+            {"onnx_missing_model_safe", onnx_probe_ok}
         }}
     };
     console.writeLine(summary.dump());

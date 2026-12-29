@@ -7,6 +7,7 @@
 #include "core/LocalizationManager.hpp"
 #include "core/PortablePaths.hpp"
 #include "core/SettingsManager.hpp"
+#include "core/ThreadPool.hpp"
 #include "core/Types.hpp"
 #include "data/ProjectDatabase.hpp"
 #include "data/ProjectSession.hpp"
@@ -33,7 +34,9 @@
 #include "ui/TimelinePanel.hpp"
 #include "ui/ViewportCanvas.hpp"
 #include "telestration/SceneGraph.hpp"
+#include "vision/ByteTracker.hpp"
 #include "vision/HomographySolver.hpp"
+#include "vision/OnnxDetectorTracker.hpp"
 #include "vision/PitchAutoDetector.hpp"
 #include "vision/PitchModel.hpp"
 #include "vision/TrackKeyframeEditor.hpp"
@@ -42,6 +45,8 @@
 #include <filesystem>
 #include <future>
 #include <memory>
+#include <mutex>
+#include <stop_token>
 #include <string>
 
 namespace replaylark {
@@ -141,6 +146,12 @@ private:
     void autoSampleEditorTurf();
     void persistEditorScene();
     void switchEditorPitchBlueprint(const std::string& blueprint_id);
+    void refreshAiVisionConfig();
+    void startAutoTrackAllPlayersAsync();
+    void cancelAutoTrackAllPlayers();
+    void pollAsyncAiTracking();
+    void attachToolToDetectedPlayer(const vision::TrackedObject& det);
+    void unloadAiModels();
     render::OffscreenRenderContext buildOffscreenRenderContext() const;
     void appendClipsToEditorSequence();
     void updateViewportForTimelinePlayhead(TimecodeMs tl_ms);
@@ -222,6 +233,14 @@ private:
     Mat3x3 editor_H_pitch_to_img_ = Mat3x3::identity();
     std::map<std::string, vision::TrackKeyframeEditor> entity_tracks_;
     PlayerTrackingUiState tracking_ui_state_;
+    vision::OnnxDetectorTracker onnx_tracker_;
+    std::unique_ptr<ThreadPool> ai_thread_pool_;
+    std::stop_source ai_track_stop_source_;
+    std::future<Result<vision::MultiTrackClipResult>> ai_track_future_;
+    std::mutex ai_progress_mutex_;
+    float ai_progress_shared_ = 0.0f;
+    std::string ai_status_shared_;
+    std::map<int64_t, std::vector<vision::TrackedObject>> ai_detected_per_frame_;
     timeline::SequenceModel editor_sequence_;
     TimelinePanel timeline_panel_;
     RenderExportDialog render_export_dialog_;
