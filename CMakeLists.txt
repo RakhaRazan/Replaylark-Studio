@@ -187,6 +187,7 @@ add_executable(ReplaylarkCore WIN32
     src/ui/TimelinePanel.cpp
     src/ui/RenderExportDialog.cpp
     src/ui/Board2DPanel.cpp
+    src/ui/PdfReportPanel.cpp
     src/ui/AppShell.cpp
     assets/app.rc
 )

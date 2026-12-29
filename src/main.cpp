@@ -2129,7 +2129,24 @@ int runSmokeUi(
         "export.scope_montage",
         "export.start_render",
         "dual_screen.section_title",
-        "dual_screen.test_window"
+        "dual_screen.test_window",
+        "board2d.squad_tools_title",
+        "board2d.pitch_full_11v11",
+        "board2d.insert_into_timeline",
+        "board2d.export_mp4",
+        "board2d.export_png",
+        "report.builder_title",
+        "report.include_summary_charts",
+        "report.include_timestamps",
+        "report.include_qr_links",
+        "report.layout_2_per_page",
+        "report.layout_4_per_page",
+        "report.template_light",
+        "report.template_dark",
+        "report.pdf_output_language",
+        "report.export_pdf_cta",
+        "report.open_pdf",
+        "report.open_folder"
     };
     for (const char* lang : {"id", "en"}) {
         (void)i18n.setLanguage(lang);

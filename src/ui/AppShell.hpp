@@ -26,6 +26,7 @@
 #include "ui/HardwareStatusBar.hpp"
 #include "ui/InspectorPanel.hpp"
 #include "ui/LineupOverlayPanel.hpp"
+#include "ui/PdfReportPanel.hpp"
 #include "ui/RenderExportDialog.hpp"
 #include "ui/StudioSettingsModal.hpp"
 #include "ui/ThemeManager.hpp"
@@ -232,8 +233,9 @@ private:
     Board2DPanel board2d_panel_;
     std::vector<uint8_t> board2d_preview_rgba_;
 
-    // Workspace 4 state
-    std::string report_notes_;
+    // Workspace 4 state (Auto PDF Tactical Report Studio)
+    PdfReportPanel pdf_report_panel_;
+    WorkspaceTab last_rendered_tab_ = WorkspaceTab::Tagging;
 };
 
 } // namespace replaylark

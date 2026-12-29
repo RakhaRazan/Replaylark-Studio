@@ -173,10 +173,11 @@ Result<void> AppShell::initialize(
         return vp_res;
     }
 
-    // Seed default Workspace 3 2D tactical board document.
+    // Seed default Workspace 3 2D tactical board document & initialize Workspace 4 Report Studio.
     if (board2d_documents_.empty()) {
         board2d_documents_.push_back(board2d::BoardDocument::createDefault());
     }
+    pdf_report_panel_.initialize(paths.assetsDir(), paths.localesDir(), s.report_language);
 
     // Enable drag-and-drop video loading directly onto the window.
     glfwSetWindowUserPointer(gl_ctx_.window(), this);
@@ -346,6 +347,7 @@ void AppShell::shutdown() noexcept {
     closeProject();
     clip_list_panel_.shutdown();
     lineup_overlay_panel_.shutdown();
+    pdf_report_panel_.shutdown();
     viewport_.shutdown();
     shader_lib_.clear();
 
@@ -426,9 +428,18 @@ bool AppShell::renderOneFrame() {
             renderWorkspaceBoard2D(0.0f, work_y, w, work_h);
             break;
         case WorkspaceTab::PdfReport:
+            if (last_rendered_tab_ != WorkspaceTab::PdfReport) {
+                pdf_report_panel_.refreshFromProject(
+                    project_db_.isOpen() ? &project_db_ : nullptr,
+                    board2d_documents_,
+                    active_project_dir_,
+                    true
+                );
+            }
             renderWorkspaceReport(0.0f, work_y, w, work_h);
             break;
     }
+    last_rendered_tab_ = active_tab_;
 
     status_bar_.render(
         theme_,
@@ -1279,94 +1290,97 @@ void AppShell::renderWorkspaceReport(float x, float y, float w, float h) {
         ImGuiWindowFlags_NoSavedSettings;
 
     if (ImGui::Begin("##WorkspaceReport", nullptr, kHostFlags)) {
-        const float pad = 8.0f;
-        const float inner_h = h - pad * 2.0f;
-        const float left_w = 280.0f;
-        const float right_w = 300.0f;
-        const float center_w = std::max(260.0f, w - pad * 2.0f - left_w - right_w - 16.0f);
-
-        // Left 280 px Report Builder & Clip Picker
-        ImGui::BeginChild("##ReportBuilder", ImVec2(left_w, inner_h), ImGuiChildFlags_Border);
-        {
-            ImGui::PushFont(theme_.fontBold());
-            ImGui::TextUnformatted("Report Builder & Clip Picker");
-            ImGui::PopFont();
-            ImGui::Separator();
-            ImGui::TextColored(pal.muted, "Included Sections:");
-            ImGui::BulletText("Match Summary & Event Stats");
-            ImGui::BulletText("Annotated Storyboard Frames");
-            ImGui::BulletText("2D Tactical Board Diagrams");
-            ImGui::BulletText("QR Match Metadata");
-        }
-        ImGui::EndChild();
-
-        ImGui::SameLine(0.0f, 8.0f);
-
-        // Center Live A4 Page Preview Canvas (neutral white paper)
-        ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.canvas);
-        ImGui::BeginChild("##ReportPreviewHost", ImVec2(center_w, inner_h), ImGuiChildFlags_Border);
-        {
-            const float a4_h = std::min(inner_h - 32.0f, 640.0f);
-            const float a4_w = a4_h * (210.0f / 297.0f);
-            const float px = std::max(12.0f, (center_w - a4_w) * 0.5f);
-            const float py = std::max(12.0f, (inner_h - a4_h) * 0.5f);
-
-            ImGui::SetCursorPos(ImVec2(px, py));
-            ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.paper_bg);
-            ImGui::PushStyleColor(ImGuiCol_Text, pal.paper_ink);
-            if (ImGui::BeginChild("##A4PagePreview", ImVec2(a4_w, a4_h), ImGuiChildFlags_Border)) {
-                ImGui::PushFont(theme_.fontBold());
-                ImGui::TextUnformatted("REPLAYLARK TACTICAL REPORT");
-                ImGui::PopFont();
-                ImGui::TextColored(
-                    pal.paper_muted,
-                    "Output Language: %s  |  A4 Portrait Preview",
-                    settings_mgr_->settings().report_language.c_str()
-                );
-                ImGui::Separator();
-                ImGui::Spacing();
-                ImGui::TextWrapped("Automatic tagging statistics, telestration storyboard stills, and 2D diagrams render here in Phase 7.");
+        PdfReportPanelCallbacks rcb;
+        rcb.video_frame_provider = [this](
+            const report::ReportItem& item,
+            int sw,
+            int sh,
+            std::vector<uint8_t>& out_rgba
+        ) -> bool {
+            if (!editor_sequence_.strips().empty()) {
+                render::OffscreenRenderer off;
+                if (off.initialize(shader_lib_, sw, sh).ok()) {
+                    const auto rctx = buildOffscreenRenderContext();
+                    const bool ok = off.renderFrameRgba(editor_sequence_, item.timeline_ms, rctx, out_rgba).ok();
+                    off.shutdown();
+                    if (ok && out_rgba.size() == static_cast<size_t>(sw) * static_cast<size_t>(sh) * 4u) {
+                        return true;
+                    }
+                }
             }
-            ImGui::EndChild();
-            ImGui::PopStyleColor(2);
-        }
-        ImGui::EndChild();
-        ImGui::PopStyleColor();
-
-        ImGui::SameLine(0.0f, 8.0f);
-
-        // Right 300 px Tactical Notes + Independent Output Language + Export CTA
-        ImGui::BeginChild("##ReportInspector", ImVec2(right_w, inner_h), ImGuiChildFlags_Border);
-        {
-            ImGui::PushFont(theme_.fontBold());
-            ImGui::TextUnformatted("Tactical Notes & Export");
-            ImGui::PopFont();
-            ImGui::Separator();
-
-            static constexpr const char* kRepLangs[] = {
-                "en", "id", "es", "fr", "de", "it", "pt", "nl", "ru", "vi", "ja", "ko", "zh"
-            };
-            std::string& rep_lang = settings_mgr_->mutableSettings().report_language;
-            int idx = 0;
-            for (int i = 0; i < 13; ++i) {
-                if (rep_lang == kRepLangs[i]) idx = i;
+            return false;
+        };
+        rcb.on_export_pdf_requested = [this](
+            const report::ReportDataModel& model,
+            const report::PdfReportConfig& base_cfg
+        ) {
+            const std::string stem = model.match.title.empty() ? "tactical_report" : model.match.title;
+            const auto out_path = showWin32SaveDialog(
+                L"PDF Document (*.pdf)",
+                L"*.pdf",
+                L"pdf",
+                stem
+            );
+            if (out_path.empty()) {
+                return;
             }
-            ImGui::SetNextItemWidth(right_w - 24.0f);
-            if (ImGui::Combo("Output Language##RepLang", &idx, kRepLangs, 13)) {
-                rep_lang = kRepLangs[idx];
+            report::PdfReportConfig cfg = base_cfg;
+            cfg.assets_dir = paths_->assetsDir();
+            cfg.locales_dir = paths_->localesDir();
+            cfg.project_dir = active_project_dir_;
+
+            render::OffscreenRenderer pdf_off;
+            const bool off_ready = !editor_sequence_.strips().empty() &&
+                pdf_off.initialize(shader_lib_, cfg.snapshot_options.width, cfg.snapshot_options.height).ok();
+            const render::OffscreenRenderContext rctx = buildOffscreenRenderContext();
+            if (off_ready) {
+                cfg.snapshot_options.video_frame_provider = [&](
+                    const report::ReportItem& it,
+                    int sw,
+                    int sh,
+                    std::vector<uint8_t>& out_rgba
+                ) -> bool {
+                    if (sw != pdf_off.targetWidth() || sh != pdf_off.targetHeight()) {
+                        return false;
+                    }
+                    return pdf_off.renderFrameRgba(editor_sequence_, it.timeline_ms, rctx, out_rgba).ok();
+                };
             }
 
-            ImGui::Spacing();
-            ImGui::TextColored(pal.muted, "Coach Notes (optional):");
-            static char notes_buf[512] = "";
-            ImGui::InputTextMultiline("##ReportNotes", notes_buf, sizeof(notes_buf), ImVec2(right_w - 24.0f, 160.0f));
+            const auto res = report::PdfReportWriter::generatePdf(
+                model,
+                cfg,
+                out_path,
+                project_db_.isOpen() ? &project_db_ : nullptr
+            );
+            if (off_ready) {
+                pdf_off.shutdown();
+            }
 
-            ImGui::Spacing();
-            pushAccentButton(pal);
-            ImGui::Button("Export PDF Report##ExportPdfBtn", ImVec2(right_w - 24.0f, 36.0f));
-            popAccentButton();
-        }
-        ImGui::EndChild();
+            if (res.ok()) {
+                pdf_report_panel_.setLastExportedPdfPath(res.value().output_path);
+                if (settings_mgr_ != nullptr) {
+                    settings_mgr_->mutableSettings().report_language = cfg.output_language;
+                }
+                showToast(i18n_->tr("report.exported_toast"), false);
+            } else {
+                showToast(i18n_->tr("report.export_failed_toast") + ": " + res.error().message, false);
+            }
+        };
+        rcb.on_toast = [this](const std::string& msg) {
+            showToast(msg, false);
+        };
+
+        pdf_report_panel_.render(
+            project_db_.isOpen() ? &project_db_ : nullptr,
+            board2d_documents_,
+            active_project_dir_,
+            theme_,
+            *i18n_,
+            w,
+            h,
+            rcb
+        );
     }
     ImGui::End();
 

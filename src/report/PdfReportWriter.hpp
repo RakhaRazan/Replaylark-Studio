@@ -50,6 +50,7 @@ struct PdfReportConfig {
     std::string template_id = "minimalist_light"; // "minimalist_light" | "dark_brief"
     StoryboardLayout layout = StoryboardLayout::TwoPerPage;
     bool include_summary_charts = true;
+    bool include_timestamps = true;
     bool include_qr = true;
 
     std::filesystem::path assets_dir;

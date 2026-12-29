@@ -728,9 +728,11 @@ Result<PdfExportResult> PdfReportWriter::generatePdf(
                 // Top header inside card: Category badge + Title + Timestamp
                 fillRect(page, img_x, card_y + card_h - 24.0f, 8.0f, 12.0f, sent_col);
                 drawText(page, font_bold, 11.0f, img_x + 14.0f, card_y + card_h - 22.0f, item.title, theme.ink_primary, utf8_supported);
-                const std::string badge = item.category + "  |  " + item.timestamp_label;
-                const float bw = measureTextWidth(page, font_reg, 8.5f, badge, utf8_supported);
-                drawText(page, font_reg, 8.5f, kMarginPt + avail_w - bw - 12.0f, card_y + card_h - 21.0f, badge, theme.ink_muted, utf8_supported);
+                if (config.include_timestamps) {
+                    const std::string badge = item.category + "  |  " + item.timestamp_label;
+                    const float bw = measureTextWidth(page, font_reg, 8.5f, badge, utf8_supported);
+                    drawText(page, font_reg, 8.5f, kMarginPt + avail_w - bw - 12.0f, card_y + card_h - 21.0f, badge, theme.ink_muted, utf8_supported);
+                }
 
                 if (frame_img != nullptr) {
                     HPDF_Page_DrawImage(page, frame_img, img_x, img_y, img_w, img_h);
@@ -792,8 +794,10 @@ Result<PdfExportResult> PdfReportWriter::generatePdf(
                 const float pad = 10.0f;
                 fillRect(page, card_x + pad, card_y + card_h - 20.0f, 6.0f, 10.0f, sent_col);
                 drawText(page, font_bold, 9.5f, card_x + pad + 10.0f, card_y + card_h - 19.0f, item.title, theme.ink_primary, utf8_supported);
-                const float tw = measureTextWidth(page, font_reg, 8.0f, item.timestamp_label, utf8_supported);
-                drawText(page, font_reg, 8.0f, card_x + card_w - pad - tw, card_y + card_h - 18.0f, item.timestamp_label, theme.ink_muted, utf8_supported);
+                if (config.include_timestamps) {
+                    const float tw = measureTextWidth(page, font_reg, 8.0f, item.timestamp_label, utf8_supported);
+                    drawText(page, font_reg, 8.0f, card_x + card_w - pad - tw, card_y + card_h - 18.0f, item.timestamp_label, theme.ink_muted, utf8_supported);
+                }
 
                 const float img_w = card_w - pad * 2.0f;
                 const float img_h = img_w * (9.0f / 16.0f);
