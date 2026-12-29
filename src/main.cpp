@@ -13,8 +13,13 @@
 #include "data/CodingBoardSerializer.hpp"
 #include "data/ProjectDatabase.hpp"
 #include "data/ProjectMigrator.hpp"
+#include "data/ProjectSession.hpp"
 #include "data/StatePresetStore.hpp"
 #include "data/XmlInterchange.hpp"
+#include "tagging/ClipManager.hpp"
+#include "tagging/ClipSorterFilter.hpp"
+#include "tagging/CodingBoardModel.hpp"
+#include "tagging/HotkeyRouter.hpp"
 #include "media/FfmpegRaii.hpp"
 #include "media/FrameRingBuffer.hpp"
 #include "media/MediaProbe.hpp"
@@ -1100,6 +1105,202 @@ int runSelfTestMedia(
     return all_ok ? 0 : 1;
 }
 
+int runSelfTestTagging(const PortablePaths& paths) {
+    HeadlessConsole console;
+    const auto t0 = std::chrono::steady_clock::now();
+
+    bool all_ok = true;
+    auto reportCheck = [&](const std::string& name, bool ok, const std::string& detail) {
+        if (!ok) {
+            all_ok = false;
+        }
+        const std::string line =
+            std::string("[self-test-tagging] ") + name + ": " +
+            (ok ? "PASS" : "FAIL") + " (" + detail + ")";
+        console.writeLine(line);
+        Logger::info("{}", line);
+    };
+
+    const std::filesystem::path temp_dir =
+        paths.cacheDir() / (L"self_test_tagging_" + std::to_wstring(::GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(temp_dir, ec);
+    std::filesystem::create_directories(temp_dir, ec);
+
+    {
+        ProjectDatabase db;
+        const auto open_res = db.open(temp_dir);
+        bool setup_ok = open_res.ok() && db.createProject("proj_tag_cli", "CLI Tagging Test").ok();
+        if (setup_ok) {
+            MediaAssetRow media;
+            media.id = "media_cli";
+            media.display_name = "match.mp4";
+            media.relative_path = "./match.mp4";
+            media.container_format = "mp4";
+            media.video_codec = "h264";
+            media.width = 1920;
+            media.height = 1080;
+            media.duration_ms = 90000;
+            media.file_size_bytes = 2048;
+            setup_ok = db.insertMediaAsset(media).ok();
+        }
+        reportCheck("project_setup", setup_ok, "temp SQLite WAL project initialized");
+
+        // 1. CodingBoardModel template load, pre/post-roll boundary clamping, and Live Toggle.
+        CodingBoardModel board;
+        const std::filesystem::path boards_dir = paths.assetsDir() / L"templates" / L"coding_boards";
+        const auto tpl_res = board.loadBuiltInTemplate(boards_dir, "Pro_Tactical.json");
+        bool board_ok = tpl_res.ok() && !board.buttons().empty() && board.saveToDatabase(db, true).ok();
+        if (board_ok) {
+            std::string auto_btn_id;
+            for (const auto& b : board.buttons()) {
+                if (!b.is_toggle_mode && b.pre_roll_ms >= 1000 && b.post_roll_ms >= 1000) {
+                    auto_btn_id = b.id;
+                    break;
+                }
+            }
+            if (auto_btn_id.empty()) {
+                TagButton fallback_btn;
+                fallback_btn.id = "cli_auto_btn";
+                fallback_btn.group_name = "Attacking";
+                fallback_btn.label = "CLI Auto Shot";
+                fallback_btn.hotkey = "Q";
+                fallback_btn.is_toggle_mode = false;
+                fallback_btn.pre_roll_ms = 4000;
+                fallback_btn.post_roll_ms = 6000;
+                if (board.addButton(fallback_btn).ok()) {
+                    auto_btn_id = fallback_btn.id;
+                }
+            }
+            const auto r_low = board.triggerButton(auto_btn_id, 500, 90000);
+            const auto r_high = board.triggerButton(auto_btn_id, 89500, 90000);
+            board.setGlobalLiveToggleMode(true);
+            const auto t_open = board.triggerButton(auto_btn_id, 10000, 90000);
+            const auto t_close = board.triggerButton(auto_btn_id, 10200, 90000);
+            board.setGlobalLiveToggleMode(false);
+            board_ok = !auto_btn_id.empty() &&
+                       r_low.ok() && r_low.value().completed && r_low.value().in_ms == 0 &&
+                       r_high.ok() && r_high.value().completed && r_high.value().out_ms == 90000 &&
+                       t_open.ok() && t_open.value().opened_pending &&
+                       t_close.ok() && t_close.value().completed &&
+                       (t_close.value().out_ms - t_close.value().in_ms) == 1000;
+        }
+        reportCheck("coding_board_modes", board_ok, "pre/post-roll clamping + live toggle verified");
+
+        // 2. HotkeyRouter focus guards and conflict detection.
+        HotkeyRouter router;
+        HotkeyInput text_in;
+        text_in.key = "Q";
+        text_in.want_text_input = true;
+        HotkeyInput space_in;
+        space_in.key = "Space";
+        const bool router_ok =
+            router.routeKey(text_in, HotkeyContextMode::Tagging, board).action ==
+                HotkeyActionKind::Blocked &&
+            router.routeKey(space_in, HotkeyContextMode::Tagging, board).action ==
+                HotkeyActionKind::TransportPlayPause &&
+            router.checkBindingConflict(board, "Space").has_value();
+        reportCheck("hotkey_router", router_ok, "text-input guard + reserved keys verified");
+
+        // 3. ClipManager Undo/Redo + ClipSorterFilter + Sequence export.
+        CommandStack stack;
+        ClipManager mgr(db, stack);
+        bool mgr_ok = mgr.loadFromDatabase("media_cli", 90000).ok();
+        if (mgr_ok) {
+            TaggedClip c1;
+            c1.id = "cli_c1";
+            c1.group_name = "Defending";
+            c1.label = "Press Trap";
+            c1.notes = "Touchline trap";
+            c1.in_ms = 5000;
+            c1.out_ms = 12000;
+            c1.custom_tags = {"press", "half1"};
+
+            TaggedClip c2;
+            c2.id = "cli_c2";
+            c2.group_name = "Attacking";
+            c2.label = "Through Ball";
+            c2.notes = "Central lane";
+            c2.in_ms = 20000;
+            c2.out_ms = 26000;
+            c2.custom_tags = {"central", "half1"};
+
+            mgr_ok = mgr.addClip(c1).ok() &&
+                     mgr.trimClip("cli_c1", 6000, 11500).ok() &&
+                     mgr.setClipFlag("cli_c1", SentimentFlag::Positive).ok() &&
+                     stack.undo() && stack.undo() && stack.undo() &&
+                     mgr.clips().empty() &&
+                     stack.redo() && stack.redo() && stack.redo() &&
+                     mgr.addClip(c2).ok();
+
+            if (mgr_ok) {
+                ClipFilterCriteria filter;
+                filter.sentiment = SentimentFilter::Positive;
+                filter.custom_tags = {"press", "half1"};
+                filter.search_query = "trap";
+                const auto filtered = ClipSorterFilter::filterAndSort(
+                    mgr.clips(),
+                    filter,
+                    ClipSortRule::ByPhaseOrder,
+                    board.phaseSortOrder()
+                );
+
+                const auto sorted_phase = ClipSorterFilter::filterAndSort(
+                    mgr.clips(),
+                    ClipFilterCriteria{},
+                    ClipSortRule::ByPhaseOrder,
+                    board.phaseSortOrder()
+                );
+
+                mgr.setSelectedClipIds({"cli_c2", "cli_c1"});
+                const auto seq_res = mgr.buildEditorSequenceFromSelected("CLI Sequence");
+                const auto strips_res = seq_res.ok()
+                    ? db.queryTimelineStrips(seq_res.value())
+                    : Result<std::vector<TimelineStripRow>>::failure(ErrorCode::InternalError, "seq fail");
+
+                mgr_ok = filtered.size() == 1u && filtered[0].id == "cli_c1" &&
+                         sorted_phase.size() == 2u && sorted_phase[0].id == "cli_c2" &&
+                         strips_res.ok() && strips_res.value().size() == 2u &&
+                         strips_res.value()[0].timeline_start_ms == 0 &&
+                         strips_res.value()[1].timeline_start_ms == 6000;
+            }
+        }
+        reportCheck("clip_manager_sorter_sequence", mgr_ok, "undo/redo x3 + filter/sort + sequence export verified");
+
+        db.close();
+
+        // 4. ProjectSession reopen detects MediaMissing gracefully.
+        ProjectDatabase reopen_db;
+        const auto reopen_res = ProjectSession::openExistingProject(reopen_db, temp_dir);
+        const bool reopen_ok = reopen_res.ok() &&
+                               reopen_res.value().media_status == ProjectMediaStatus::MediaMissing &&
+                               reopen_res.value().clips.size() == 2u;
+        reopen_db.close();
+        reportCheck("project_session_reopen", reopen_ok, "MediaMissing detection verified");
+    }
+
+    std::filesystem::remove_all(temp_dir, ec);
+    const bool cleanup_ok = !std::filesystem::exists(temp_dir, ec);
+    reportCheck("temp_teardown", cleanup_ok, "zero temporary artifacts remaining");
+
+    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0
+    ).count();
+
+    nlohmann::json summary = {
+        {"test", "self-test-tagging"},
+        {"status", all_ok ? "pass" : "fail"},
+        {"duration_ms", elapsed_ms},
+        {"details", {
+            {"undo_redo_depth_tested", 3},
+            {"sequence_strips_verified", 2}
+        }}
+    };
+    console.writeLine(summary.dump());
+
+    return all_ok ? 0 : 1;
+}
+
 int runSmokeUi(
     const PortablePaths& paths,
     const std::chrono::steady_clock::time_point& process_start
@@ -1218,6 +1419,7 @@ int WINAPI wWinMain(
     bool self_test_hw = false;
     bool self_test_db = false;
     bool self_test_media = false;
+    bool self_test_tagging = false;
     bool smoke_ui = false;
     std::filesystem::path self_test_media_path;
     for (size_t i = 0; i < args.size(); ++i) {
@@ -1231,12 +1433,14 @@ int WINAPI wWinMain(
             if (i + 1 < args.size() && args[i + 1].rfind(L"--", 0) != 0) {
                 self_test_media_path = std::filesystem::path(args[i + 1]);
             }
+        } else if (arg == L"--self-test-tagging") {
+            self_test_tagging = true;
         } else if (arg == L"--smoke-ui") {
             smoke_ui = true;
         }
     }
 
-    const bool headless = self_test_hw || self_test_db || self_test_media || smoke_ui;
+    const bool headless = self_test_hw || self_test_db || self_test_media || self_test_tagging || smoke_ui;
 
     // Single-instance guard (Audit Gate A1: RAII UniqueHandle).
     UniqueHandle instance_mutex(::CreateMutexW(
@@ -1270,6 +1474,8 @@ int WINAPI wWinMain(
         exit_code = runSelfTestDb(paths);
     } else if (self_test_media) {
         exit_code = runSelfTestMedia(paths, self_test_media_path);
+    } else if (self_test_tagging) {
+        exit_code = runSelfTestTagging(paths);
     } else if (smoke_ui) {
         exit_code = runSmokeUi(paths, process_start);
     } else {

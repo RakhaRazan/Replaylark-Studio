@@ -62,6 +62,11 @@ add_library(ReplaylarkCoreLib STATIC
     src/data/CodingBoardSerializer.cpp
     src/data/StatePresetStore.cpp
     src/data/XmlInterchange.cpp
+    src/data/ProjectSession.cpp
+    src/tagging/CodingBoardModel.cpp
+    src/tagging/HotkeyRouter.cpp
+    src/tagging/ClipManager.cpp
+    src/tagging/ClipSorterFilter.cpp
     src/media/MediaProbe.cpp
     src/media/PacketIndex.cpp
     src/media/HwAccelContext.cpp
@@ -224,6 +229,23 @@ add_test(
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 )
 
-set_tests_properties(test_coding_board_xml test_packet_index_vfr PROPERTIES
+add_executable(test_tagging_engine
+    tests/test_tagging_engine.cpp
+)
+
+replaylark_apply_common_options(test_tagging_engine)
+
+target_link_libraries(test_tagging_engine PRIVATE
+    ReplaylarkCoreLib
+    GTest::gtest_main
+)
+
+add_test(
+    NAME test_tagging_engine
+    COMMAND test_tagging_engine
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+)
+
+set_tests_properties(test_coding_board_xml test_packet_index_vfr test_tagging_engine PROPERTIES
     ENVIRONMENT "PATH=${CMAKE_SOURCE_DIR}/runtime;$ENV{PATH}"
 )
