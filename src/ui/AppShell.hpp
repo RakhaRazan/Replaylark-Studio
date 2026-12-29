@@ -9,19 +9,24 @@
 #include "data/ProjectDatabase.hpp"
 #include "data/ProjectSession.hpp"
 #include "data/StatePresetStore.hpp"
+#include "render/DualScreenPresenter.hpp"
 #include "render/GlContextManager.hpp"
+#include "render/OffscreenRenderer.hpp"
 #include "render/ShaderLibrary.hpp"
 #include "tagging/ClipManager.hpp"
 #include "tagging/CodingBoardModel.hpp"
 #include "tagging/HotkeyRouter.hpp"
+#include "timeline/SequenceModel.hpp"
 #include "ui/ClipListPanel.hpp"
 #include "ui/CodingBoardPanel.hpp"
 #include "ui/DrawingToolbar.hpp"
 #include "ui/HardwareStatusBar.hpp"
 #include "ui/InspectorPanel.hpp"
 #include "ui/LineupOverlayPanel.hpp"
+#include "ui/RenderExportDialog.hpp"
 #include "ui/StudioSettingsModal.hpp"
 #include "ui/ThemeManager.hpp"
+#include "ui/TimelinePanel.hpp"
 #include "ui/ViewportCanvas.hpp"
 #include "telestration/SceneGraph.hpp"
 #include "vision/HomographySolver.hpp"
@@ -83,6 +88,12 @@ public:
     GlContextManager& glContext() noexcept { return gl_ctx_; }
     const ViewportCanvas& viewport() const noexcept { return viewport_; }
     telestration::SceneGraph& editorSceneGraph() noexcept { return editor_scene_graph_; }
+    timeline::SequenceModel& editorSequence() noexcept { return editor_sequence_; }
+    TimelinePanel& timelinePanel() noexcept { return timeline_panel_; }
+    RenderExportDialog& renderExportDialog() noexcept { return render_export_dialog_; }
+    bool toggleDualScreenPresenter();
+    void closeDualScreenPresenter() noexcept;
+    bool isDualScreenActive() const noexcept { return dual_screen_presenter_.isOpen(); }
     void setEditorDrawMode(telestration::DrawMode mode) noexcept {
         editor_scene_graph_.scene().mode = mode;
         draw_mode_idx_ = static_cast<int>(mode);
@@ -126,6 +137,8 @@ private:
     void autoSampleEditorTurf();
     void persistEditorScene();
     void switchEditorPitchBlueprint(const std::string& blueprint_id);
+    render::OffscreenRenderContext buildOffscreenRenderContext() const;
+    void appendClipsToEditorSequence();
 
     const PortablePaths* paths_ = nullptr;
     const HardwareCapabilities* hw_ = nullptr;
@@ -204,7 +217,11 @@ private:
     Mat3x3 editor_H_pitch_to_img_ = Mat3x3::identity();
     std::map<std::string, vision::TrackKeyframeEditor> entity_tracks_;
     PlayerTrackingUiState tracking_ui_state_;
-    float timeline_height_ = 180.0f;
+    timeline::SequenceModel editor_sequence_;
+    TimelinePanel timeline_panel_;
+    RenderExportDialog render_export_dialog_;
+    render::DualScreenPresenter dual_screen_presenter_;
+    float timeline_height_ = TimelinePanel::kDefaultHeightPx;
 
     // Workspace 3 state
     int pitch_preset_idx_ = 0; // 0 = FIFA 105x68m, 1 = Futsal 40x20m

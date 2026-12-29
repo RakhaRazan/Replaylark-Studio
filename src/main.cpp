@@ -2021,7 +2021,18 @@ int runSmokeUi(
         "telestration.track_player",
         "telestration.turf_fine_tune",
         "settings.tracking.title",
-        "settings.tracking.default_tracker"
+        "settings.tracking.default_tracker",
+        "timeline.track_video",
+        "timeline.track_stop_frame",
+        "timeline.track_voice_over",
+        "timeline.add_stop_frame",
+        "timeline.record_vo",
+        "timeline.render_video",
+        "export.title",
+        "export.scope_montage",
+        "export.start_render",
+        "dual_screen.section_title",
+        "dual_screen.test_window"
     };
     for (const char* lang : {"id", "en"}) {
         (void)i18n.setLanguage(lang);
@@ -2041,7 +2052,7 @@ int runSmokeUi(
         if (frame == 0) {
             shell.setActiveWorkspace(WorkspaceTab::Tagging);
         } else if (frame == 6) {
-            // Workspace 2: create synthetic Hybrid 3D & Static objects + exercise DrawingToolbar & InspectorPanel
+            // Workspace 2: populate synthetic sequence + Hybrid 3D objects + TimelinePanel
             shell.setActiveWorkspace(WorkspaceTab::VideoEditor);
             shell.setEditorDrawMode(telestration::DrawMode::Hybrid3D);
             shell.setEditorTurfKeying(true);
@@ -2049,7 +2060,21 @@ int runSmokeUi(
             ring->id = "smoke_ws2_ring";
             shell.editorSceneGraph().addObject(std::move(ring));
             shell.selectEditorObject("smoke_ws2_ring");
+
+            timeline::TimelineStrip seq_vid;
+            seq_vid.id = "smoke_seq_vid";
+            seq_vid.sequence_id = shell.editorSequence().metadata().id;
+            seq_vid.type = timeline::StripType::Video;
+            seq_vid.track_index = timeline::kTrackVideo;
+            seq_vid.timeline_start_ms = 0;
+            seq_vid.source_in_ms = 0;
+            seq_vid.source_out_ms = 5000;
+            seq_vid.timeline_duration_ms = 5000;
+            shell.editorSequence().addStrip(std::move(seq_vid));
+            shell.timelinePanel().openTitleCardModal();
         } else if (frame == 9) {
+            shell.timelinePanel().closeTitleCardModal();
+            shell.renderExportDialog().openForMontage(smoke_proj_dir);
             shell.setEditorDrawMode(telestration::DrawMode::Static);
             shell.setEditorTurfKeying(false);
             auto arrow = std::make_unique<telestration::ArrowPathObject>();
@@ -2057,6 +2082,7 @@ int runSmokeUi(
             shell.editorSceneGraph().addObject(std::move(arrow));
             shell.selectEditorObject("smoke_ws2_arrow");
         } else if (frame == 12) {
+            shell.renderExportDialog().close();
             shell.setActiveWorkspace(WorkspaceTab::Board2D);
         } else if (frame == 16) {
             shell.setActiveWorkspace(WorkspaceTab::PdfReport);
@@ -2068,10 +2094,14 @@ int runSmokeUi(
             shell.theme().setLanguage("en");
             shell.openSettingsTab(3);
         } else if (frame == 24) {
-            shell.openSettingsTab(4);
+            shell.openSettingsTab(5);
         } else if (frame == 28) {
-            // Close modal & switch back Light -> Dark, en -> id
+            // Close modal, test DualScreenPresenter safe open/present/close lifecycle, switch back to Dark/id
             shell.closeSettingsModal();
+            if (shell.toggleDualScreenPresenter()) {
+                (void)shell.renderOneFrame();
+                shell.closeDualScreenPresenter();
+            }
             shell.setLineupOverlayVisible(false);
             shell.theme().setThemeMode("dark");
             (void)i18n.setLanguage("id");

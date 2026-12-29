@@ -1,4 +1,5 @@
 #include "ui/AppShell.hpp"
+#include "timeline/TimeRemapper.hpp"
 #include "core/Logger.hpp"
 #include "data/CodingBoardSerializer.hpp"
 #include "data/XmlInterchange.hpp"
@@ -316,6 +317,8 @@ void AppShell::promptOpenVideoDialog() {
 }
 
 void AppShell::shutdown() noexcept {
+    dual_screen_presenter_.close();
+    dual_screen_active_ = false;
     if (gl_ctx_.window() != nullptr) {
         glfwSetDropCallback(gl_ctx_.window(), nullptr);
         glfwSetWindowUserPointer(gl_ctx_.window(), nullptr);
@@ -430,6 +433,19 @@ bool AppShell::renderOneFrame() {
     renderRelinkVideoModal();
     renderToastOverlay(w, h);
 
+    if (render_export_dialog_.isOpen()) {
+        const render::OffscreenRenderContext rctx = buildOffscreenRenderContext();
+        render_export_dialog_.render(
+            editor_sequence_,
+            rctx,
+            timeline_panel_.playheadMs(),
+            theme_,
+            *i18n_,
+            *hw_,
+            *paths_
+        );
+    }
+
     settings_modal_.render(
         theme_,
         *settings_mgr_,
@@ -442,8 +458,29 @@ bool AppShell::renderOneFrame() {
         },
         &coding_board_,
         &hotkey_router_,
-        project_db_.isOpen() ? &project_db_ : nullptr
+        project_db_.isOpen() ? &project_db_ : nullptr,
+        [this]() {
+            (void)toggleDualScreenPresenter();
+        }
     );
+
+    if (dual_screen_presenter_.isOpen()) {
+        if (!ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+            closeDualScreenPresenter();
+        } else {
+            const bool was_open = dual_screen_presenter_.isOpen();
+            dual_screen_presenter_.presentFrame(
+                viewport_.outputTextureId(),
+                viewport_.videoFrameWidth(),
+                viewport_.videoFrameHeight()
+            );
+            if (was_open && !dual_screen_presenter_.isOpen() &&
+                dual_screen_presenter_.wasHotUnplugged()) {
+                showToast(i18n_->tr("dual_screen.hot_unplug_toast"), false);
+            }
+        }
+    }
+    dual_screen_active_ = dual_screen_presenter_.isOpen();
 
     ImGui::Render();
 
@@ -568,6 +605,18 @@ void AppShell::renderTopBar(float width) {
                 ImGui::EndMenu();
             }
             ImGui::Separator();
+            if (ImGui::MenuItem((i18n_->tr("menus.file_export_video") + "...").c_str())) {
+                render_export_dialog_.openForMontage(
+                    active_project_dir_.empty() ? paths_->projectsDir() : active_project_dir_
+                );
+            }
+            if (ImGui::MenuItem((i18n_->tr("menus.file_export_still") + "...").c_str())) {
+                render_export_dialog_.openForStillFrame(
+                    timeline_panel_.playheadMs(),
+                    active_project_dir_.empty() ? paths_->projectsDir() : active_project_dir_
+                );
+            }
+            ImGui::Separator();
             if (ImGui::MenuItem(i18n_->tr("menus.file_settings").c_str())) {
                 settings_modal_.open();
             }
@@ -594,7 +643,10 @@ void AppShell::renderTopBar(float width) {
             ImGui::MenuItem("Coding Board Panel", nullptr, &show_coding_panel_);
             ImGui::MenuItem("Clip Manager Panel", nullptr, &show_clip_panel_);
             ImGui::Separator();
-            ImGui::MenuItem(i18n_->tr("menus.view_dual_screen").c_str(), "F11", &dual_screen_active_);
+            bool ds_checked = dual_screen_active_;
+            if (ImGui::MenuItem(i18n_->tr("menus.view_dual_screen").c_str(), "F11", &ds_checked)) {
+                (void)toggleDualScreenPresenter();
+            }
             ImGui::EndPopup();
         }
 
@@ -661,7 +713,7 @@ void AppShell::renderTopBar(float width) {
             pushAccentButton(pal);
         }
         if (ImGui::Button(dual_lbl.c_str(), ImVec2(0.0f, 28.0f))) {
-            dual_screen_active_ = !dual_screen_active_;
+            (void)toggleDualScreenPresenter();
         }
         if (dual_screen_active_) {
             popAccentButton();
@@ -783,6 +835,7 @@ void AppShell::renderWorkspaceTagging(float x, float y, float w, float h) {
                     showToast(msg, show_undo);
                 };
                 cl_callbacks.on_sent_to_editor = [this](const std::string&, size_t) {
+                    appendClipsToEditorSequence();
                     active_tab_ = WorkspaceTab::VideoEditor;
                 };
 
@@ -1039,26 +1092,46 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
 
         ImGui::Spacing();
 
-        // Bottom Multi-Track Timeline strip
+        // Bottom Interactive Multi-Track NLE Timeline (210 px default)
         ImGui::BeginChild("##EditorTimeline", ImVec2(w - pad * 2.0f, timeline_height_), ImGuiChildFlags_Border);
         {
-            ImGui::PushFont(theme_.fontBold());
-            ImGui::TextUnformatted("Multi-Track Timeline");
-            ImGui::PopFont();
-            ImGui::SameLine(w - pad * 2.0f - 155.0f);
-            pushAccentButton(pal);
-            ImGui::Button("Render Video##RenderVideoBtn", ImVec2(135.0f, 26.0f));
-            popAccentButton();
-            ImGui::Separator();
+            TimelinePanelCallbacks tl_cb;
+            tl_cb.on_playhead_changed = [this](TimecodeMs tl_ms) {
+                for (const auto* s : editor_sequence_.stripsAtTime(tl_ms)) {
+                    if (s->type == timeline::StripType::Video) {
+                        const auto remap = timeline::TimeRemapper::mapTimelineToSource(*s, tl_ms);
+                        if (viewport_.hasVideo()) {
+                            viewport_.seekToTimeMs(remap.source_ms);
+                        }
+                        break;
+                    }
+                }
+            };
+            tl_cb.on_open_render_dialog = [this]() {
+                render_export_dialog_.openForMontage(
+                    active_project_dir_.empty() ? paths_->projectsDir() : active_project_dir_
+                );
+            };
+            tl_cb.on_export_single_clip = [this](const std::string& strip_id) {
+                render_export_dialog_.openForSingleClip(
+                    strip_id,
+                    active_project_dir_.empty() ? paths_->projectsDir() : active_project_dir_
+                );
+            };
+            tl_cb.on_toast = [this](const std::string& msg) {
+                showToast(msg, false);
+            };
 
-            const char* tracks[] = {"V1  Match Video", "G1  Telestration & Stop-Frames", "B1  2D Board Clips"};
-            for (const char* tr : tracks) {
-                ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.card);
-                ImGui::BeginChild(tr, ImVec2(0.0f, 36.0f), ImGuiChildFlags_Border);
-                ImGui::TextColored(pal.muted, "%s", tr);
-                ImGui::EndChild();
-                ImGui::PopStyleColor();
-            }
+            timeline_panel_.render(
+                editor_sequence_,
+                command_stack_,
+                project_db_.isOpen() ? &project_db_ : nullptr,
+                active_project_dir_,
+                theme_,
+                *i18n_,
+                tl_cb,
+                !settings_modal_.isOpen() && !render_export_dialog_.isOpen()
+            );
         }
         ImGui::EndChild();
     }
@@ -2065,6 +2138,101 @@ void AppShell::persistEditorScene() {
         editor_scene_graph_.scene().media_id = active_project_media_id_;
     }
     (void)editor_scene_graph_.saveToDatabase(project_db_);
+}
+
+bool AppShell::toggleDualScreenPresenter() {
+    if (dual_screen_presenter_.isOpen()) {
+        closeDualScreenPresenter();
+        return false;
+    }
+
+    if (gl_ctx_.window() == nullptr || settings_mgr_ == nullptr || i18n_ == nullptr) {
+        return false;
+    }
+
+    const auto res = dual_screen_presenter_.open(
+        gl_ctx_.window(),
+        settings_mgr_->settings().dual_screen_monitor_index
+    );
+    if (!res.ok()) {
+        showToast(res.error().message, false);
+        dual_screen_active_ = false;
+        return false;
+    }
+
+    dual_screen_active_ = true;
+    if (dual_screen_presenter_.isBorderlessExtendMode()) {
+        showToast(i18n_->tr("dual_screen.active_toast"), false);
+    } else {
+        showToast(i18n_->tr("dual_screen.single_monitor_hint"), false);
+    }
+    return true;
+}
+
+void AppShell::closeDualScreenPresenter() noexcept {
+    if (dual_screen_presenter_.isOpen()) {
+        dual_screen_presenter_.close();
+        if (i18n_ != nullptr) {
+            showToast(i18n_->tr("dual_screen.closed_toast"), false);
+        }
+    }
+    dual_screen_active_ = false;
+}
+
+render::OffscreenRenderContext AppShell::buildOffscreenRenderContext() const {
+    render::OffscreenRenderContext ctx;
+    if (!active_project_media_id_.empty() && !opened_video_path_.empty()) {
+        ctx.media_paths[active_project_media_id_] = opened_video_path_;
+    }
+    if (!editor_scene_graph_.scene().id.empty()) {
+        ctx.scenes_by_id[editor_scene_graph_.scene().id] = &editor_scene_graph_;
+        if (has_editor_homography_) {
+            ctx.homography_img_to_pitch[editor_scene_graph_.scene().id] = editor_H_img_to_pitch_;
+        }
+    }
+    ctx.homography_edit_width = std::max(1, viewport_.videoFrameWidth());
+    ctx.homography_edit_height = std::max(1, viewport_.videoFrameHeight());
+    ctx.pitch_model = &editor_pitch_model_;
+    ctx.project_dir = active_project_dir_;
+    if (paths_ != nullptr) {
+        ctx.assets_dir = paths_->assetsDir();
+    }
+    if (hw_ != nullptr) {
+        ctx.hw_caps = *hw_;
+    }
+    return ctx;
+}
+
+void AppShell::appendClipsToEditorSequence() {
+    if (!clip_manager_) {
+        return;
+    }
+    const auto& selected_ids = clip_manager_->selectedClipIds();
+    TimecodeMs cursor_ms = editor_sequence_.totalDurationMs();
+    for (const auto& clip : clip_manager_->clips()) {
+        if (!selected_ids.empty() &&
+            std::find(selected_ids.begin(), selected_ids.end(), clip.id) == selected_ids.end()) {
+            continue;
+        }
+        timeline::TimelineStrip strip;
+        strip.id = editor_sequence_.generateUniqueStripId("clip");
+        strip.sequence_id = editor_sequence_.metadata().id;
+        strip.type = timeline::StripType::Video;
+        strip.track_index = timeline::kTrackVideo;
+        strip.timeline_start_ms = cursor_ms;
+        strip.media_id = clip.media_id;
+        strip.media_duration_ms = viewport_.durationMs();
+        strip.source_in_ms = clip.in_ms;
+        strip.source_out_ms = clip.out_ms;
+        strip.tagged_clip_id = clip.id;
+        strip.drawing_scene_id = editor_scene_graph_.scene().id;
+        strip.timeline_duration_ms = timeline::TimeRemapper::effectiveDurationMs(strip);
+        cursor_ms = strip.timelineEndMs();
+        editor_sequence_.addStrip(std::move(strip));
+    }
+    if (project_db_.isOpen()) {
+        (void)editor_sequence_.saveToDatabase(project_db_);
+    }
 }
 
 } // namespace replaylark

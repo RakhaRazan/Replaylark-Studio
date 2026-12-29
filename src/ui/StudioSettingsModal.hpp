@@ -32,7 +32,8 @@ public:
         const std::function<void()>& on_hardware_settings_changed = nullptr,
         CodingBoardModel* coding_board = nullptr,
         HotkeyRouter* hotkey_router = nullptr,
-        ProjectDatabase* project_db = nullptr
+        ProjectDatabase* project_db = nullptr,
+        const std::function<void()>& on_test_dual_screen = nullptr
     );
 
 private:
@@ -62,8 +63,10 @@ private:
     void renderTab06Storage(
         const ThemeManager& theme,
         StudioSettings& s,
+        const LocalizationManager& i18n,
         const PortablePaths& paths,
-        const std::filesystem::path& active_proxy_path
+        const std::filesystem::path& active_proxy_path,
+        const std::function<void()>& on_test_dual_screen
     );
     void resetCurrentTab(ThemeManager& theme, StudioSettings& s, LocalizationManager& i18n);
 

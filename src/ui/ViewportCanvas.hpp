@@ -117,6 +117,9 @@ public:
         return yuv_shader_ != nullptr && yuv_shader_->valid() && fbo_ != 0 && rgba_tex_ != 0;
     }
     bool isCompositorReady() const noexcept { return compositor_.isInitialized(); }
+    GLuint outputTextureId() const noexcept {
+        return compositor_.outputTextureId() != 0 ? compositor_.outputTextureId() : rgba_tex_;
+    }
     int videoFrameWidth() const noexcept { return fbo_w_; }
     int videoFrameHeight() const noexcept { return fbo_h_; }
 

@@ -60,6 +60,7 @@ struct StudioSettings {
     // Window bounds & Dual-Screen
     WindowRect window;
     int dual_screen_monitor_index = 1;
+    bool dual_screen_borderless = true;
 
     UnitSystem unitSystemEnum() const noexcept {
         return (unit_system == "imperial") ? UnitSystem::Imperial : UnitSystem::Metric;

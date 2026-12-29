@@ -1,4 +1,5 @@
 #include "ui/StudioSettingsModal.hpp"
+#include "render/DualScreenPresenter.hpp"
 #include "data/CodingBoardSerializer.hpp"
 
 #include <windows.h>
@@ -765,8 +766,10 @@ void StudioSettingsModal::renderTab05Shortcuts(
 void StudioSettingsModal::renderTab06Storage(
     const ThemeManager& theme,
     StudioSettings& s,
+    const LocalizationManager& i18n,
     const PortablePaths& paths,
-    const std::filesystem::path& active_proxy_path
+    const std::filesystem::path& active_proxy_path,
+    const std::function<void()>& on_test_dual_screen
 ) {
     const ThemePalette& pal = theme.palette();
 
@@ -820,15 +823,61 @@ void StudioSettingsModal::renderTab06Storage(
     ImGui::Spacing();
 
     ImGui::PushFont(theme.fontBold());
-    ImGui::TextUnformatted("Dual-Screen Presenter & Instance");
+    ImGui::TextUnformatted(i18n.tr("dual_screen.section_title").c_str());
     ImGui::PopFont();
     ImGui::Spacing();
 
     ImGui::Checkbox("Keep Single Instance##single_inst", &s.single_instance);
-    ImGui::SetNextItemWidth(160.0f);
-    ImGui::InputInt("Dual-Screen Monitor Index##dual_idx", &s.dual_screen_monitor_index);
-    if (s.dual_screen_monitor_index < 0) {
-        s.dual_screen_monitor_index = 0;
+
+    const auto monitors = render::DualScreenPresenter::enumerateMonitors();
+    if (!monitors.empty()) {
+        if (s.dual_screen_monitor_index < 0 ||
+            s.dual_screen_monitor_index >= static_cast<int>(monitors.size())) {
+            s.dual_screen_monitor_index = (monitors.size() >= 2) ? 1 : 0;
+        }
+        std::vector<std::string> mon_labels;
+        mon_labels.reserve(monitors.size());
+        for (const auto& m : monitors) {
+            std::string lbl = "Monitor " + std::to_string(m.index + 1) + ": " + m.name +
+                " (" + std::to_string(m.width) + "x" + std::to_string(m.height) + ")";
+            if (m.is_primary) {
+                lbl += " [Primary]";
+            }
+            mon_labels.push_back(std::move(lbl));
+        }
+        ImGui::SetNextItemWidth(380.0f);
+        const std::string combo_lbl = i18n.tr("dual_screen.target_monitor") + "##dual_mon_combo";
+        if (ImGui::BeginCombo(
+                combo_lbl.c_str(),
+                mon_labels[static_cast<size_t>(s.dual_screen_monitor_index)].c_str())) {
+            for (int i = 0; i < static_cast<int>(mon_labels.size()); ++i) {
+                const bool sel = (s.dual_screen_monitor_index == i);
+                if (ImGui::Selectable(mon_labels[static_cast<size_t>(i)].c_str(), sel)) {
+                    s.dual_screen_monitor_index = i;
+                }
+                if (sel) {
+                    ImGui::SetItemDefaultFocus();
+                }
+            }
+            ImGui::EndCombo();
+        }
+    } else {
+        ImGui::SetNextItemWidth(160.0f);
+        ImGui::InputInt("Dual-Screen Monitor Index##dual_idx", &s.dual_screen_monitor_index);
+        if (s.dual_screen_monitor_index < 0) {
+            s.dual_screen_monitor_index = 0;
+        }
+    }
+
+    ImGui::Checkbox(
+        (i18n.tr("dual_screen.borderless_fullscreen") + "##dual_borderless").c_str(),
+        &s.dual_screen_borderless
+    );
+
+    if (ImGui::Button((i18n.tr("dual_screen.test_window") + "##dual_test_btn").c_str())) {
+        if (on_test_dual_screen) {
+            on_test_dual_screen();
+        }
     }
 }
 
@@ -842,7 +891,8 @@ void StudioSettingsModal::render(
     const std::function<void()>& on_hardware_settings_changed,
     CodingBoardModel* coding_board,
     HotkeyRouter* hotkey_router,
-    ProjectDatabase* project_db
+    ProjectDatabase* project_db,
+    const std::function<void()>& on_test_dual_screen
 ) {
     if (!is_open_) {
         return;
@@ -970,7 +1020,9 @@ void StudioSettingsModal::render(
                         project_db
                     );
                     break;
-                case 5: renderTab06Storage(theme, s, paths, active_proxy_path); break;
+                case 5:
+                    renderTab06Storage(theme, s, i18n, paths, active_proxy_path, on_test_dual_screen);
+                    break;
                 default: break;
             }
         }
