@@ -116,6 +116,22 @@ void SettingsManager::validate() {
     if (settings_.dual_screen_monitor_index < 0) {
         settings_.dual_screen_monitor_index = 1;
     }
+    if (settings_.recent_projects.size() > 10u) {
+        settings_.recent_projects.resize(10u);
+    }
+}
+
+void SettingsManager::addRecentProject(const std::string& project_dir_utf8) {
+    if (project_dir_utf8.empty()) {
+        return;
+    }
+    auto& list = settings_.recent_projects;
+    list.erase(std::remove(list.begin(), list.end(), project_dir_utf8), list.end());
+    list.insert(list.begin(), project_dir_utf8);
+    if (list.size() > 10u) {
+        list.resize(10u);
+    }
+    settings_.last_project_rel = project_dir_utf8;
 }
 
 Result<void> SettingsManager::load(const std::filesystem::path& path) {
@@ -158,6 +174,17 @@ Result<void> SettingsManager::load(const std::filesystem::path& path) {
         settings_.unit_system = readOr<std::string>(g, "unit_system", settings_.unit_system);
         settings_.single_instance = readOr<bool>(g, "single_instance", settings_.single_instance);
         settings_.last_project_rel = readOr<std::string>(g, "last_project_rel", settings_.last_project_rel);
+        if (g.contains("recent_projects") && g["recent_projects"].is_array()) {
+            settings_.recent_projects.clear();
+            for (const auto& item : g["recent_projects"]) {
+                if (item.is_string()) {
+                    const std::string p = item.get<std::string>();
+                    if (!p.empty() && settings_.recent_projects.size() < 10u) {
+                        settings_.recent_projects.push_back(p);
+                    }
+                }
+            }
+        }
     }
 
     if (root.contains("appearance") && root["appearance"].is_object()) {
@@ -240,7 +267,8 @@ Result<void> SettingsManager::save(const std::filesystem::path& path) const {
             {"report_language", s.report_language},
             {"unit_system", s.unit_system},
             {"single_instance", s.single_instance},
-            {"last_project_rel", s.last_project_rel}
+            {"last_project_rel", s.last_project_rel},
+            {"recent_projects", s.recent_projects}
         }},
         {"appearance", {
             {"theme", s.theme},

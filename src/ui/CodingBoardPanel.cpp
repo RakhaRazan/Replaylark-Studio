@@ -339,7 +339,9 @@ void CodingBoardPanel::renderTaggingGrid(
                 const std::string invis_id = "##cb_btn_" + btn.id;
 
                 ImGui::BeginDisabled(!has_video);
+                ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
                 const bool clicked = ImGui::InvisibleButton(invis_id.c_str(), sz);
+                ImGui::PopItemFlag();
                 const bool hovered = ImGui::IsItemHovered();
                 const bool held = ImGui::IsItemActive();
                 ImGui::EndDisabled();

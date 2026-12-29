@@ -3,6 +3,7 @@
 #include "core/SettingsManager.hpp"
 #include "data/ProjectDatabase.hpp"
 #include "data/ProjectSession.hpp"
+#include "data/XmlInterchange.hpp"
 #include "tagging/ClipManager.hpp"
 #include "tagging/ClipSorterFilter.hpp"
 #include "tagging/CodingBoardModel.hpp"
@@ -475,6 +476,97 @@ TEST(TaggingEngineTest, BuildEditorSequenceFromSelectedContiguousStrips) {
     EXPECT_EQ(open_res.value().media_status, ProjectMediaStatus::MediaMissing);
     EXPECT_EQ(open_res.value().clips.size(), 3u);
     reopen_db.close();
+}
+
+// 6. Missing-media relink recovery + single undoable CmdImportClips batch.
+TEST(TaggingEngineTest, MissingMediaRelinkAndBatchXmlImport) {
+    TempDirGuard tmp("relink_and_import");
+    ProjectDatabase db;
+    ASSERT_TRUE(db.open(tmp.path()).ok());
+    seedTestProjectAndMedia(db, "media_relink", 120000);
+
+    CommandStack stack;
+    ClipManager mgr(db, stack);
+    ASSERT_TRUE(mgr.loadFromDatabase("media_relink", 120000).ok());
+
+    // Batch import 2 clips in a single undoable command.
+    TaggedClip imp1;
+    imp1.label = "Imported Shot";
+    imp1.group_name = "Attacking";
+    imp1.in_ms = 2000;
+    imp1.out_ms = 9000;
+
+    TaggedClip imp2;
+    imp2.label = "Imported Press";
+    imp2.group_name = "Defending";
+    imp2.in_ms = 25000;
+    imp2.out_ms = 32000;
+
+    const auto batch_res = mgr.importClipsBatch({imp1, imp2});
+    ASSERT_TRUE(batch_res.ok());
+    EXPECT_EQ(batch_res.value(), 2u);
+    EXPECT_EQ(mgr.clips().size(), 2u);
+
+    // Single undo removes both imported clips; single redo restores both.
+    ASSERT_TRUE(stack.undo());
+    EXPECT_TRUE(mgr.clips().empty());
+    ASSERT_TRUE(stack.redo());
+    EXPECT_EQ(mgr.clips().size(), 2u);
+
+    db.close();
+
+    // Open project while media is missing -> MediaMissing.
+    ProjectDatabase reopen_db;
+    const auto miss_res = ProjectSession::openExistingProject(reopen_db, tmp.path());
+    ASSERT_TRUE(miss_res.ok());
+    EXPECT_EQ(miss_res.value().media_status, ProjectMediaStatus::MediaMissing);
+    EXPECT_EQ(miss_res.value().clips.size(), 2u);
+
+    // Relink to a moved video file on disk.
+    const std::filesystem::path moved_video = tmp.path() / L"moved_match.mp4";
+    {
+        std::ofstream ofs(moved_video, std::ios::binary);
+        ofs << "dummy-video-bytes";
+    }
+    const auto rl_res = ProjectSession::relinkMediaAsset(
+        reopen_db,
+        tmp.path(),
+        "media_relink",
+        moved_video
+    );
+    ASSERT_TRUE(rl_res.ok());
+    reopen_db.close();
+
+    // Reopen again -> MediaStatus is now Ready and all clips intact.
+    ProjectDatabase ready_db;
+    const auto ready_res = ProjectSession::openExistingProject(ready_db, tmp.path());
+    ASSERT_TRUE(ready_res.ok());
+    EXPECT_EQ(ready_res.value().media_status, ProjectMediaStatus::Ready);
+    EXPECT_EQ(ready_res.value().clips.size(), 2u);
+    ready_db.close();
+}
+
+// 7. Invalid / malformed / empty XML rejection never crashes or corrupts existing clips.
+TEST(TaggingEngineTest, InvalidMalformedXmlRejectedGracefully) {
+    TempDirGuard tmp("bad_xml");
+
+    const std::filesystem::path empty_xml = tmp.path() / L"empty.xml";
+    {
+        std::ofstream ofs(empty_xml, std::ios::binary);
+    }
+    const auto r_empty = XmlInterchange::importSportscodeXml(empty_xml);
+    EXPECT_TRUE(!r_empty.ok() || r_empty.value().empty());
+
+    const std::filesystem::path garbage_xml = tmp.path() / L"corrupt.xml";
+    {
+        std::ofstream ofs(garbage_xml, std::ios::binary);
+        ofs << "<file><ALL_INSTANCES><instance><start>NOT_A_NUMBER</start><unclosed>";
+    }
+    const auto r_garbage = XmlInterchange::importSportscodeXml(garbage_xml);
+    EXPECT_TRUE(!r_garbage.ok() || r_garbage.value().empty());
+
+    const auto r_missing = XmlInterchange::importSportscodeXml(tmp.path() / L"does_not_exist.xml");
+    EXPECT_FALSE(r_missing.ok());
 }
 
 } // namespace

@@ -23,6 +23,7 @@
 #include "ui/ViewportCanvas.hpp"
 
 #include <filesystem>
+#include <future>
 #include <memory>
 #include <string>
 
@@ -63,7 +64,12 @@ public:
     WorkspaceTab activeWorkspace() const noexcept { return active_tab_; }
 
     void openSettingsModal() { settings_modal_.open(); }
+    void openSettingsTab(int tab) {
+        settings_modal_.setActiveTab(tab);
+        settings_modal_.open();
+    }
     void closeSettingsModal() { settings_modal_.close(); }
+    void setLineupOverlayVisible(bool visible) { lineup_overlay_panel_.setVisible(visible); }
 
     ThemeManager& theme() noexcept { return theme_; }
     GlContextManager& glContext() noexcept { return gl_ctx_; }
@@ -71,6 +77,8 @@ public:
 
     void openVideoFile(const std::filesystem::path& path);
     void promptOpenVideoDialog();
+    Result<void> openExistingProjectDir(const std::filesystem::path& project_dir);
+    void closeProject();
 
 private:
     static void onFilesDropped(GLFWwindow* window, int path_count, const char** paths);
@@ -83,6 +91,12 @@ private:
     void handleTaggingHotkeys();
     void showToast(const std::string& message, bool show_undo = false);
     void renderToastOverlay(float viewport_w, float viewport_h);
+    void renderNewProjectModal();
+    void renderRelinkVideoModal();
+    void pollAsyncProjectCreation();
+    void promptOpenProjectDialog();
+    void promptImportSportscodeXml();
+    void promptExportInterchange(bool is_xml, bool selected_only);
 
     const PortablePaths* paths_ = nullptr;
     const HardwareCapabilities* hw_ = nullptr;
@@ -117,7 +131,26 @@ private:
     bool show_coding_panel_ = true;
     bool show_clip_panel_ = true;
     std::filesystem::path opened_video_path_;
+    std::filesystem::path active_project_dir_;
     std::string active_project_media_id_;
+
+    // New Match Project modal + async PacketIndex creation
+    bool new_project_modal_open_ = false;
+    bool new_project_popup_req_ = false;
+    char np_title_buf_[128] = "Match Analysis";
+    char np_home_buf_[64] = "Home";
+    char np_away_buf_[64] = "Away";
+    char np_date_buf_[32] = "2026-01-01";
+    std::filesystem::path np_video_path_;
+    int np_board_idx_ = 0; // 0 = Pro_Tactical.json, 1 = Simple_Youth.json
+    std::string np_error_msg_;
+    bool np_creating_async_ = false;
+    std::future<Result<std::filesystem::path>> np_create_future_;
+
+    // Missing-Media Relink modal
+    bool relink_modal_open_ = false;
+    bool relink_popup_req_ = false;
+    std::filesystem::path relink_missing_path_;
 
     // Non-blocking toast banner state
     std::string toast_message_;

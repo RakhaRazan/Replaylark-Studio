@@ -1,7 +1,12 @@
 #include "ui/StudioSettingsModal.hpp"
+#include "data/CodingBoardSerializer.hpp"
+
+#include <windows.h>
+#include <commdlg.h>
 
 #include <imgui.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <string>
@@ -68,6 +73,7 @@ void StudioSettingsModal::open() {
 void StudioSettingsModal::close() {
     is_open_ = false;
     open_popup_requested_ = false;
+    rebinding_button_id_.clear();
 }
 
 void StudioSettingsModal::resetCurrentTab(
@@ -475,34 +481,210 @@ void StudioSettingsModal::renderTab04Vision(const ThemeManager& theme, StudioSet
     ImGui::TextColored(pal.muted, "Models Directory: %s", s.models_dir_rel.c_str());
 }
 
-void StudioSettingsModal::renderTab05Shortcuts(const ThemeManager& theme, StudioSettings& s) {
+void StudioSettingsModal::renderTab05Shortcuts(
+    const ThemeManager& theme,
+    SettingsManager& settings_mgr,
+    const LocalizationManager& i18n,
+    const PortablePaths& paths,
+    CodingBoardModel* coding_board,
+    HotkeyRouter* hotkey_router,
+    ProjectDatabase* project_db
+) {
     const ThemePalette& pal = theme.palette();
+    StudioSettings& s = settings_mgr.mutableSettings();
 
-    ImGui::PushFont(theme.fontBold());
-    ImGui::TextUnformatted("Coding Board & Playback Shortcuts");
-    ImGui::PopFont();
-    ImGui::Spacing();
+    // Board template import/export & Reset Default Hotkeys toolbar.
+    if (ImGui::Button((i18n.tr("tagging.shortcuts_import_board") + "##s05_imp").c_str(), ImVec2(170.0f, 26.0f))) {
+        wchar_t file_buf[1024] = {};
+        OPENFILENAMEW ofn{};
+        ofn.lStructSize = sizeof(ofn);
+        ofn.lpstrFilter = L"Coding Board JSON (*.json)\0*.json\0All Files (*.*)\0*.*\0";
+        ofn.lpstrFile = file_buf;
+        ofn.nMaxFile = static_cast<DWORD>(std::size(file_buf));
+        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+        if (::GetOpenFileNameW(&ofn) != FALSE && coding_board != nullptr) {
+            const auto res = coding_board->loadTemplateFromFile(std::filesystem::path(file_buf));
+            if (res.ok()) {
+                if (project_db != nullptr && project_db->isOpen()) {
+                    (void)coding_board->saveToDatabase(*project_db, true);
+                }
+                shortcuts_status_note_ = coding_board->name() + " loaded.";
+            } else {
+                shortcuts_status_note_ = res.error().message;
+            }
+        }
+    }
+    ImGui::SameLine(0.0f, 8.0f);
+    if (ImGui::Button((i18n.tr("tagging.shortcuts_export_board") + "##s05_exp").c_str(), ImVec2(170.0f, 26.0f))) {
+        if (coding_board != nullptr) {
+            const std::wstring default_name = PortablePaths::sanitizeNtfsFilename(
+                PortablePaths::utf8ToWide(
+                    (coding_board->name().empty() ? "Coding_Board" : coding_board->name()) + ".json"
+                )
+            );
+            wchar_t file_buf[1024] = {};
+            const size_t n = std::min(default_name.size(), std::size(file_buf) - 1);
+            std::wmemcpy(file_buf, default_name.data(), n);
+            file_buf[n] = L'\0';
 
-    static constexpr const char* kBoards[] = {"pro_tactical", "simple_youth"};
-    int b_idx = (s.active_coding_board == "simple_youth") ? 1 : 0;
-    ImGui::SetNextItemWidth(220.0f);
-    if (ImGui::Combo("Active Coding Board##board", &b_idx, kBoards, 2)) {
-        s.active_coding_board = kBoards[b_idx];
+            OPENFILENAMEW ofn{};
+            ofn.lStructSize = sizeof(ofn);
+            ofn.lpstrFilter = L"Coding Board JSON (*.json)\0*.json\0All Files (*.*)\0*.*\0";
+            ofn.lpstrFile = file_buf;
+            ofn.nMaxFile = static_cast<DWORD>(std::size(file_buf));
+            ofn.lpstrDefExt = L"json";
+            ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+            if (::GetSaveFileNameW(&ofn) != FALSE) {
+                const auto res = CodingBoardSerializer::exportToFile(
+                    coding_board->toBoardData(true),
+                    std::filesystem::path(file_buf)
+                );
+                shortcuts_status_note_ = res.ok()
+                    ? i18n.tr("tagging.export_success")
+                    : res.error().message;
+            }
+        }
+    }
+    ImGui::SameLine(0.0f, 8.0f);
+    if (ImGui::Button((i18n.tr("tagging.shortcuts_reset_hotkeys") + "##s05_rst").c_str(), ImVec2(175.0f, 26.0f))) {
+        StudioSettings def;
+        s.bindings = def.bindings;
+        if (hotkey_router != nullptr) {
+            hotkey_router->loadOverridesFromSettings(settings_mgr);
+        }
+        rebinding_button_id_.clear();
+        shortcuts_status_note_ = "Hotkeys reset to defaults.";
+    }
+
+    if (!shortcuts_status_note_.empty()) {
+        ImGui::TextColored(pal.positive, "%s", shortcuts_status_note_.c_str());
     }
 
     ImGui::Spacing();
-    if (ImGui::BeginTable("##ShortcutsTable", 2, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg)) {
+
+    // 1. Transport & Global Shortcuts (reserved core keys).
+    ImGui::PushFont(theme.fontBold());
+    ImGui::TextUnformatted(i18n.tr("tagging.shortcuts_transport_header").c_str());
+    ImGui::PopFont();
+    ImGui::Spacing();
+
+    struct CoreShortcut {
+        const char* action;
+        const char* key;
+    };
+    static constexpr std::array<CoreShortcut, 8> kCoreShortcuts = {{
+        {"Play / Pause", "Space"},
+        {"Step Previous Frame", "Left"},
+        {"Step Next Frame", "Right"},
+        {"Jump Back 5s", "J"},
+        {"Jump Forward 5s", "L"},
+        {"Undo", "Ctrl+Z"},
+        {"Redo", "Ctrl+Y"},
+        {"Save Project / Settings", "Ctrl+S"}
+    }};
+
+    if (ImGui::BeginTable("##CoreShortcutsTable", 2, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg)) {
         ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthStretch);
         ImGui::TableSetupColumn("Key", ImGuiTableColumnFlags_WidthFixed, 120.0f);
         ImGui::TableHeadersRow();
-        for (const auto& [action, key] : s.bindings) {
+        for (const auto& cs : kCoreShortcuts) {
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
-            ImGui::TextUnformatted(action.c_str());
+            ImGui::TextUnformatted(cs.action);
             ImGui::TableNextColumn();
             ImGui::PushFont(theme.fontMono());
-            ImGui::TextColored(pal.accent, "%s", key.c_str());
+            ImGui::TextColored(pal.accent, "%s", cs.key);
             ImGui::PopFont();
+        }
+        ImGui::EndTable();
+    }
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    // 2. Active Coding Board Buttons (click-to-rebind + live HotkeyRouter conflict warnings).
+    ImGui::PushFont(theme.fontBold());
+    ImGui::TextUnformatted(i18n.tr("tagging.shortcuts_board_header").c_str());
+    ImGui::PopFont();
+    ImGui::Spacing();
+
+    if (coding_board == nullptr || hotkey_router == nullptr) {
+        ImGui::TextColored(pal.muted, "%s", paths.assetsDir().empty() ? "" : "Coding board unavailable.");
+        return;
+    }
+
+    // Listen for next key press when click-to-rebind is active.
+    if (!rebinding_button_id_.empty()) {
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+            rebinding_button_id_.clear();
+        } else {
+            std::string captured;
+            if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) captured = "Space";
+            else if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow, false)) captured = "Left";
+            else if (ImGui::IsKeyPressed(ImGuiKey_RightArrow, false)) captured = "Right";
+            for (int k = 0; k < 26 && captured.empty(); ++k) {
+                if (ImGui::IsKeyPressed(static_cast<ImGuiKey>(ImGuiKey_A + k), false)) {
+                    captured = std::string(1, static_cast<char>('A' + k));
+                }
+            }
+            for (int d = 0; d < 10 && captured.empty(); ++d) {
+                if (ImGui::IsKeyPressed(static_cast<ImGuiKey>(ImGuiKey_0 + d), false)) {
+                    captured = std::string(1, static_cast<char>('0' + d));
+                }
+            }
+            if (!captured.empty()) {
+                hotkey_router->setButtonHotkeyOverride(rebinding_button_id_, captured);
+                hotkey_router->saveOverridesToSettings(settings_mgr);
+                rebinding_button_id_.clear();
+            }
+        }
+    }
+
+    // Live conflict banner.
+    const auto conflicts = hotkey_router->validateBoardBindings(*coding_board);
+    for (const auto& c : conflicts) {
+        ImGui::TextColored(pal.warning, "%s: %s", i18n.tr("tagging.hotkey_conflict").c_str(), c.message.c_str());
+    }
+
+    if (ImGui::BeginTable("##BoardShortcutsTable", 4,
+                          ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY,
+                          ImVec2(0.0f, 180.0f))) {
+        ImGui::TableSetupColumn("Event", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("Phase", ImGuiTableColumnFlags_WidthFixed, 100.0f);
+        ImGui::TableSetupColumn("Hotkey", ImGuiTableColumnFlags_WidthFixed, 72.0f);
+        ImGui::TableSetupColumn("Bind", ImGuiTableColumnFlags_WidthFixed, 96.0f);
+        ImGui::TableHeadersRow();
+
+        for (const auto& btn : coding_board->buttons()) {
+            ImGui::PushID(btn.id.c_str());
+            const std::string eff = hotkey_router->effectiveHotkeyForButton(btn);
+            const auto conf = hotkey_router->checkBindingConflict(*coding_board, eff, btn.id);
+
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(btn.label.c_str());
+
+            ImGui::TableNextColumn();
+            ImGui::TextColored(pal.muted, "%s", btn.group_name.c_str());
+
+            ImGui::TableNextColumn();
+            ImGui::PushFont(theme.fontMono());
+            ImGui::TextColored(conf.has_value() ? pal.warning : pal.accent, "%s",
+                               eff.empty() ? "-" : eff.c_str());
+            ImGui::PopFont();
+
+            ImGui::TableNextColumn();
+            const bool listening = (rebinding_button_id_ == btn.id);
+            if (listening) pushAccentButtonStyle(pal);
+            const std::string btn_lbl =
+                (listening ? i18n.tr("tagging.shortcuts_press_key")
+                           : i18n.tr("tagging.shortcuts_click_rebind")) + "##rebind";
+            if (ImGui::SmallButton(btn_lbl.c_str())) {
+                rebinding_button_id_ = listening ? "" : btn.id;
+            }
+            if (listening) popAccentButtonStyle();
+            ImGui::PopID();
         }
         ImGui::EndTable();
     }
@@ -585,7 +767,10 @@ void StudioSettingsModal::render(
     const HardwareCapabilities& hw,
     const PortablePaths& paths,
     const std::filesystem::path& active_proxy_path,
-    const std::function<void()>& on_hardware_settings_changed
+    const std::function<void()>& on_hardware_settings_changed,
+    CodingBoardModel* coding_board,
+    HotkeyRouter* hotkey_router,
+    ProjectDatabase* project_db
 ) {
     if (!is_open_) {
         return;
@@ -702,7 +887,17 @@ void StudioSettingsModal::render(
                 case 1: renderTab02Language(theme, s, i18n); break;
                 case 2: renderTab03Hardware(theme, s, hw, on_hardware_settings_changed); break;
                 case 3: renderTab04Vision(theme, s); break;
-                case 4: renderTab05Shortcuts(theme, s); break;
+                case 4:
+                    renderTab05Shortcuts(
+                        theme,
+                        settings_mgr,
+                        i18n,
+                        paths,
+                        coding_board,
+                        hotkey_router,
+                        project_db
+                    );
+                    break;
                 case 5: renderTab06Storage(theme, s, paths, active_proxy_path); break;
                 default: break;
             }

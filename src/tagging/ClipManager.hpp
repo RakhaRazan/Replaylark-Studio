@@ -179,6 +179,18 @@ private:
     std::vector<std::pair<std::string, int>> new_orders_;
 };
 
+class CmdImportClips final : public ICommand {
+public:
+    CmdImportClips(ClipManager& manager, std::vector<TaggedClip> clips);
+    void execute() override;
+    void undo() override;
+    std::string label() const override;
+
+private:
+    ClipManager& manager_;
+    std::vector<TaggedClip> clips_;
+};
+
 class ClipManager {
 public:
     static constexpr TimecodeMs kMinClipDurationMs = 250;
@@ -209,6 +221,7 @@ public:
     Result<void> setClipFlag(const std::string& clip_id, SentimentFlag flag);
     Result<void> updateClipMeta(const std::string& clip_id, const ClipMetaPatch& patch);
     Result<void> reorderClips(const std::vector<std::pair<std::string, int>>& new_orders);
+    Result<size_t> importClipsBatch(std::vector<TaggedClip> clips);
 
     // Multi-selection & focus tracking.
     void selectClip(const std::string& clip_id, bool additive = false);
@@ -241,6 +254,8 @@ public:
     Result<void> applySetClipFlag(const std::string& clip_id, SentimentFlag flag);
     Result<void> applyUpdateClipMeta(const TaggedClip& full_clip);
     Result<void> applyReorderClips(const std::vector<std::pair<std::string, int>>& orders);
+    Result<void> applyInsertClipsBatch(const std::vector<TaggedClip>& clips);
+    Result<void> applyDeleteClipsBatch(const std::vector<std::string>& clip_ids);
 
     const Error& lastError() const noexcept { return last_error_; }
 

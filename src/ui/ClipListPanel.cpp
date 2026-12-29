@@ -245,7 +245,8 @@ void ClipListPanel::render(
     // Reserve space at the bottom for Quick Trimmer + Primary Accent CTA.
     const float trimmer_h = meta_expanded_ ? 248.0f : 150.0f;
     const float cta_h = 40.0f;
-    const float list_h = std::max(100.0f, ImGui::GetContentRegionAvail().y - trimmer_h - cta_h - 10.0f);
+    const float summary_h = 22.0f;
+    const float list_h = std::max(80.0f, ImGui::GetContentRegionAvail().y - trimmer_h - cta_h - summary_h - 14.0f);
 
     std::vector<TimecodeMs> missing_thumbs;
 
@@ -258,6 +259,15 @@ void ClipListPanel::render(
             ImGui::PushStyleColor(ImGuiCol_Text, pal.muted);
             ImGui::TextWrapped("%s", i18n.tr("tagging.no_clips_filtered").c_str());
             ImGui::PopStyleColor();
+            ImGui::Spacing();
+            ImGui::PushStyleColor(ImGuiCol_Button, pal.accent);
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal.accent_hover);
+            ImGui::PushStyleColor(ImGuiCol_Text, pal.accent_text);
+            if (ImGui::SmallButton((i18n.tr("tagging.clear_filters") + "##cl_clr_filters").c_str())) {
+                filter_ = ClipFilterCriteria{};
+                search_buf_[0] = '\0';
+            }
+            ImGui::PopStyleColor(3);
         } else if (view_mode_ == ClipViewMode::ByTime) {
             const bool allow_drag = (sort_rule_ == ClipSortRule::ManualCustom);
             ImGuiListClipper clipper;
@@ -325,6 +335,35 @@ void ClipListPanel::render(
     ImGui::EndChild();
 
     requestMissingThumbnails(missing_thumbs);
+
+    // Compact Project Tag Summary Strip: Total: N | +P | -M
+    {
+        const ClipSummaryStats stats = clip_manager.computeSummaryStats();
+        const size_t pos_cnt = stats.count_by_sentiment.count(SentimentFlag::Positive)
+            ? stats.count_by_sentiment.at(SentimentFlag::Positive)
+            : 0u;
+        const size_t neg_cnt = stats.count_by_sentiment.count(SentimentFlag::Negative)
+            ? stats.count_by_sentiment.at(SentimentFlag::Negative)
+            : 0u;
+        if (theme.fontMono() != nullptr) {
+            ImGui::PushFont(theme.fontMono());
+        }
+        ImGui::TextColored(
+            pal.muted,
+            "%s: %zu |",
+            i18n.tr("tagging.summary_total").c_str(),
+            stats.total_clips
+        );
+        ImGui::SameLine(0.0f, 6.0f);
+        ImGui::TextColored(pal.positive, "+%zu", pos_cnt);
+        ImGui::SameLine(0.0f, 6.0f);
+        ImGui::TextColored(pal.muted, "|");
+        ImGui::SameLine(0.0f, 6.0f);
+        ImGui::TextColored(pal.negative, "-%zu", neg_cnt);
+        if (theme.fontMono() != nullptr) {
+            ImGui::PopFont();
+        }
+    }
 
     ImGui::Separator();
 

@@ -235,6 +235,26 @@ std::string CmdReorderClips::label() const {
     return "Reorder Clips";
 }
 
+CmdImportClips::CmdImportClips(ClipManager& manager, std::vector<TaggedClip> clips)
+    : manager_(manager), clips_(std::move(clips)) {}
+
+void CmdImportClips::execute() {
+    (void)manager_.applyInsertClipsBatch(clips_);
+}
+
+void CmdImportClips::undo() {
+    std::vector<std::string> ids;
+    ids.reserve(clips_.size());
+    for (const auto& c : clips_) {
+        ids.push_back(c.id);
+    }
+    (void)manager_.applyDeleteClipsBatch(ids);
+}
+
+std::string CmdImportClips::label() const {
+    return "Import Clips (" + std::to_string(clips_.size()) + ")";
+}
+
 // ---------------------------------------------------------------------------
 // ClipManager Implementation
 // ---------------------------------------------------------------------------
@@ -500,6 +520,82 @@ Result<void> ClipManager::reorderClips(const std::vector<std::pair<std::string, 
         return Result<void>::failure(last_error_.code, last_error_.message);
     }
     return Result<void>::success();
+}
+
+Result<size_t> ClipManager::importClipsBatch(std::vector<TaggedClip> clips) {
+    if (active_media_id_.empty()) {
+        return Result<size_t>::failure(
+            ErrorCode::InvalidArgument,
+            "No active media loaded for clip import"
+        );
+    }
+    if (clips.empty()) {
+        return Result<size_t>::success(0u);
+    }
+
+    int next_order = 0;
+    for (const auto& existing : clips_) {
+        next_order = std::max(next_order, existing.manual_sort_order + 1);
+    }
+
+    const std::string now = ProjectDatabase::utcNowIso8601();
+    const int64_t nonce = steadyNonce();
+    std::vector<TaggedClip> prepared;
+    prepared.reserve(clips.size());
+
+    for (size_t i = 0; i < clips.size(); ++i) {
+        TaggedClip c = std::move(clips[i]);
+        c.media_id = active_media_id_;
+        c.board_id.clear();
+        c.button_id.clear();
+
+        if (media_duration_ms_ > 0) {
+            c.in_ms = std::clamp<TimecodeMs>(c.in_ms, 0, std::max<TimecodeMs>(0, media_duration_ms_ - 1));
+            c.out_ms = std::clamp<TimecodeMs>(c.out_ms, c.in_ms, media_duration_ms_);
+            const TimecodeMs min_dur = std::min<TimecodeMs>(kMinClipDurationMs, media_duration_ms_);
+            if (c.out_ms - c.in_ms < min_dur) {
+                c.out_ms = std::min<TimecodeMs>(media_duration_ms_, c.in_ms + min_dur);
+                if (c.out_ms - c.in_ms < min_dur) {
+                    c.in_ms = std::max<TimecodeMs>(0, c.out_ms - min_dur);
+                }
+            }
+        }
+        if (c.out_ms <= c.in_ms) {
+            continue;
+        }
+
+        if (c.id.empty() || findClipById(c.id).has_value()) {
+            c.id = "imp_" + std::to_string(nonce) + "_" + std::to_string(i + 1);
+        }
+        if (c.label.empty()) {
+            c.label = c.event_code.empty() ? "Imported Clip" : c.event_code;
+        }
+        if (c.group_name.empty()) {
+            c.group_name = c.category_id.empty() ? "General" : c.category_id;
+        }
+        if (c.category_id.empty()) {
+            c.category_id = c.group_name;
+        }
+        if (c.event_code.empty()) {
+            c.event_code = c.label;
+        }
+        c.manual_sort_order = next_order++;
+        c.created_at_utc = now;
+        c.updated_at_utc = now;
+        prepared.push_back(std::move(c));
+    }
+
+    if (prepared.empty()) {
+        return Result<size_t>::success(0u);
+    }
+
+    const size_t count = prepared.size();
+    last_error_ = Error{};
+    command_stack_.pushAndExecute(std::make_unique<CmdImportClips>(*this, std::move(prepared)));
+    if (!last_error_.isOk()) {
+        return Result<size_t>::failure(last_error_.code, last_error_.message);
+    }
+    return Result<size_t>::success(count);
 }
 
 void ClipManager::selectClip(const std::string& clip_id, bool additive) {
@@ -856,6 +952,75 @@ Result<void> ClipManager::applyReorderClips(const std::vector<std::pair<std::str
             }
         }
     }
+    return Result<void>::success();
+}
+
+Result<void> ClipManager::applyInsertClipsBatch(const std::vector<TaggedClip>& clips) {
+    SqliteTransaction tx(db_.connection());
+    const auto begin_res = tx.beginImmediate();
+    if (!begin_res.ok()) {
+        last_error_ = begin_res.error();
+        return begin_res;
+    }
+
+    for (const auto& clip : clips) {
+        const auto res = db_.insertClip(clip.toRow());
+        if (!res.ok()) {
+            last_error_ = res.error();
+            return res;
+        }
+    }
+
+    const auto commit_res = tx.commit();
+    if (!commit_res.ok()) {
+        last_error_ = commit_res.error();
+        return commit_res;
+    }
+
+    for (const auto& clip : clips) {
+        const auto it = std::find_if(clips_.begin(), clips_.end(), [&](const TaggedClip& c) {
+            return c.id == clip.id;
+        });
+        if (it != clips_.end()) {
+            *it = clip;
+        } else {
+            clips_.push_back(clip);
+        }
+    }
+    return Result<void>::success();
+}
+
+Result<void> ClipManager::applyDeleteClipsBatch(const std::vector<std::string>& clip_ids) {
+    SqliteTransaction tx(db_.connection());
+    const auto begin_res = tx.beginImmediate();
+    if (!begin_res.ok()) {
+        last_error_ = begin_res.error();
+        return begin_res;
+    }
+
+    for (const auto& clip_id : clip_ids) {
+        const auto res = db_.deleteClip(clip_id);
+        if (!res.ok()) {
+            last_error_ = res.error();
+            return res;
+        }
+    }
+
+    const auto commit_res = tx.commit();
+    if (!commit_res.ok()) {
+        last_error_ = commit_res.error();
+        return commit_res;
+    }
+
+    for (const auto& clip_id : clip_ids) {
+        clips_.erase(
+            std::remove_if(clips_.begin(), clips_.end(), [&](const TaggedClip& c) {
+                return c.id == clip_id;
+            }),
+            clips_.end()
+        );
+    }
+    pruneSelection();
     return Result<void>::success();
 }
 

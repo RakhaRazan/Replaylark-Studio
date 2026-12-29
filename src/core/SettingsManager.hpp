@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <map>
 #include <string>
+#include <vector>
 
 namespace replaylark {
 
@@ -17,6 +18,7 @@ struct StudioSettings {
     std::string unit_system = "metric";
     bool single_instance = true;
     std::string last_project_rel;
+    std::vector<std::string> recent_projects; // Max 10 project directory paths (UTF-8)
 
     // 02 Appearance & Accents
     std::string theme = "dark";
@@ -70,6 +72,7 @@ public:
     StudioSettings& mutableSettings() noexcept { return settings_; }
     void resetToDefaults();
     void validate();
+    void addRecentProject(const std::string& project_dir_utf8);
 
     static bool isSupportedLanguage(const std::string& code) noexcept;
 

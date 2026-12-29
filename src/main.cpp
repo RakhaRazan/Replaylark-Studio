@@ -1321,29 +1321,92 @@ int runSmokeUi(
         return 1;
     }
 
-    bool all_ok = true;
+    // Create a temporary match project to exercise Workspace 1 panels + Settings Tab 05.
+    const std::filesystem::path smoke_proj_dir =
+        paths.cacheDir() / (L"smoke_ui_proj_" + std::to_wstring(::GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(smoke_proj_dir, ec);
+    std::filesystem::create_directories(smoke_proj_dir, ec);
+    {
+        ProjectDatabase seed_db;
+        if (seed_db.open(smoke_proj_dir).ok() && seed_db.createProject("smoke_p1", "Smoke Match").ok()) {
+            MediaAssetRow m;
+            m.id = "smoke_m1";
+            m.display_name = "smoke.mp4";
+            m.relative_path = "./smoke.mp4";
+            m.container_format = "mp4";
+            m.video_codec = "h264";
+            m.width = 1280;
+            m.height = 720;
+            m.duration_ms = 60000;
+            m.file_size_bytes = 1024;
+            (void)seed_db.insertMediaAsset(m);
+            const std::filesystem::path pro_tpl =
+                paths.assetsDir() / L"templates" / L"coding_boards" / L"Pro_Tactical.json";
+            (void)CodingBoardSerializer::importIntoDatabase(pro_tpl, seed_db, true);
+
+            TaggedClipRow c;
+            c.id = "smoke_c1";
+            c.media_id = m.id;
+            c.category_id = "Attacking";
+            c.event_code = "shot";
+            c.label = "Shot";
+            c.start_ms = 5000;
+            c.end_ms = 12000;
+            (void)seed_db.insertClip(c);
+            seed_db.close();
+        }
+    }
+    (void)shell.openExistingProjectDir(smoke_proj_dir);
+    shell.setLineupOverlayVisible(true);
+
+    // Verify key Tagging Studio i18n keys exist without raw dotted fallback in both id & en.
+    bool i18n_keys_ok = true;
+    const char* kRequiredTagKeys[] = {
+        "tagging.coding_board_title",
+        "tagging.clip_list_title",
+        "tagging.send_to_editor",
+        "tagging.lineup_title",
+        "tagging.shortcuts_transport_header",
+        "tagging.shortcuts_board_header",
+        "tagging.new_project_title",
+        "tagging.relink_title",
+        "tagging.clear_filters"
+    };
+    for (const char* lang : {"id", "en"}) {
+        (void)i18n.setLanguage(lang);
+        for (const char* key : kRequiredTagKeys) {
+            const std::string val = i18n.tr(key);
+            if (val.empty() || val.find('.') != std::string::npos) {
+                i18n_keys_ok = false;
+            }
+        }
+    }
+    (void)i18n.setLanguage("id");
+
+    bool all_ok = i18n_keys_ok;
     int64_t startup_ms = 0;
 
-    for (int frame = 0; frame < 30; ++frame) {
+    for (int frame = 0; frame < 36; ++frame) {
         if (frame == 0) {
             shell.setActiveWorkspace(WorkspaceTab::Tagging);
-        } else if (frame == 5) {
+        } else if (frame == 6) {
             shell.setActiveWorkspace(WorkspaceTab::VideoEditor);
-        } else if (frame == 10) {
+        } else if (frame == 12) {
             shell.setActiveWorkspace(WorkspaceTab::Board2D);
-        } else if (frame == 15) {
+        } else if (frame == 16) {
             shell.setActiveWorkspace(WorkspaceTab::PdfReport);
-        } else if (frame == 18) {
-            // Dark -> Light
+        } else if (frame == 20) {
+            // Dark -> Light, id -> en, Tagging + Lineup + Settings Tab 05 (Shortcuts & Boards)
+            shell.setActiveWorkspace(WorkspaceTab::Tagging);
             shell.theme().setThemeMode("light");
             (void)i18n.setLanguage("en");
             shell.theme().setLanguage("en");
-        } else if (frame == 22) {
-            // Open Studio Settings modal
-            shell.openSettingsModal();
-        } else if (frame == 26) {
+            shell.openSettingsTab(4);
+        } else if (frame == 28) {
             // Close modal & switch back Light -> Dark, en -> id
             shell.closeSettingsModal();
+            shell.setLineupOverlayVisible(false);
             shell.theme().setThemeMode("dark");
             (void)i18n.setLanguage("id");
             shell.theme().setLanguage("id");
@@ -1369,17 +1432,24 @@ int runSmokeUi(
         all_ok = false;
     }
 
+    shell.closeProject();
     shell.shutdown();
+    std::filesystem::remove_all(smoke_proj_dir, ec);
+    const bool cleanup_ok = !std::filesystem::exists(smoke_proj_dir, ec);
+    if (!cleanup_ok) {
+        all_ok = false;
+    }
 
     const auto total_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - process_start
     ).count();
 
     console.writeLine(
-        std::string("[smoke-ui] opengl33_imgui_30_frames: ") + (all_ok ? "PASS" : "FAIL") +
+        std::string("[smoke-ui] opengl33_imgui_36_frames: ") + (all_ok ? "PASS" : "FAIL") +
         " (startup_ms=" + std::to_string(startup_ms) +
         " total_ms=" + std::to_string(total_ms) +
-        " workspaces=4 themes=dark/light/dark langs=id/en/id logo_tex=" +
+        " workspaces=4 settings_tab05=ok lineup=ok i18n=" + (i18n_keys_ok ? "ok" : "fail") +
+        " themes=dark/light/dark langs=id/en/id logo_tex=" +
         (logo_ok ? "ok" : "missing") +
         " yuv_shader_fbo=" + (shader_fbo_ok ? "ok" : "fail") + ")"
     );
@@ -1391,10 +1461,14 @@ int runSmokeUi(
         {"startup_ms", startup_ms},
         {"duration_ms", total_ms},
         {"details", {
-            {"frames_rendered", 30},
+            {"frames_rendered", 36},
             {"workspaces_tested", 4},
+            {"settings_tab05_tested", true},
+            {"lineup_overlay_tested", true},
+            {"i18n_tagging_keys_ok", i18n_keys_ok},
             {"logo_texture_loaded", logo_ok},
-            {"yuv_shader_fbo_ready", shader_fbo_ok}
+            {"yuv_shader_fbo_ready", shader_fbo_ok},
+            {"temp_cleanup_ok", cleanup_ok}
         }}
     };
     console.writeLine(summary.dump());

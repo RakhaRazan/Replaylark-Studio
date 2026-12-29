@@ -1,6 +1,12 @@
 #include "ui/AppShell.hpp"
 #include "core/Logger.hpp"
 #include "data/CodingBoardSerializer.hpp"
+#include "data/XmlInterchange.hpp"
+
+#include <windows.h>
+#include <commdlg.h>
+#include <shobjidl.h>
+#include <wrl/client.h>
 
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
@@ -8,6 +14,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdio>
 
 namespace replaylark {
@@ -25,6 +32,55 @@ void pushAccentButton(const ThemePalette& pal) {
 
 void popAccentButton() {
     ImGui::PopStyleColor(4);
+}
+
+// RAII Win32 IFileSaveDialog helper with NTFS filename sanitization (Audit Gates A1 & A4).
+std::filesystem::path showWin32SaveDialog(
+    const wchar_t* filter_name,
+    const wchar_t* filter_spec,
+    const wchar_t* default_ext,
+    const std::string& suggested_stem
+) {
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IFileSaveDialog> dialog;
+    HRESULT hr = ::CoCreateInstance(
+        CLSID_FileSaveDialog,
+        nullptr,
+        CLSCTX_INPROC_SERVER,
+        IID_PPV_ARGS(&dialog)
+    );
+    if (FAILED(hr) || !dialog) {
+        return {};
+    }
+
+    const COMDLG_FILTERSPEC spec = {filter_name, filter_spec};
+    (void)dialog->SetFileTypes(1, &spec);
+    (void)dialog->SetDefaultExtension(default_ext);
+
+    const std::wstring safe_name = PortablePaths::sanitizeNtfsFilename(
+        PortablePaths::utf8ToWide(suggested_stem)
+    );
+    if (!safe_name.empty()) {
+        (void)dialog->SetFileName(safe_name.c_str());
+    }
+
+    hr = dialog->Show(nullptr);
+    if (FAILED(hr)) {
+        return {};
+    }
+
+    ComPtr<IShellItem> item;
+    if (FAILED(dialog->GetResult(&item)) || !item) {
+        return {};
+    }
+
+    PWSTR raw_path = nullptr;
+    if (FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &raw_path)) || raw_path == nullptr) {
+        return {};
+    }
+    std::filesystem::path result(raw_path);
+    ::CoTaskMemFree(raw_path);
+    return result;
 }
 
 } // namespace
@@ -151,6 +207,7 @@ void AppShell::openVideoFile(const std::filesystem::path& path) {
     );
     if (session_res.ok() && session_res.value().primary_media.has_value()) {
         const auto& sess = session_res.value();
+        active_project_dir_ = sess.project_dir;
         active_project_media_id_ = sess.primary_media->id;
         if (!sess.coding_board.buttons().empty()) {
             coding_board_ = sess.coding_board;
@@ -159,9 +216,86 @@ void AppShell::openVideoFile(const std::filesystem::path& path) {
         if (clip_manager_) {
             (void)clip_manager_->loadFromDatabase(active_project_media_id_, viewport_.durationMs());
         }
+        settings_mgr_->addRecentProject(PortablePaths::wideToUtf8(sess.project_dir.wstring()));
+        (void)settings_mgr_->save(paths_->settingsPath());
     }
 
     clip_list_panel_.setActiveVideoSource(path, paths_->cacheDir());
+}
+
+Result<void> AppShell::openExistingProjectDir(const std::filesystem::path& project_dir) {
+    if (project_dir.empty() || hw_ == nullptr || settings_mgr_ == nullptr || paths_ == nullptr) {
+        return Result<void>::failure(ErrorCode::InvalidArgument, "Invalid project directory");
+    }
+
+    closeProject();
+
+    const auto open_res = ProjectSession::openExistingProject(project_db_, project_dir);
+    if (!open_res.ok()) {
+        showToast(open_res.error().message, false);
+        return Result<void>::failure(open_res.error().code, open_res.error().message);
+    }
+
+    const auto& sess = open_res.value();
+    active_project_dir_ = sess.project_dir;
+    if (!sess.coding_board.buttons().empty()) {
+        coding_board_ = sess.coding_board;
+        coding_board_.setColumns(std::clamp(coding_board_.columns(), 1, 3));
+    }
+
+    settings_mgr_->addRecentProject(PortablePaths::wideToUtf8(project_dir.wstring()));
+    (void)settings_mgr_->save(paths_->settingsPath());
+
+    if (sess.primary_media.has_value()) {
+        active_project_media_id_ = sess.primary_media->id;
+        TimecodeMs dur_ms = sess.primary_media->duration_ms;
+        if (sess.media_status == ProjectMediaStatus::Ready) {
+            opened_video_path_ = sess.resolved_media_path;
+            (void)viewport_.openVideo(
+                sess.resolved_media_path,
+                *hw_,
+                settings_mgr_->settings(),
+                paths_->cacheDir()
+            );
+            if (viewport_.durationMs() > 0) {
+                dur_ms = viewport_.durationMs();
+            }
+            clip_list_panel_.setActiveVideoSource(sess.resolved_media_path, paths_->cacheDir());
+        } else if (sess.media_status == ProjectMediaStatus::MediaMissing) {
+            relink_missing_path_ = sess.resolved_media_path;
+            relink_modal_open_ = true;
+            relink_popup_req_ = true;
+        }
+        if (clip_manager_) {
+            (void)clip_manager_->loadFromDatabase(active_project_media_id_, std::max<TimecodeMs>(1000, dur_ms));
+        }
+    }
+
+    active_tab_ = WorkspaceTab::Tagging;
+    return Result<void>::success();
+}
+
+void AppShell::closeProject() {
+    if (np_create_future_.valid()) {
+        (void)np_create_future_.wait_for(std::chrono::seconds(5));
+        np_creating_async_ = false;
+    }
+    clip_list_panel_.stopClipPlayback();
+    viewport_.closeVideo();
+    command_stack_.clear();
+
+    if (project_db_.isOpen()) {
+        // Flush SQLite WAL checkpoint cleanly before closing (Audit Gate A1).
+        (void)project_db_.connection().exec("PRAGMA wal_checkpoint(TRUNCATE);");
+        project_db_.close();
+    }
+
+    opened_video_path_.clear();
+    active_project_dir_.clear();
+    active_project_media_id_.clear();
+    if (clip_manager_) {
+        clip_manager_->clearSelection();
+    }
 }
 
 void AppShell::promptOpenVideoDialog() {
@@ -176,9 +310,9 @@ void AppShell::shutdown() noexcept {
         glfwSetDropCallback(gl_ctx_.window(), nullptr);
         glfwSetWindowUserPointer(gl_ctx_.window(), nullptr);
     }
+    closeProject();
     clip_list_panel_.shutdown();
     lineup_overlay_panel_.shutdown();
-    project_db_.close();
     viewport_.shutdown();
     shader_lib_.clear();
 
@@ -222,6 +356,7 @@ bool AppShell::renderOneFrame() {
     ImGui::NewFrame();
 
     // In Workspace 1 (Tagging), HotkeyRouter owns keyboard routing (including transport + undo/redo).
+    pollAsyncProjectCreation();
     const bool viewport_direct_shortcuts = (active_tab_ == WorkspaceTab::VideoEditor);
     viewport_.update(viewport_direct_shortcuts);
     handleTaggingHotkeys();
@@ -281,6 +416,8 @@ bool AppShell::renderOneFrame() {
     if (active_tab_ == WorkspaceTab::Tagging) {
         lineup_overlay_panel_.render(theme_, *i18n_, viewport_);
     }
+    renderNewProjectModal();
+    renderRelinkVideoModal();
     renderToastOverlay(w, h);
 
     settings_modal_.render(
@@ -292,7 +429,10 @@ bool AppShell::renderOneFrame() {
         viewport_.activeProxyPath(),
         [this]() {
             viewport_.applyHardwareSettings(settings_mgr_->settings());
-        }
+        },
+        &coding_board_,
+        &hotkey_router_,
+        project_db_.isOpen() ? &project_db_ : nullptr
     );
 
     ImGui::Render();
@@ -365,9 +505,59 @@ void AppShell::renderTopBar(float width) {
 
         menuButton((i18n_->tr("menus.file") + "##MenuFile").c_str(), "##PopupFile");
         if (ImGui::BeginPopup("##PopupFile")) {
+            if (ImGui::MenuItem((i18n_->tr("menus.file_new_project") + "...").c_str())) {
+                new_project_modal_open_ = true;
+                new_project_popup_req_ = true;
+                np_error_msg_.clear();
+            }
+            if (ImGui::MenuItem((i18n_->tr("menus.file_open_project") + "...").c_str())) {
+                promptOpenProjectDialog();
+            }
+            if (ImGui::BeginMenu(i18n_->tr("tagging.recent_projects").c_str())) {
+                const auto& recents = settings_mgr_->settings().recent_projects;
+                if (recents.empty()) {
+                    ImGui::MenuItem(i18n_->tr("tagging.no_recent_projects").c_str(), nullptr, false, false);
+                } else {
+                    for (size_t r = 0; r < recents.size(); ++r) {
+                        const std::filesystem::path rp(PortablePaths::utf8ToWide(recents[r]));
+                        const std::string label =
+                            PortablePaths::wideToUtf8(rp.filename().wstring()) + "##rec_" + std::to_string(r);
+                        if (ImGui::MenuItem(label.c_str())) {
+                            (void)openExistingProjectDir(rp);
+                        }
+                    }
+                }
+                ImGui::EndMenu();
+            }
+            if (ImGui::MenuItem(i18n_->tr("tagging.close_project").c_str(), nullptr, false, project_db_.isOpen())) {
+                closeProject();
+            }
+            ImGui::Separator();
             if (ImGui::MenuItem(i18n_->tr("menus.file_import_video").c_str())) {
                 promptOpenVideoDialog();
             }
+            const bool has_project = project_db_.isOpen() && clip_manager_ != nullptr && !active_project_media_id_.empty();
+            if (ImGui::MenuItem((i18n_->tr("menus.file_import_tags") + "...").c_str(), nullptr, false, has_project)) {
+                promptImportSportscodeXml();
+            }
+            if (ImGui::BeginMenu(i18n_->tr("menus.file_export_tags").c_str(), has_project)) {
+                const bool has_sel = clip_manager_ && !clip_manager_->selectedClipIds().empty();
+                if (ImGui::MenuItem(i18n_->tr("tagging.export_all_xml").c_str())) {
+                    promptExportInterchange(true, false);
+                }
+                if (ImGui::MenuItem(i18n_->tr("tagging.export_selected_xml").c_str(), nullptr, false, has_sel)) {
+                    promptExportInterchange(true, true);
+                }
+                ImGui::Separator();
+                if (ImGui::MenuItem(i18n_->tr("tagging.export_all_csv").c_str())) {
+                    promptExportInterchange(false, false);
+                }
+                if (ImGui::MenuItem(i18n_->tr("tagging.export_selected_csv").c_str(), nullptr, false, has_sel)) {
+                    promptExportInterchange(false, true);
+                }
+                ImGui::EndMenu();
+            }
+            ImGui::Separator();
             if (ImGui::MenuItem(i18n_->tr("menus.file_settings").c_str())) {
                 settings_modal_.open();
             }
@@ -1008,7 +1198,10 @@ void AppShell::renderToastOverlay(float viewport_w, float viewport_h) {
 void AppShell::handleTaggingHotkeys() {
     const ImGuiIO& io = ImGui::GetIO();
     const bool modal_open =
-        settings_modal_.isOpen() || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+        settings_modal_.isOpen() ||
+        new_project_modal_open_ ||
+        relink_modal_open_ ||
+        ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
 
     const HotkeyContextMode mode =
         io.WantTextInput
@@ -1097,6 +1290,329 @@ void AppShell::handleTaggingHotkeys() {
         if (ImGui::IsKeyPressed(key, false)) {
             dispatchKey(std::string(1, static_cast<char>('0' + d)));
         }
+    }
+}
+
+void AppShell::pollAsyncProjectCreation() {
+    if (!np_creating_async_ || !np_create_future_.valid()) {
+        return;
+    }
+    if (np_create_future_.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
+        return;
+    }
+    np_creating_async_ = false;
+    const auto res = np_create_future_.get();
+    if (!res.ok()) {
+        np_error_msg_ = res.error().message;
+        return;
+    }
+    new_project_modal_open_ = false;
+    (void)openExistingProjectDir(res.value());
+}
+
+void AppShell::renderNewProjectModal() {
+    if (!new_project_modal_open_) {
+        return;
+    }
+
+    const ThemePalette& pal = theme_.palette();
+    const std::string popup_id = i18n_->tr("tagging.new_project_title") + "##NewProjectModal";
+    if (new_project_popup_req_) {
+        ImGui::OpenPopup(popup_id.c_str());
+        new_project_popup_req_ = false;
+    }
+
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(480.0f, 330.0f), ImGuiCond_Always);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, pal.panel);
+    ImGui::PushStyleColor(ImGuiCol_Border, pal.hairline);
+
+    bool open_flag = new_project_modal_open_;
+    if (ImGui::BeginPopupModal(popup_id.c_str(), &open_flag,
+                               ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
+        ImGui::BeginDisabled(np_creating_async_);
+
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::InputText((i18n_->tr("tagging.project_title") + "##np_title").c_str(),
+                         np_title_buf_, sizeof(np_title_buf_));
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::InputText((i18n_->tr("tagging.home_team") + "##np_home").c_str(),
+                         np_home_buf_, sizeof(np_home_buf_));
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::InputText((i18n_->tr("tagging.away_team") + "##np_away").c_str(),
+                         np_away_buf_, sizeof(np_away_buf_));
+        ImGui::SetNextItemWidth(160.0f);
+        ImGui::InputText((i18n_->tr("tagging.match_date") + "##np_date").c_str(),
+                         np_date_buf_, sizeof(np_date_buf_));
+
+        ImGui::Spacing();
+        const std::string vid_display = np_video_path_.empty()
+            ? "-"
+            : PortablePaths::wideToUtf8(np_video_path_.filename().wstring());
+        ImGui::Text("%s: %s", i18n_->tr("tagging.video_file").c_str(), vid_display.c_str());
+        ImGui::SameLine();
+        if (ImGui::SmallButton((i18n_->tr("tagging.browse") + "##np_browse").c_str())) {
+            const auto picked = gl_ctx_.showOpenVideoDialog();
+            if (!picked.empty()) {
+                np_video_path_ = picked;
+            }
+        }
+
+        const std::string b0 = i18n_->tr("tagging.template_pro");
+        const std::string b1 = i18n_->tr("tagging.template_youth");
+        const char* board_items[2] = {b0.c_str(), b1.c_str()};
+        ImGui::SetNextItemWidth(220.0f);
+        ImGui::Combo((i18n_->tr("tagging.template") + "##np_tpl").c_str(),
+                     &np_board_idx_, board_items, 2);
+
+        ImGui::EndDisabled();
+
+        if (np_creating_async_) {
+            ImGui::Spacing();
+            const float prog = 0.25f + 0.5f * std::abs(std::sin(static_cast<float>(ImGui::GetTime()) * 2.0f));
+            ImGui::ProgressBar(prog, ImVec2(-1.0f, 18.0f), i18n_->tr("tagging.indexing_media").c_str());
+        }
+
+        if (!np_error_msg_.empty()) {
+            ImGui::Spacing();
+            ImGui::TextColored(pal.negative, "%s", np_error_msg_.c_str());
+        }
+
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        if (ImGui::Button((i18n_->tr("common.cancel") + "##np_cancel").c_str(), ImVec2(100.0f, 28.0f)) &&
+            !np_creating_async_) {
+            ImGui::CloseCurrentPopup();
+            new_project_modal_open_ = false;
+        }
+        ImGui::SameLine();
+        const bool can_create = !np_creating_async_ && np_title_buf_[0] != '\0' && !np_video_path_.empty();
+        ImGui::BeginDisabled(!can_create);
+        pushAccentButton(pal);
+        if (ImGui::Button((i18n_->tr("tagging.create_project") + "##np_create").c_str(), ImVec2(150.0f, 28.0f))) {
+            np_error_msg_.clear();
+            np_creating_async_ = true;
+            const std::filesystem::path projects_root = paths_->projectsDir();
+            const std::filesystem::path boards_dir = paths_->assetsDir() / L"templates" / L"coding_boards";
+            const std::string title = np_title_buf_;
+            const std::string home = np_home_buf_;
+            const std::string away = np_away_buf_;
+            const std::string date = np_date_buf_;
+            const std::filesystem::path video_path = np_video_path_;
+            const std::string tpl_file = (np_board_idx_ == 1) ? "Simple_Youth.json" : "Pro_Tactical.json";
+
+            np_create_future_ = std::async(
+                std::launch::async,
+                [projects_root, boards_dir, title, home, away, date, video_path, tpl_file]()
+                    -> Result<std::filesystem::path> {
+                    ProjectDatabase temp_db;
+                    const auto res = ProjectSession::createMatchProject(
+                        temp_db,
+                        projects_root,
+                        title,
+                        video_path,
+                        boards_dir,
+                        tpl_file
+                    );
+                    if (!res.ok()) {
+                        return Result<std::filesystem::path>::failure(
+                            res.error().code,
+                            res.error().message
+                        );
+                    }
+                    (void)temp_db.updateProjectMeta("home_team", home);
+                    (void)temp_db.updateProjectMeta("away_team", away);
+                    (void)temp_db.updateProjectMeta("match_date", date);
+                    (void)temp_db.connection().exec("PRAGMA wal_checkpoint(TRUNCATE);");
+                    const std::filesystem::path dir = res.value().project_dir;
+                    temp_db.close();
+                    return Result<std::filesystem::path>::success(dir);
+                }
+            );
+        }
+        popAccentButton();
+        ImGui::EndDisabled();
+
+        ImGui::EndPopup();
+    } else if (!np_creating_async_) {
+        new_project_modal_open_ = false;
+    }
+
+    ImGui::PopStyleColor(2);
+}
+
+void AppShell::renderRelinkVideoModal() {
+    if (!relink_modal_open_) {
+        return;
+    }
+
+    const ThemePalette& pal = theme_.palette();
+    const std::string popup_id = i18n_->tr("tagging.relink_title") + "##RelinkVideoModal";
+    if (relink_popup_req_) {
+        ImGui::OpenPopup(popup_id.c_str());
+        relink_popup_req_ = false;
+    }
+
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(480.0f, 210.0f), ImGuiCond_Always);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, pal.panel);
+    ImGui::PushStyleColor(ImGuiCol_Border, pal.warning);
+
+    bool open_flag = relink_modal_open_;
+    if (ImGui::BeginPopupModal(popup_id.c_str(), &open_flag,
+                               ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
+        ImGui::TextWrapped("%s", i18n_->tr("tagging.relink_desc").c_str());
+        ImGui::Spacing();
+        ImGui::TextColored(
+            pal.muted,
+            "%s",
+            PortablePaths::wideToUtf8(relink_missing_path_.wstring()).c_str()
+        );
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        pushAccentButton(pal);
+        if (ImGui::Button((i18n_->tr("tagging.relink_button") + "##rl_pick").c_str(), ImVec2(170.0f, 28.0f))) {
+            const auto picked = gl_ctx_.showOpenVideoDialog();
+            if (!picked.empty() && project_db_.isOpen() && !active_project_media_id_.empty()) {
+                const auto rl = ProjectSession::relinkMediaAsset(
+                    project_db_,
+                    active_project_dir_,
+                    active_project_media_id_,
+                    picked
+                );
+                if (rl.ok()) {
+                    opened_video_path_ = picked;
+                    (void)viewport_.openVideo(
+                        picked,
+                        *hw_,
+                        settings_mgr_->settings(),
+                        paths_->cacheDir()
+                    );
+                    if (clip_manager_ && viewport_.durationMs() > 0) {
+                        clip_manager_->setMediaDurationMs(viewport_.durationMs());
+                    }
+                    clip_list_panel_.setActiveVideoSource(picked, paths_->cacheDir());
+                    ImGui::CloseCurrentPopup();
+                    relink_modal_open_ = false;
+                }
+            }
+        }
+        popAccentButton();
+
+        ImGui::SameLine(0.0f, 10.0f);
+        if (ImGui::Button((i18n_->tr("tagging.continue_without_video") + "##rl_skip").c_str(), ImVec2(180.0f, 28.0f))) {
+            ImGui::CloseCurrentPopup();
+            relink_modal_open_ = false;
+        }
+        ImGui::EndPopup();
+    } else {
+        relink_modal_open_ = false;
+    }
+
+    ImGui::PopStyleColor(2);
+}
+
+void AppShell::promptOpenProjectDialog() {
+    wchar_t file_buf[1024] = {};
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.lpstrFilter = L"Replaylark Project (project.db)\0project.db;*.db\0All Files (*.*)\0*.*\0";
+    ofn.lpstrFile = file_buf;
+    ofn.nMaxFile = static_cast<DWORD>(std::size(file_buf));
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+
+    if (::GetOpenFileNameW(&ofn) != FALSE) {
+        const std::filesystem::path db_file(file_buf);
+        (void)openExistingProjectDir(db_file.parent_path());
+    }
+}
+
+void AppShell::promptImportSportscodeXml() {
+    if (!clip_manager_ || active_project_media_id_.empty()) {
+        return;
+    }
+
+    wchar_t file_buf[1024] = {};
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.lpstrFilter = L"Sportscode XML (*.xml)\0*.xml\0All Files (*.*)\0*.*\0";
+    ofn.lpstrFile = file_buf;
+    ofn.nMaxFile = static_cast<DWORD>(std::size(file_buf));
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+
+    if (::GetOpenFileNameW(&ofn) == FALSE) {
+        return;
+    }
+
+    const auto imp_res = XmlInterchange::importSportscodeXml(std::filesystem::path(file_buf));
+    if (!imp_res.ok() || imp_res.value().empty()) {
+        showToast(i18n_->tr("tagging.import_xml_error"), false);
+        return;
+    }
+
+    std::vector<TaggedClip> mapped;
+    mapped.reserve(imp_res.value().size());
+    for (const auto& row : imp_res.value()) {
+        mapped.push_back(TaggedClip::fromRow(row));
+    }
+
+    const auto batch_res = clip_manager_->importClipsBatch(std::move(mapped));
+    if (!batch_res.ok()) {
+        showToast(batch_res.error().message, false);
+        return;
+    }
+
+    showToast(
+        i18n_->tr("tagging.import_xml_success") + " (" + std::to_string(batch_res.value()) + ")",
+        true
+    );
+}
+
+void AppShell::promptExportInterchange(bool is_xml, bool selected_only) {
+    if (!clip_manager_) {
+        return;
+    }
+
+    std::vector<TaggedClipRow> rows;
+    if (selected_only) {
+        for (const auto& id : clip_manager_->selectedClipIds()) {
+            if (const auto c = clip_manager_->findClipById(id); c.has_value()) {
+                rows.push_back(c->toRow());
+            }
+        }
+    } else {
+        rows.reserve(clip_manager_->clips().size());
+        for (const auto& c : clip_manager_->clips()) {
+            rows.push_back(c.toRow());
+        }
+    }
+
+    const std::string stem = active_project_dir_.empty()
+        ? "replaylark_clips"
+        : PortablePaths::wideToUtf8(active_project_dir_.filename().wstring());
+
+    const std::filesystem::path out_path = is_xml
+        ? showWin32SaveDialog(L"Sportscode XML (*.xml)", L"*.xml", L"xml", stem + ".xml")
+        : showWin32SaveDialog(L"CSV File (*.csv)", L"*.csv", L"csv", stem + ".csv");
+
+    if (out_path.empty()) {
+        return;
+    }
+
+    const auto res = is_xml
+        ? XmlInterchange::exportSportscodeXml(rows, out_path)
+        : XmlInterchange::exportClipsCsv(rows, out_path);
+
+    if (res.ok()) {
+        showToast(i18n_->tr("tagging.export_success"), false);
+    } else {
+        showToast(res.error().message, false);
     }
 }
 
