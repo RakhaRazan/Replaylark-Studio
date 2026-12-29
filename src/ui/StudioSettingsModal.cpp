@@ -40,17 +40,17 @@ struct LangOption {
 constexpr std::array<LangOption, 13> kLanguages = {{
     {"id", "Bahasa Indonesia (id)"},
     {"en", "English (en)"},
-    {"es", "Espanol (es)"},
-    {"fr", "Francais (fr)"},
+    {"es", "Español (es)"},
+    {"fr", "Français (fr)"},
     {"de", "Deutsch (de)"},
     {"it", "Italiano (it)"},
-    {"pt", "Portugues (pt)"},
+    {"pt", "Português (pt)"},
     {"nl", "Nederlands (nl)"},
-    {"ru", "Russian (ru)"},
-    {"vi", "Tieng Viet (vi)"},
-    {"ja", "Japanese (ja)"},
-    {"ko", "Korean (ko)"},
-    {"zh", "Chinese (zh)"}
+    {"ru", "Русский (ru)"},
+    {"vi", "Tiếng Việt (vi)"},
+    {"ja", "日本語 (ja)"},
+    {"ko", "한국어 (ko)"},
+    {"zh", "简体中文 (zh)"}
 }};
 
 void pushAccentButtonStyle(const ThemePalette& pal) {
@@ -326,23 +326,23 @@ void StudioSettingsModal::renderTab01Appearance(
 
     // UI Density & Font Scale (90% - 120%)
     ImGui::PushFont(theme.fontBold());
-    ImGui::TextUnformatted("Density & Font Scale");
+    ImGui::TextUnformatted(i18n.tr("settings.appearance.density_scale").c_str());
     ImGui::PopFont();
     ImGui::Spacing();
 
     int density_idx = (theme.density() == UiDensity::Compact) ? 0 : 1;
-    if (ImGui::RadioButton("Compact##density", &density_idx, 0)) {
+    if (ImGui::RadioButton((i18n.tr("settings.appearance.density_compact") + "##density").c_str(), &density_idx, 0)) {
         theme.setDensity(UiDensity::Compact);
     }
     ImGui::SameLine(0.0f, 16.0f);
-    if (ImGui::RadioButton("Comfortable##density", &density_idx, 1)) {
+    if (ImGui::RadioButton((i18n.tr("settings.appearance.density_comfortable") + "##density").c_str(), &density_idx, 1)) {
         theme.setDensity(UiDensity::Comfortable);
     }
 
     ImGui::Spacing();
     int scale_pct = static_cast<int>(s.ui_scale * 100.0 + 0.5);
     ImGui::SetNextItemWidth(240.0f);
-    if (ImGui::SliderInt("Font Scale##fontscale", &scale_pct, 90, 120, "%d%%")) {
+    if (ImGui::SliderInt((i18n.tr("settings.appearance.ui_scale") + "##fontscale").c_str(), &scale_pct, 90, 120, "%d%%")) {
         s.ui_scale = static_cast<double>(scale_pct) / 100.0;
         theme.setFontScale(static_cast<float>(s.ui_scale));
     }
@@ -393,7 +393,9 @@ void StudioSettingsModal::renderTab02Language(
         }
     }
     ImGui::SetNextItemWidth(280.0f);
-    if (ImGui::BeginCombo("All 13 LTR Languages##all_langs", kLanguages[static_cast<size_t>(current_lang_idx)].name)) {
+    if (ImGui::BeginCombo(
+            (i18n.tr("settings.general.all_languages") + "##all_langs").c_str(),
+            kLanguages[static_cast<size_t>(current_lang_idx)].name)) {
         for (size_t i = 0; i < kLanguages.size(); ++i) {
             const bool sel = (static_cast<int>(i) == current_lang_idx);
             if (ImGui::Selectable(kLanguages[i].name, sel)) {
@@ -440,16 +442,16 @@ void StudioSettingsModal::renderTab02Language(
 
     // Measurement Units (Metric vs Imperial)
     ImGui::PushFont(theme.fontBold());
-    ImGui::TextUnformatted("Measurement Units");
+    ImGui::TextUnformatted(i18n.tr("settings.general.measurement_units").c_str());
     ImGui::PopFont();
     ImGui::Spacing();
 
     int unit_idx = (s.unit_system == "imperial") ? 1 : 0;
-    if (ImGui::RadioButton("Metric (meters, km/h)##unit_metric", &unit_idx, 0)) {
+    if (ImGui::RadioButton((i18n.tr("settings.general.unit_metric") + "##unit_metric").c_str(), &unit_idx, 0)) {
         s.unit_system = "metric";
     }
     ImGui::SameLine(0.0f, 16.0f);
-    if (ImGui::RadioButton("Imperial (yards, mph)##unit_imperial", &unit_idx, 1)) {
+    if (ImGui::RadioButton((i18n.tr("settings.general.unit_imperial") + "##unit_imperial").c_str(), &unit_idx, 1)) {
         s.unit_system = "imperial";
     }
     ImGui::TextColored(
@@ -675,7 +677,7 @@ void StudioSettingsModal::renderTab04Vision(
     );
 
     ImGui::Spacing();
-    if (ImGui::Button((i18n.tr("settings.tracking.import_onnx_btn") + "##ImpOnnx").c_str(), ImVec2(175.0f, 26.0f))) {
+    if (ImGui::Button((i18n.tr("settings.tracking.import_onnx_btn") + "##ImpOnnx").c_str(), ImVec2(0.0f, 26.0f))) {
         const std::filesystem::path chosen = browseLocalOnnxFile();
         if (!chosen.empty()) {
             const auto imp_res = importOnnxModelAtomically(chosen, models_dir);
@@ -692,13 +694,13 @@ void StudioSettingsModal::renderTab04Vision(
         }
     }
     ImGui::SameLine(0.0f, 8.0f);
-    if (ImGui::Button((i18n.tr("settings.tracking.open_models_folder") + "##OpenModDir").c_str(), ImVec2(165.0f, 26.0f))) {
+    if (ImGui::Button((i18n.tr("settings.tracking.open_models_folder") + "##OpenModDir").c_str(), ImVec2(0.0f, 26.0f))) {
         std::error_code ec;
         std::filesystem::create_directories(models_dir, ec);
         ::ShellExecuteW(nullptr, L"open", models_dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     }
-    ImGui::SameLine(0.0f, 8.0f);
-    if (ImGui::Button((i18n.tr("settings.tracking.unload_ai_models") + "##UnloadAi").c_str(), ImVec2(210.0f, 26.0f))) {
+    ImGui::Spacing();
+    if (ImGui::Button((i18n.tr("settings.tracking.unload_ai_models") + "##UnloadAi").c_str(), ImVec2(0.0f, 26.0f))) {
         if (on_unload_ai_models) {
             on_unload_ai_models();
         }
@@ -775,7 +777,7 @@ void StudioSettingsModal::renderTab05Shortcuts(
     StudioSettings& s = settings_mgr.mutableSettings();
 
     // Board template import/export & Reset Default Hotkeys toolbar.
-    if (ImGui::Button((i18n.tr("tagging.shortcuts_import_board") + "##s05_imp").c_str(), ImVec2(170.0f, 26.0f))) {
+    if (ImGui::Button((i18n.tr("tagging.shortcuts_import_board") + "##s05_imp").c_str(), ImVec2(0.0f, 26.0f))) {
         wchar_t file_buf[1024] = {};
         OPENFILENAMEW ofn{};
         ofn.lStructSize = sizeof(ofn);
@@ -796,7 +798,7 @@ void StudioSettingsModal::renderTab05Shortcuts(
         }
     }
     ImGui::SameLine(0.0f, 8.0f);
-    if (ImGui::Button((i18n.tr("tagging.shortcuts_export_board") + "##s05_exp").c_str(), ImVec2(170.0f, 26.0f))) {
+    if (ImGui::Button((i18n.tr("tagging.shortcuts_export_board") + "##s05_exp").c_str(), ImVec2(0.0f, 26.0f))) {
         if (coding_board != nullptr) {
             const std::wstring default_name = PortablePaths::sanitizeNtfsFilename(
                 PortablePaths::utf8ToWide(
@@ -827,7 +829,7 @@ void StudioSettingsModal::renderTab05Shortcuts(
         }
     }
     ImGui::SameLine(0.0f, 8.0f);
-    if (ImGui::Button((i18n.tr("tagging.shortcuts_reset_hotkeys") + "##s05_rst").c_str(), ImVec2(175.0f, 26.0f))) {
+    if (ImGui::Button((i18n.tr("tagging.shortcuts_reset_hotkeys") + "##s05_rst").c_str(), ImVec2(0.0f, 26.0f))) {
         StudioSettings def;
         s.bindings = def.bindings;
         if (hotkey_router != nullptr) {
@@ -987,7 +989,7 @@ void StudioSettingsModal::renderTab06Storage(
     }
 
     ImGui::PushFont(theme.fontBold());
-    ImGui::TextUnformatted("Storage Paths & Disk Cache Budget");
+    ImGui::TextUnformatted(i18n.tr("settings.media.storage_section_title").c_str());
     ImGui::PopFont();
     ImGui::Spacing();
 
@@ -1009,7 +1011,7 @@ void StudioSettingsModal::renderTab06Storage(
     }
 
     ImGui::Spacing();
-    if (ImGui::Button("Clear Proxy Cache##ClearProxyCacheBtn", ImVec2(170.0f, 30.0f))) {
+    if (ImGui::Button((i18n.tr("settings.media.clear_proxy_cache") + "##ClearProxyCacheBtn").c_str(), ImVec2(0.0f, 30.0f))) {
         const uint64_t freed = PortablePaths::clearCacheDirectory(paths.cacheDir(), active_proxy_path);
         cached_disk_bytes_ = PortablePaths::computeDirectorySizeBytes(paths.cacheDir());
         char msg[96] = {};
@@ -1035,7 +1037,7 @@ void StudioSettingsModal::renderTab06Storage(
     ImGui::PopFont();
     ImGui::Spacing();
 
-    ImGui::Checkbox("Keep Single Instance##single_inst", &s.single_instance);
+    ImGui::Checkbox((i18n.tr("settings.general.single_instance") + "##single_inst").c_str(), &s.single_instance);
 
     const auto monitors = render::DualScreenPresenter::enumerateMonitors();
     if (!monitors.empty()) {
@@ -1151,13 +1153,13 @@ void StudioSettingsModal::render(
         // Left numbered sidebar + ACTIVE RUNTIME card
         ImGui::BeginChild("##SettingsSidebar", ImVec2(sidebar_w, body_h), ImGuiChildFlags_None);
         {
-            static constexpr std::array<const char*, 6> kNavLabels = {{
-                "01 Appearance",
-                "02 Language & Region",
-                "03 Video & Hardware",
-                "04 Vision & Tracking",
-                "05 Shortcuts & Boards",
-                "06 Storage & Dual-Screen"
+            static constexpr std::array<const char*, 6> kNavKeys = {{
+                "settings.tabs.nav_01",
+                "settings.tabs.nav_02",
+                "settings.tabs.nav_03",
+                "settings.tabs.nav_04",
+                "settings.tabs.nav_05",
+                "settings.tabs.nav_06"
             }};
 
             for (int i = 0; i < 6; ++i) {
@@ -1166,7 +1168,8 @@ void StudioSettingsModal::render(
                 if (active) {
                     pushAccentButtonStyle(pal);
                 }
-                if (ImGui::Button(kNavLabels[static_cast<size_t>(i)], ImVec2(sidebar_w - 8.0f, 32.0f))) {
+                const std::string nav_lbl = i18n.tr(kNavKeys[static_cast<size_t>(i)]);
+                if (ImGui::Button(nav_lbl.c_str(), ImVec2(sidebar_w - 8.0f, 32.0f))) {
                     active_tab_ = i;
                 }
                 if (active) {
@@ -1250,20 +1253,26 @@ void StudioSettingsModal::render(
 
         ImGui::Separator();
 
-        // Footer: Reset Tab | Close | Save Settings
-        if (ImGui::Button("Reset Tab##ResetTab", ImVec2(110.0f, 30.0f))) {
+        // Footer: Reset Tab | Close | Save Settings (auto-sized so long German/Russian labels never clip)
+        const std::string reset_lbl = i18n.tr("settings.footer_reset_tab");
+        const std::string close_lbl = i18n.tr("common.close");
+        const std::string save_lbl = i18n.tr("settings.footer_save");
+        const float close_w = std::max(96.0f, ImGui::CalcTextSize(close_lbl.c_str()).x + 28.0f);
+        const float save_w = std::max(120.0f, ImGui::CalcTextSize(save_lbl.c_str()).x + 28.0f);
+
+        if (ImGui::Button((reset_lbl + "##ResetTab").c_str(), ImVec2(0.0f, 30.0f))) {
             resetCurrentTab(theme, settings_mgr.mutableSettings(), i18n);
         }
 
-        ImGui::SameLine(modal_size.x - 265.0f);
-        if (ImGui::Button("Close##CloseSettings", ImVec2(100.0f, 30.0f))) {
+        ImGui::SameLine(std::max(160.0f, modal_size.x - close_w - save_w - 28.0f));
+        if (ImGui::Button((close_lbl + "##CloseSettings").c_str(), ImVec2(close_w, 30.0f))) {
             ImGui::CloseCurrentPopup();
             is_open_ = false;
         }
 
         ImGui::SameLine(0.0f, 10.0f);
         pushAccentButtonStyle(pal);
-        if (ImGui::Button("Save Settings##SaveSettings", ImVec2(135.0f, 30.0f))) {
+        if (ImGui::Button((save_lbl + "##SaveSettings").c_str(), ImVec2(save_w, 30.0f))) {
             (void)settings_mgr.save(paths.settingsPath());
             ImGui::CloseCurrentPopup();
             is_open_ = false;

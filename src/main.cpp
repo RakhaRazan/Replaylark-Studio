@@ -2206,11 +2206,14 @@ int runSmokeUi(
         "report.open_pdf",
         "report.open_folder"
     };
-    for (const char* lang : {"id", "en"}) {
-        (void)i18n.setLanguage(lang);
+    for (const char* lang : {"en", "id", "es", "fr", "de", "it", "pt", "nl", "ru", "vi", "ja", "ko", "zh"}) {
+        if (!i18n.setLanguage(lang).ok() || i18n.activeKeyCount() != i18n.fallbackKeyCount()) {
+            i18n_keys_ok = false;
+            continue;
+        }
         for (const char* key : kRequiredTagKeys) {
             const std::string val = i18n.tr(key);
-            if (val.empty() || val.find('.') != std::string::npos) {
+            if (val.empty() || val == key) {
                 i18n_keys_ok = false;
             }
         }
@@ -2220,7 +2223,11 @@ int runSmokeUi(
     bool all_ok = i18n_keys_ok;
     int64_t startup_ms = 0;
 
-    for (int frame = 0; frame < 36; ++frame) {
+    static constexpr const char* kLiveSwitchLangs[] = {
+        "en", "id", "de", "ru", "vi", "ja", "ko", "zh"
+    };
+
+    for (int frame = 0; frame < 44; ++frame) {
         if (frame == 0) {
             shell.setActiveWorkspace(WorkspaceTab::Tagging);
         } else if (frame == 6) {
@@ -2279,6 +2286,13 @@ int runSmokeUi(
             (void)i18n.setLanguage("id");
             shell.theme().setLanguage("id");
             shell.setActiveWorkspace(WorkspaceTab::Tagging);
+        } else if (frame >= 36 && frame < 44) {
+            // Live multi-script language cycling (en, id, de, ru, vi, ja, ko, zh) with FreeType font merging
+            const char* lang = kLiveSwitchLangs[frame - 36];
+            if (!i18n.setLanguage(lang).ok()) {
+                all_ok = false;
+            }
+            shell.theme().setLanguage(lang);
         }
 
         const bool frame_ok = shell.renderOneFrame();
@@ -2390,11 +2404,11 @@ int runSmokeUi(
     ).count();
 
     console.writeLine(
-        std::string("[smoke-ui] opengl33_imgui_36_frames: ") + (all_ok ? "PASS" : "FAIL") +
+        std::string("[smoke-ui] opengl33_imgui_44_frames: ") + (all_ok ? "PASS" : "FAIL") +
         " (startup_ms=" + std::to_string(startup_ms) +
         " total_ms=" + std::to_string(total_ms) +
         " workspaces=4 settings_tab05=ok lineup=ok i18n=" + (i18n_keys_ok ? "ok" : "fail") +
-        " themes=dark/light/dark langs=id/en/id logo_tex=" +
+        " themes=dark/light/dark langs=en/id/de/ru/vi/ja/ko/zh logo_tex=" +
         (logo_ok ? "ok" : "missing") +
         " yuv_shader_fbo=" + (shader_fbo_ok ? "ok" : "fail") +
         " compositor_4pass=" + (compositor_4pass_ok ? "ok" : "fail") + ")"
@@ -2407,11 +2421,12 @@ int runSmokeUi(
         {"startup_ms", startup_ms},
         {"duration_ms", total_ms},
         {"details", {
-            {"frames_rendered", 36},
+            {"frames_rendered", 44},
             {"workspaces_tested", 4},
             {"settings_tab05_tested", true},
             {"lineup_overlay_tested", true},
-            {"i18n_tagging_keys_ok", i18n_keys_ok},
+            {"i18n_13_locales_ok", i18n_keys_ok},
+            {"live_langs_tested", 8},
             {"logo_texture_loaded", logo_ok},
             {"yuv_shader_fbo_ready", shader_fbo_ok},
             {"compositor_4pass_ok", compositor_4pass_ok},

@@ -74,6 +74,31 @@ GlTexture uploadRgbaToGlTexture(const uint8_t* rgba, int w, int h) {
     return tex;
 }
 
+std::string nativeLanguageDisplayLabel(const std::string& code) {
+    struct Entry { const char* code; const char* label; };
+    static constexpr Entry kMap[] = {
+        {"id", "Bahasa Indonesia (id)"},
+        {"en", "English (en)"},
+        {"es", "Español (es)"},
+        {"fr", "Français (fr)"},
+        {"de", "Deutsch (de)"},
+        {"it", "Italiano (it)"},
+        {"pt", "Português (pt)"},
+        {"nl", "Nederlands (nl)"},
+        {"ru", "Русский (ru)"},
+        {"vi", "Tiếng Việt (vi)"},
+        {"ja", "日本語 (ja)"},
+        {"ko", "한국어 (ko)"},
+        {"zh", "简体中文 (zh)"}
+    };
+    for (const auto& e : kMap) {
+        if (code == e.code) {
+            return e.label;
+        }
+    }
+    return code;
+}
+
 } // namespace
 
 ImU32 PdfReportPanel::rgbToU32(report::PdfRgb c, float alpha) noexcept {
@@ -962,10 +987,12 @@ void PdfReportPanel::renderRightNotesAndExportPanel(
     ImGui::Spacing();
     ImGui::TextColored(pal.muted, "%s", ui_i18n.tr("report.pdf_output_language").c_str());
     ImGui::SetNextItemWidth(-1.0f);
-    if (ImGui::BeginCombo("##PdfOutLangCombo", config_.output_language.c_str())) {
+    const std::string cur_lang_label = nativeLanguageDisplayLabel(config_.output_language);
+    if (ImGui::BeginCombo("##PdfOutLangCombo", cur_lang_label.c_str())) {
         for (const auto& code : available_locales_) {
             const bool sel = (code == config_.output_language);
-            if (ImGui::Selectable((code + "##PdfLang_" + code).c_str(), sel)) {
+            const std::string item_lbl = nativeLanguageDisplayLabel(code) + "##PdfLang_" + code;
+            if (ImGui::Selectable(item_lbl.c_str(), sel)) {
                 config_.output_language = code;
                 ensurePreviewLanguageLoaded();
             }
@@ -999,6 +1026,31 @@ void PdfReportPanel::renderRightNotesAndExportPanel(
             openPathInShell(last_exported_pdf_path_.parent_path());
         }
     }
+}
+
+std::string nativeLanguageDisplayLabel(const std::string& code) {
+    struct Entry { const char* code; const char* label; };
+    static constexpr Entry kMap[] = {
+        {"id", "Bahasa Indonesia (id)"},
+        {"en", "English (en)"},
+        {"es", "Español (es)"},
+        {"fr", "Français (fr)"},
+        {"de", "Deutsch (de)"},
+        {"it", "Italiano (it)"},
+        {"pt", "Português (pt)"},
+        {"nl", "Nederlands (nl)"},
+        {"ru", "Русский (ru)"},
+        {"vi", "Tiếng Việt (vi)"},
+        {"ja", "日本語 (ja)"},
+        {"ko", "한국어 (ko)"},
+        {"zh", "简体中文 (zh)"}
+    };
+    for (const auto& e : kMap) {
+        if (code == e.code) {
+            return e.label;
+        }
+    }
+    return code;
 }
 
 } // namespace replaylark

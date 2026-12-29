@@ -101,11 +101,11 @@ void InspectorPanel::render(
             ImGui::EndCombo();
         }
 
-        if (ImGui::Button((i18n.tr("telestration.save_state") + "##SaveStBtn").c_str(), ImVec2(92.0f, 24.0f))) {
+        if (ImGui::Button((i18n.tr("telestration.save_state") + "##SaveStBtn").c_str(), ImVec2(0.0f, 24.0f))) {
             show_save_preset_input_ = !show_save_preset_input_;
         }
         ImGui::SameLine(0.0f, 4.0f);
-        if (ImGui::Button((i18n.tr("telestration.set_default") + "##SetDefBtn").c_str(), ImVec2(100.0f, 24.0f))) {
+        if (ImGui::Button((i18n.tr("telestration.set_default") + "##SetDefBtn").c_str(), ImVec2(0.0f, 24.0f))) {
             if (StatePresetStore::isValidObjectType(obj_type_str)) {
                 (void)state_store.setDefaultState(obj_type_str, obj->style.toJson());
             }
@@ -115,7 +115,7 @@ void InspectorPanel::render(
             selected_preset_idx_ >= 0 &&
             selected_preset_idx_ < static_cast<int>(matching_presets.size());
         if (!can_del_preset) ImGui::BeginDisabled();
-        if (ImGui::Button((i18n.tr("telestration.delete_state") + "##DelStBtn").c_str(), ImVec2(62.0f, 24.0f))) {
+        if (ImGui::Button((i18n.tr("telestration.delete_state") + "##DelStBtn").c_str(), ImVec2(0.0f, 24.0f))) {
             (void)state_store.deleteState(matching_presets[static_cast<size_t>(selected_preset_idx_)]->preset_id);
             selected_preset_idx_ = -1;
         }

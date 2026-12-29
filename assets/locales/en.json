@@ -2,6 +2,7 @@
   "meta": {
     "code": "en",
     "name": "English",
+    "native_name": "English",
     "direction": "ltr",
     "version": "1.0.0"
   },
@@ -64,18 +65,30 @@
   },
   "settings": {
     "title": "STUDIO SETTINGS",
+    "footer_reset_tab": "Reset Tab",
+    "footer_save": "Save Settings",
     "tabs": {
       "01_general": "01 General & Language",
       "02_appearance": "02 Appearance & Accents",
       "03_hardware": "03 Hardware & Performance",
       "04_media": "04 Media & Auto-Proxy",
       "05_tracking": "05 Tracking & AI",
-      "06_shortcuts": "06 Shortcuts & Storage"
+      "06_shortcuts": "06 Shortcuts & Storage",
+      "nav_01": "01 Appearance",
+      "nav_02": "02 Language & Region",
+      "nav_03": "03 Video & Hardware",
+      "nav_04": "04 Vision & Tracking",
+      "nav_05": "05 Shortcuts & Boards",
+      "nav_06": "06 Storage & Dual-Screen"
     },
     "general": {
       "ui_language": "Interface Language",
       "report_language": "Default Report Language",
-      "single_instance": "Keep Single Instance"
+      "single_instance": "Keep Single Instance",
+      "all_languages": "All 13 LTR Languages",
+      "measurement_units": "Measurement Units",
+      "unit_metric": "Metric (meters, km/h)",
+      "unit_imperial": "Imperial (yards, mph)"
     },
     "appearance": {
       "theme": "Theme",
@@ -88,19 +101,28 @@
       "accent_green": "Green",
       "accent_red": "Red",
       "accent_blue": "Blue",
-      "ui_scale": "UI Scale"
+      "ui_scale": "UI Scale",
+      "density_scale": "Density & Font Scale",
+      "density_compact": "Compact",
+      "density_comfortable": "Comfortable"
     },
     "hardware": {
+      "section_title": "Video Decode, Encode & Buffer Budget",
       "active_tier": "Active Hardware Tier",
+      "tier_override": "Hardware Tier Override",
       "decode_backend": "Decode Backend",
       "encode_backend": "Encode Backend",
-      "ring_buffer_frames": "Frame Ring Buffer (16-24)"
+      "ring_buffer_frames": "Frame Ring Buffer (16-24)",
+      "proxy_section_title": "Smart Auto-Proxy 720p Policy",
+      "proxy_policy": "Auto-Proxy 720p Policy"
     },
     "media": {
+      "storage_section_title": "Storage Paths & Disk Cache Budget",
       "auto_proxy": "Enable Auto-Proxy (720p)",
       "proxy_threshold": "Proxy Trigger Threshold",
       "cache_path": "Cache Folder",
-      "clear_cache": "Clear Cache"
+      "clear_cache": "Clear Cache",
+      "clear_proxy_cache": "Clear Proxy Cache"
     },
     "tracking": {
       "title": "04 Vision & Tracking",
@@ -483,7 +505,6 @@
     "clear_logo": "Clear",
     "home_team": "Home Team",
     "away_team": "Away Team",
-    "match_date": "Match Date",
     "elements_section": "Automatic Elements",
     "include_summary_charts": "Include Summary Charts",
     "include_timestamps": "Include Timestamps",

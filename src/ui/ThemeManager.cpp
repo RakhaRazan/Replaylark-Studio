@@ -1,4 +1,5 @@
 #include "ui/ThemeManager.hpp"
+#include "core/Logger.hpp"
 #include "core/PortablePaths.hpp"
 
 #include <windows.h>
@@ -247,30 +248,55 @@ void ThemeManager::buildFontsNow() {
         mono_path = tryPath(L"consola.ttf");
     }
 
-    auto mergeOnDemandScripts = [&](float px) {
+    std::string loaded_ranges_log = "Latin";
+    auto mergeSystemScripts = [&](float px, bool record_log) {
         ImFontConfig merge_cfg;
         merge_cfg.MergeMode = true;
         merge_cfg.PixelSnapH = true;
 
-        if (script == "ru" && !segoe_reg.empty()) {
+        // Always merge Cyrillic + Vietnamese from Segoe UI so all 13 language labels
+        // and European/Russian/Vietnamese UI strings render cleanly with zero '?' boxes.
+        if (!segoe_reg.empty()) {
             io.Fonts->AddFontFromFileTTF(segoe_reg.c_str(), px, &merge_cfg, io.Fonts->GetGlyphRangesCyrillic());
-        } else if (script == "vi" && !segoe_reg.empty()) {
             io.Fonts->AddFontFromFileTTF(segoe_reg.c_str(), px, &merge_cfg, io.Fonts->GetGlyphRangesVietnamese());
-        } else if (script == "ja") {
+            if (record_log) {
+                loaded_ranges_log += "+Cyrillic+Vietnamese(segoeui.ttf)";
+            }
+        }
+
+        if (script == "ja") {
             std::string jp = tryPath(L"YuGothM.ttc");
-            if (jp.empty()) jp = tryPath(L"meiryo.ttc");
+            const char* jp_name = "YuGothM.ttc";
+            if (jp.empty()) {
+                jp = tryPath(L"meiryo.ttc");
+                jp_name = "meiryo.ttc";
+            }
             if (!jp.empty()) {
                 io.Fonts->AddFontFromFileTTF(jp.c_str(), px, &merge_cfg, io.Fonts->GetGlyphRangesJapanese());
+                if (record_log) {
+                    loaded_ranges_log += std::string("+Japanese(") + jp_name + ")";
+                }
             }
         } else if (script == "ko") {
             const std::string kr = tryPath(L"malgun.ttf");
             if (!kr.empty()) {
                 io.Fonts->AddFontFromFileTTF(kr.c_str(), px, &merge_cfg, io.Fonts->GetGlyphRangesKorean());
+                if (record_log) {
+                    loaded_ranges_log += "+Korean(malgun.ttf)";
+                }
             }
         } else if (script == "zh") {
-            const std::string zh = tryPath(L"msyh.ttc");
+            std::string zh = tryPath(L"msyh.ttc");
+            const char* zh_name = "msyh.ttc";
+            if (zh.empty()) {
+                zh = tryPath(L"simhei.ttf");
+                zh_name = "simhei.ttf";
+            }
             if (!zh.empty()) {
                 io.Fonts->AddFontFromFileTTF(zh.c_str(), px, &merge_cfg, io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
+                if (record_log) {
+                    loaded_ranges_log += std::string("+ChineseSimplified(") + zh_name + ")";
+                }
             }
         }
     };
@@ -282,7 +308,7 @@ void ThemeManager::buildFontsNow() {
         font_regular_ = io.Fonts->AddFontFromFileTTF(
             segoe_reg.c_str(), base_px, &cfg, io.Fonts->GetGlyphRangesDefault()
         );
-        mergeOnDemandScripts(base_px);
+        mergeSystemScripts(base_px, true);
     } else {
         font_regular_ = io.Fonts->AddFontDefault();
     }
@@ -294,7 +320,7 @@ void ThemeManager::buildFontsNow() {
         font_bold_ = io.Fonts->AddFontFromFileTTF(
             segoe_bold.c_str(), base_px, &cfg, io.Fonts->GetGlyphRangesDefault()
         );
-        mergeOnDemandScripts(base_px);
+        mergeSystemScripts(base_px, false);
     } else {
         font_bold_ = font_regular_;
     }
@@ -315,6 +341,13 @@ void ThemeManager::buildFontsNow() {
     loaded_font_script_ = script;
     loaded_font_px_ = base_px;
     fonts_dirty_ = false;
+
+    Logger::info(
+        "Font atlas ready ({:.0f}px, lang='{}'): system ranges=[{}]",
+        base_px,
+        active_language_,
+        loaded_ranges_log
+    );
 }
 
 bool ThemeManager::rebuildFontsIfNeeded() {

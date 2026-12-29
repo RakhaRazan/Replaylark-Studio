@@ -2,6 +2,7 @@
   "meta": {
     "code": "id",
     "name": "Bahasa Indonesia",
+    "native_name": "Bahasa Indonesia",
     "direction": "ltr",
     "version": "1.0.0"
   },
@@ -64,18 +65,30 @@
   },
   "settings": {
     "title": "PENGATURAN STUDIO",
+    "footer_reset_tab": "Reset Tab",
+    "footer_save": "Simpan Pengaturan",
     "tabs": {
       "01_general": "01 Umum & Bahasa",
       "02_appearance": "02 Tampilan & Aksen",
       "03_hardware": "03 Perangkat Keras & Performa",
       "04_media": "04 Media & Auto-Proxy",
       "05_tracking": "05 Pelacakan & AI",
-      "06_shortcuts": "06 Pintasan & Penyimpanan"
+      "06_shortcuts": "06 Pintasan & Penyimpanan",
+      "nav_01": "01 Tampilan",
+      "nav_02": "02 Bahasa & Wilayah",
+      "nav_03": "03 Video & Perangkat Keras",
+      "nav_04": "04 Visi & Pelacakan",
+      "nav_05": "05 Pintasan & Papan",
+      "nav_06": "06 Penyimpanan & Layar Ganda"
     },
     "general": {
       "ui_language": "Bahasa Antarmuka",
       "report_language": "Bahasa Laporan Default",
-      "single_instance": "Pertahankan Satu Instans"
+      "single_instance": "Pertahankan Satu Instans",
+      "all_languages": "Semua 13 Bahasa LTR",
+      "measurement_units": "Satuan Pengukuran",
+      "unit_metric": "Metrik (meter, km/jam)",
+      "unit_imperial": "Imperial (yard, mph)"
     },
     "appearance": {
       "theme": "Tema",
@@ -88,19 +101,28 @@
       "accent_green": "Hijau",
       "accent_red": "Merah",
       "accent_blue": "Biru",
-      "ui_scale": "Skala UI"
+      "ui_scale": "Skala UI",
+      "density_scale": "Kepadatan & Skala Font",
+      "density_compact": "Ringkas",
+      "density_comfortable": "Nyaman"
     },
     "hardware": {
+      "section_title": "Dekode Video, Enkode & Anggaran Buffer",
       "active_tier": "Tier Perangkat Keras Aktif",
+      "tier_override": "Override Tier Perangkat Keras",
       "decode_backend": "Backend Dekode",
       "encode_backend": "Backend Enkode",
-      "ring_buffer_frames": "Ring Buffer Frame (16-24)"
+      "ring_buffer_frames": "Ring Buffer Frame (16-24)",
+      "proxy_section_title": "Kebijakan Auto-Proxy 720p Cerdas",
+      "proxy_policy": "Kebijakan Auto-Proxy 720p"
     },
     "media": {
+      "storage_section_title": "Lokasi Penyimpanan & Anggaran Cache Disk",
       "auto_proxy": "Aktifkan Auto-Proxy (720p)",
       "proxy_threshold": "Ambang Pemicu Proxy",
       "cache_path": "Folder Cache",
-      "clear_cache": "Bersihkan Cache"
+      "clear_cache": "Bersihkan Cache",
+      "clear_proxy_cache": "Bersihkan Cache Proxy"
     },
     "tracking": {
       "title": "04 Visi & Pelacakan",
@@ -483,7 +505,6 @@
     "clear_logo": "Hapus",
     "home_team": "Tim Tuan Rumah",
     "away_team": "Tim Tamu",
-    "match_date": "Tanggal Pertandingan",
     "elements_section": "Elemen Otomatis",
     "include_summary_charts": "Sertakan Grafik Ringkasan",
     "include_timestamps": "Sertakan Stempel Waktu",
