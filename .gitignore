@@ -1,0 +1,39 @@
+# Environment files
+.env
+.env.*
+
+# Build and dependency outputs
+build/
+vcpkg_installed/
+runtime/
+release/
+
+# Local model weights, user data, and logs
+models/*.onnx
+data/
+logs/
+
+# IDE metadata
+.vs/
+.vscode/
+
+# Binaries and compiled artifacts
+Replaylark.exe
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.obj
+
+# Local databases
+*.db
+*.db-wal
+*.db-shm
+
+# Media and archive artifacts
+*.mp4
+*.mkv
+*.mov
+*.ts
+*.zip

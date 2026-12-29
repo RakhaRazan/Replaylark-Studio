@@ -1,0 +1,25 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "replaylark",
+  "version-semver": "1.0.0",
+  "description": "Replaylark - Football Tactical Video Analysis Studio",
+  "builtin-baseline": "3af1d1e60af2b2abf55760538cd607829029b07a",
+  "dependencies": [
+    "glfw3",
+    "glad",
+    {
+      "name": "imgui",
+      "features": [
+        "docking-experimental",
+        "glfw-binding",
+        "opengl3-binding",
+        "freetype"
+      ]
+    },
+    "freetype",
+    "sqlite3",
+    "nlohmann-json",
+    "spdlog",
+    "gtest"
+  ]
+}

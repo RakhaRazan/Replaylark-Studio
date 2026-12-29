@@ -1,0 +1,31 @@
+{
+  "schema_version": "1.0.0",
+  "id": "futsal_40x20",
+  "name": "Futsal Court (40m x 20m)",
+  "unit": "meters",
+  "dimensions": {
+    "length": 40.0,
+    "width": 20.0,
+    "touchline_margin": 2.0,
+    "goal_line_margin": 2.0
+  },
+  "markings": {
+    "line_width": 0.08,
+    "center_circle_radius": 3.0,
+    "center_spot_radius": 0.12,
+    "penalty_area_radius": 6.0,
+    "penalty_area_straight_width": 3.16,
+    "first_penalty_spot_distance": 6.0,
+    "second_penalty_spot_distance": 10.0,
+    "corner_arc_radius": 0.25,
+    "goal_width": 3.0,
+    "goal_depth": 1.0,
+    "substitution_zone_length": 5.0
+  },
+  "theme": {
+    "turf_primary": "#2E5E8A",
+    "turf_stripe": "#2E5E8A",
+    "stripe_count": 1,
+    "line_color": "#F4F6F4"
+  }
+}

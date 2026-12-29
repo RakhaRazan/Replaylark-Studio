@@ -1,0 +1,78 @@
+THIRD-PARTY SOFTWARE NOTICES AND INFORMATION
+==============================================
+
+Replaylark incorporates or dynamically links against the following third-party
+open-source libraries. Each library remains the property of its respective
+authors and is governed by its own license terms.
+
+1. FFmpeg
+   License: LGPLv2.1+
+   Usage: Dynamically linked shared DLLs deployed in ./runtime/ (no GPL
+   components enabled). Used for demuxing, decoding, scaling, and encoding.
+   Website: https://ffmpeg.org/
+
+2. OpenCV
+   License: Apache-2.0
+   Usage: Computer vision, classical 0-VRAM tracking, homography, and turf
+   segmentation support.
+   Website: https://opencv.org/
+
+3. Dear ImGui
+   License: MIT
+   Usage: Immediate-mode GPU-accelerated desktop UI framework.
+   Website: https://github.com/ocornut/imgui
+
+4. GLFW
+   License: zlib
+   Usage: Cross-platform windowing, input, and OpenGL 3.3 Core context creation.
+   Website: https://www.glfw.org/
+
+5. GLAD
+   License: MIT
+   Usage: OpenGL 3.3 Core function loader.
+   Website: https://github.com/Dav1dde/glad
+
+6. FreeType
+   License: FTL (FreeType License)
+   Usage: High-DPI font rasterization and system font fallback merging.
+   Website: https://freetype.org/
+
+7. miniaudio
+   License: MIT-0
+   Usage: Lightweight audio playback and synchronization engine.
+   Website: https://miniaud.io/
+
+8. SQLite3
+   License: Public Domain
+   Usage: Local-first project, event tag, timeline, and settings database.
+   Website: https://www.sqlite.org/
+
+9. nlohmann/json
+   License: MIT
+   Usage: UTF-8 JSON parsing and serialization for templates, states, and locales.
+   Website: https://github.com/nlohmann/json
+
+10. ONNX Runtime
+    License: MIT
+    Usage: Optional DirectML-accelerated AI inference runtime for Tier 1/2 GPUs.
+    Website: https://onnxruntime.ai/
+
+11. libharu
+    License: zlib
+    Usage: PDF generation for PDF Report Studio exports.
+    Website: http://libharu.org/
+
+12. QR-Code-generator
+    License: MIT
+    Usage: Local QR code generation for report sharing metadata.
+    Website: https://github.com/nayuki/QR-Code-generator
+
+13. spdlog
+    License: MIT
+    Usage: Fast structured logging to ./logs/.
+    Website: https://github.com/gabime/spdlog
+
+14. GoogleTest
+    License: BSD-3-Clause
+    Usage: Unit and integration testing framework (dev/test builds only).
+    Website: https://github.com/google/googletest

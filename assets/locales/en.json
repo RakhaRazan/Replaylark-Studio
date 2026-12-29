@@ -1,0 +1,128 @@
+{
+  "meta": {
+    "code": "en",
+    "name": "English",
+    "direction": "ltr",
+    "version": "1.0.0"
+  },
+  "app": {
+    "name": "replaylark",
+    "tagline": "A play button that takes flight.",
+    "untitled_project": "Untitled Match"
+  },
+  "menus": {
+    "file": "File",
+    "file_new_project": "New Project",
+    "file_open_project": "Open Project",
+    "file_save_project": "Save Project",
+    "file_import_video": "Import Video",
+    "file_import_tags": "Import Tags (XML/CSV)",
+    "file_export_tags": "Export Tags (XML/CSV)",
+    "file_export_video": "Export Video (MP4)",
+    "file_export_still": "Export Still (PNG)",
+    "file_export_pdf": "Export Report (PDF)",
+    "file_settings": "Studio Settings",
+    "file_exit": "Exit",
+    "edit": "Edit",
+    "edit_undo": "Undo",
+    "edit_redo": "Redo",
+    "edit_delete": "Delete Selected",
+    "view": "View",
+    "view_dual_screen": "Dual-Screen Presenter",
+    "view_fullscreen": "Toggle Fullscreen",
+    "help": "Help",
+    "help_docs": "Specification",
+    "help_about": "About Replaylark"
+  },
+  "workspaces": {
+    "tagging": "Tagging Studio",
+    "editor": "Video Editor & Telestration",
+    "board2d": "2D Tactical Board",
+    "report": "PDF Report Studio"
+  },
+  "toolbar": {
+    "play_pause": "Play / Pause",
+    "step_back": "Previous Frame",
+    "step_forward": "Next Frame",
+    "stop_frame": "Insert Stop-Frame",
+    "draw_static": "Static",
+    "draw_hybrid_3d": "Hybrid 3D",
+    "draw_dynamic_3d": "Dynamic 3D",
+    "tool_select": "Select",
+    "tool_player_ring": "Player Ring",
+    "tool_spotlight": "Spotlight",
+    "tool_arrow_path": "Arrow Path",
+    "tool_zone_polygon": "Zone Polygon",
+    "tool_ruler_measure": "Ruler Measure",
+    "tool_offside_line": "Offside Line",
+    "turf_keying": "Turf Keying",
+    "insert_to_timeline": "Insert to Timeline",
+    "dual_screen": "Dual-Screen",
+    "settings": "Settings"
+  },
+  "settings": {
+    "title": "STUDIO SETTINGS",
+    "tabs": {
+      "01_general": "01 General & Language",
+      "02_appearance": "02 Appearance & Accents",
+      "03_hardware": "03 Hardware & Performance",
+      "04_media": "04 Media & Auto-Proxy",
+      "05_tracking": "05 Tracking & AI",
+      "06_shortcuts": "06 Shortcuts & Storage"
+    },
+    "general": {
+      "ui_language": "Interface Language",
+      "report_language": "Default Report Language",
+      "single_instance": "Keep Single Instance"
+    },
+    "appearance": {
+      "theme": "Theme",
+      "theme_dark": "Sumi Graphite",
+      "theme_light": "Daylight Paper",
+      "theme_system": "System",
+      "accent": "Accent Color",
+      "accent_indigo": "Indigo",
+      "accent_orange": "Orange",
+      "accent_green": "Green",
+      "accent_red": "Red",
+      "accent_blue": "Blue",
+      "ui_scale": "UI Scale"
+    },
+    "hardware": {
+      "active_tier": "Active Hardware Tier",
+      "decode_backend": "Decode Backend",
+      "encode_backend": "Encode Backend",
+      "ring_buffer_frames": "Frame Ring Buffer (16-24)"
+    },
+    "media": {
+      "auto_proxy": "Enable Auto-Proxy (720p)",
+      "proxy_threshold": "Proxy Trigger Threshold",
+      "cache_path": "Cache Folder",
+      "clear_cache": "Clear Cache"
+    },
+    "tracking": {
+      "default_tracker": "Default Tracker (OpenCV 0-VRAM)",
+      "enable_directml": "Enable Optional DirectML ONNX",
+      "models_path": "Models Folder"
+    },
+    "shortcuts": {
+      "coding_board": "Active Coding Board",
+      "storage_mode": "Storage Mode",
+      "open_logs": "Open Logs Folder",
+      "reset_defaults": "Reset to Defaults"
+    }
+  },
+  "common": {
+    "ok": "OK",
+    "cancel": "Cancel",
+    "apply": "Apply",
+    "close": "Close",
+    "save": "Save",
+    "reset": "Reset",
+    "search": "Search",
+    "loading": "Loading...",
+    "ready": "Ready",
+    "error": "Error",
+    "warning": "Warning"
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "schema_version": "1.0.0",
+  "id": "simple_youth",
+  "name": "Simple Youth",
+  "description": "Lightweight 4-event coding board for youth coaching and quick match review.",
+  "default_lead_seconds": 4.0,
+  "default_lag_seconds": 6.0,
+  "categories": [
+    {
+      "id": "core_moments",
+      "name": "Core Moments",
+      "color": "#5B4CE6",
+      "events": [
+        { "id": "attacking", "label": "Attacking", "hotkey": "A", "mode": "toggle", "lead_seconds": 4.0, "lag_seconds": 6.0 },
+        { "id": "defending", "label": "Defending", "hotkey": "D", "mode": "toggle", "lead_seconds": 4.0, "lag_seconds": 6.0 },
+        { "id": "set_pieces", "label": "Set Pieces", "hotkey": "S", "mode": "lead_lag", "lead_seconds": 4.0, "lag_seconds": 8.0 },
+        { "id": "key_moment", "label": "Key Moment", "hotkey": "K", "mode": "lead_lag", "lead_seconds": 5.0, "lag_seconds": 5.0 }
+      ]
+    }
+  ]
+}

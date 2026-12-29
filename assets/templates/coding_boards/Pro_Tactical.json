@@ -1,0 +1,50 @@
+{
+  "schema_version": "1.0.0",
+  "id": "pro_tactical",
+  "name": "Pro Tactical",
+  "description": "12-event tactical coding board covering attacking, defending, transition, and set pieces.",
+  "default_lead_seconds": 4.0,
+  "default_lag_seconds": 6.0,
+  "categories": [
+    {
+      "id": "attacking",
+      "name": "Attacking",
+      "color": "#5B4CE6",
+      "events": [
+        { "id": "buildup", "label": "Buildup", "hotkey": "Q", "mode": "toggle", "lead_seconds": 3.0, "lag_seconds": 5.0 },
+        { "id": "progression", "label": "Progression", "hotkey": "W", "mode": "toggle", "lead_seconds": 3.0, "lag_seconds": 5.0 },
+        { "id": "final_third", "label": "Final Third", "hotkey": "E", "mode": "toggle", "lead_seconds": 3.0, "lag_seconds": 6.0 },
+        { "id": "key_play", "label": "Key Play", "hotkey": "K", "mode": "lead_lag", "lead_seconds": 5.0, "lag_seconds": 5.0 },
+        { "id": "shot", "label": "Shot", "hotkey": "S", "mode": "lead_lag", "lead_seconds": 6.0, "lag_seconds": 4.0 }
+      ]
+    },
+    {
+      "id": "defending",
+      "name": "Defending",
+      "color": "#E05252",
+      "events": [
+        { "id": "high_press", "label": "High Press", "hotkey": "1", "mode": "toggle", "lead_seconds": 2.0, "lag_seconds": 6.0 },
+        { "id": "mid_block", "label": "Mid Block", "hotkey": "2", "mode": "toggle", "lead_seconds": 2.0, "lag_seconds": 6.0 },
+        { "id": "low_block", "label": "Low Block", "hotkey": "3", "mode": "toggle", "lead_seconds": 2.0, "lag_seconds": 6.0 }
+      ]
+    },
+    {
+      "id": "transition",
+      "name": "Transition",
+      "color": "#E68A2E",
+      "events": [
+        { "id": "att_to_def", "label": "Attack-to-Def", "hotkey": "A", "mode": "lead_lag", "lead_seconds": 4.0, "lag_seconds": 6.0 },
+        { "id": "def_to_att", "label": "Def-to-Attack", "hotkey": "D", "mode": "lead_lag", "lead_seconds": 4.0, "lag_seconds": 6.0 }
+      ]
+    },
+    {
+      "id": "set_pieces",
+      "name": "Set Pieces",
+      "color": "#2EA06C",
+      "events": [
+        { "id": "corner", "label": "Corner", "hotkey": "C", "mode": "lead_lag", "lead_seconds": 4.0, "lag_seconds": 8.0 },
+        { "id": "free_kick", "label": "Free Kick", "hotkey": "F", "mode": "lead_lag", "lead_seconds": 4.0, "lag_seconds": 8.0 }
+      ]
+    }
+  ]
+}

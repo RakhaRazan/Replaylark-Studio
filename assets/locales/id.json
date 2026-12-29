@@ -1,0 +1,128 @@
+{
+  "meta": {
+    "code": "id",
+    "name": "Bahasa Indonesia",
+    "direction": "ltr",
+    "version": "1.0.0"
+  },
+  "app": {
+    "name": "replaylark",
+    "tagline": "Tombol putar yang terbang bebas.",
+    "untitled_project": "Pertandingan Tanpa Judul"
+  },
+  "menus": {
+    "file": "Berkas",
+    "file_new_project": "Proyek Baru",
+    "file_open_project": "Buka Proyek",
+    "file_save_project": "Simpan Proyek",
+    "file_import_video": "Impor Video",
+    "file_import_tags": "Impor Tag (XML/CSV)",
+    "file_export_tags": "Ekspor Tag (XML/CSV)",
+    "file_export_video": "Ekspor Video (MP4)",
+    "file_export_still": "Ekspor Gambar (PNG)",
+    "file_export_pdf": "Ekspor Laporan (PDF)",
+    "file_settings": "Pengaturan Studio",
+    "file_exit": "Keluar",
+    "edit": "Edit",
+    "edit_undo": "Urungkan",
+    "edit_redo": "Ulangi",
+    "edit_delete": "Hapus Pilihan",
+    "view": "Tampilan",
+    "view_dual_screen": "Presenter Layar Ganda",
+    "view_fullscreen": "Layar Penuh",
+    "help": "Bantuan",
+    "help_docs": "Spesifikasi",
+    "help_about": "Tentang Replaylark"
+  },
+  "workspaces": {
+    "tagging": "Studio Tagging",
+    "editor": "Editor Video & Telestrasi",
+    "board2d": "Papan Taktik 2D",
+    "report": "Studio Laporan PDF"
+  },
+  "toolbar": {
+    "play_pause": "Putar / Jeda",
+    "step_back": "Frame Sebelumnya",
+    "step_forward": "Frame Berikutnya",
+    "stop_frame": "Sisipkan Stop-Frame",
+    "draw_static": "Statis",
+    "draw_hybrid_3d": "Hibrida 3D",
+    "draw_dynamic_3d": "Dinamis 3D",
+    "tool_select": "Pilih",
+    "tool_player_ring": "Cincin Pemain",
+    "tool_spotlight": "Sorotan",
+    "tool_arrow_path": "Panah Jalur",
+    "tool_zone_polygon": "Poligon Zona",
+    "tool_ruler_measure": "Penggaris Ukur",
+    "tool_offside_line": "Garis Offside",
+    "turf_keying": "Keying Rumput",
+    "insert_to_timeline": "Sisipkan ke Timeline",
+    "dual_screen": "Layar Ganda",
+    "settings": "Pengaturan"
+  },
+  "settings": {
+    "title": "PENGATURAN STUDIO",
+    "tabs": {
+      "01_general": "01 Umum & Bahasa",
+      "02_appearance": "02 Tampilan & Aksen",
+      "03_hardware": "03 Perangkat Keras & Performa",
+      "04_media": "04 Media & Auto-Proxy",
+      "05_tracking": "05 Pelacakan & AI",
+      "06_shortcuts": "06 Pintasan & Penyimpanan"
+    },
+    "general": {
+      "ui_language": "Bahasa Antarmuka",
+      "report_language": "Bahasa Laporan Default",
+      "single_instance": "Pertahankan Satu Instans"
+    },
+    "appearance": {
+      "theme": "Tema",
+      "theme_dark": "Sumi Graphite",
+      "theme_light": "Daylight Paper",
+      "theme_system": "Sistem",
+      "accent": "Warna Aksen",
+      "accent_indigo": "Indigo",
+      "accent_orange": "Oranye",
+      "accent_green": "Hijau",
+      "accent_red": "Merah",
+      "accent_blue": "Biru",
+      "ui_scale": "Skala UI"
+    },
+    "hardware": {
+      "active_tier": "Tier Perangkat Keras Aktif",
+      "decode_backend": "Backend Dekode",
+      "encode_backend": "Backend Enkode",
+      "ring_buffer_frames": "Ring Buffer Frame (16-24)"
+    },
+    "media": {
+      "auto_proxy": "Aktifkan Auto-Proxy (720p)",
+      "proxy_threshold": "Ambang Pemicu Proxy",
+      "cache_path": "Folder Cache",
+      "clear_cache": "Bersihkan Cache"
+    },
+    "tracking": {
+      "default_tracker": "Pelacak Default (OpenCV 0-VRAM)",
+      "enable_directml": "Aktifkan DirectML ONNX Opsional",
+      "models_path": "Folder Model"
+    },
+    "shortcuts": {
+      "coding_board": "Coding Board Aktif",
+      "storage_mode": "Mode Penyimpanan",
+      "open_logs": "Buka Folder Log",
+      "reset_defaults": "Kembalikan ke Default"
+    }
+  },
+  "common": {
+    "ok": "OK",
+    "cancel": "Batal",
+    "apply": "Terapkan",
+    "close": "Tutup",
+    "save": "Simpan",
+    "reset": "Reset",
+    "search": "Cari",
+    "loading": "Memuat...",
+    "ready": "Siap",
+    "error": "Kesalahan",
+    "warning": "Peringatan"
+  }
+}

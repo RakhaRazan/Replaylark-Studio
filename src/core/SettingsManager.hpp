@@ -1,0 +1,78 @@
+#pragma once
+
+#include "core/Types.hpp"
+
+#include <filesystem>
+#include <map>
+#include <string>
+
+namespace replaylark {
+
+struct StudioSettings {
+    std::string schema_version = "1.0.0";
+
+    // 01 General & Language
+    std::string ui_language = "id";
+    std::string report_language = "en";
+    std::string unit_system = "metric";
+    bool single_instance = true;
+    std::string last_project_rel;
+
+    // 02 Appearance & Accents
+    std::string theme = "dark";
+    std::string accent = "indigo";
+    double ui_scale = 1.0;
+
+    // 03 Hardware & Performance
+    std::string tier_override = "auto";
+    std::string decode_backend = "auto";
+    std::string encode_backend = "auto";
+    int ring_buffer_frames = 20;
+
+    // 04 Media & Auto-Proxy
+    bool auto_proxy_enabled = true;
+    int proxy_height = 720;
+    int proxy_trigger_height = 1080;
+    std::string cache_dir_rel = "./data/cache/";
+
+    // 05 Tracking & AI
+    std::string default_backend = "classical_opencv";
+    bool enable_directml_onnx = false;
+    std::string models_dir_rel = "./models/";
+
+    // 06 Shortcuts & Storage
+    std::string active_coding_board = "pro_tactical";
+    std::map<std::string, std::string> bindings = {
+        {"play_pause", "Space"},
+        {"step_back", "Left"},
+        {"step_forward", "Right"},
+        {"stop_frame", "H"},
+        {"dual_screen", "F11"}
+    };
+
+    // Window bounds & Dual-Screen
+    WindowRect window;
+    int dual_screen_monitor_index = 1;
+
+    UnitSystem unitSystemEnum() const noexcept {
+        return (unit_system == "imperial") ? UnitSystem::Imperial : UnitSystem::Metric;
+    }
+};
+
+class SettingsManager {
+public:
+    Result<void> load(const std::filesystem::path& path);
+    Result<void> save(const std::filesystem::path& path) const;
+
+    const StudioSettings& settings() const noexcept { return settings_; }
+    StudioSettings& mutableSettings() noexcept { return settings_; }
+    void resetToDefaults();
+    void validate();
+
+    static bool isSupportedLanguage(const std::string& code) noexcept;
+
+private:
+    StudioSettings settings_;
+};
+
+} // namespace replaylark

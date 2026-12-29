@@ -1,0 +1,32 @@
+{
+  "schema_version": "1.0.0",
+  "id": "fifa_105x68",
+  "name": "FIFA Standard Pitch (105m x 68m)",
+  "unit": "meters",
+  "dimensions": {
+    "length": 105.0,
+    "width": 68.0,
+    "touchline_margin": 4.0,
+    "goal_line_margin": 4.0
+  },
+  "markings": {
+    "line_width": 0.12,
+    "center_circle_radius": 9.15,
+    "center_spot_radius": 0.22,
+    "penalty_area_depth": 16.5,
+    "penalty_area_width": 40.32,
+    "goal_area_depth": 5.5,
+    "goal_area_width": 18.32,
+    "penalty_spot_distance": 11.0,
+    "penalty_arc_radius": 9.15,
+    "corner_arc_radius": 1.0,
+    "goal_width": 7.32,
+    "goal_depth": 2.44
+  },
+  "theme": {
+    "turf_primary": "#2F6E44",
+    "turf_stripe": "#357A4C",
+    "stripe_count": 18,
+    "line_color": "#F4F6F4"
+  }
+}

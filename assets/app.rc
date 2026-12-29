@@ -1,0 +1,41 @@
+// Replaylark Win32 Resource Script
+// app.ico is rasterized multi-resolution (16..256px) from assets/logo-icon.svg in Phase 1.
+
+#include <windows.h>
+
+#define IDI_APP_ICON 101
+
+IDI_APP_ICON ICON "app.ico"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 1,0,0,0
+ PRODUCTVERSION 1,0,0,0
+ FILEFLAGSMASK 0x3fL
+#ifdef _DEBUG
+ FILEFLAGS 0x1L
+#else
+ FILEFLAGS 0x0L
+#endif
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+ FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "Replaylark"
+            VALUE "FileDescription", "Replaylark - Football Tactical Video Analysis Studio (A play button that takes flight.)"
+            VALUE "FileVersion", "1.0.0.0"
+            VALUE "InternalName", "Replaylark"
+            VALUE "LegalCopyright", "MIT License"
+            VALUE "OriginalFilename", "Replaylark.exe"
+            VALUE "ProductName", "Replaylark"
+            VALUE "ProductVersion", "1.0.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

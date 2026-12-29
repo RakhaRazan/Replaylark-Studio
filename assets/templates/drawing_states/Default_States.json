@@ -1,0 +1,87 @@
+{
+  "schema_version": "1.0.0",
+  "id": "default_states",
+  "name": "Default Drawing States",
+  "description": "Default visual styles for Replaylark telestration objects.",
+  "states": {
+    "player_ring": {
+      "label": "Player Ring",
+      "mode": "hybrid_3d",
+      "stroke_color": "#F8B4CB",
+      "fill_color": "#331D8A",
+      "fill_opacity": 0.18,
+      "stroke_width": 3.0,
+      "radius_meters": 1.15,
+      "dashed": false,
+      "glow": true,
+      "turf_keying": true,
+      "fade_in_ms": 180,
+      "fade_out_ms": 180
+    },
+    "spotlight": {
+      "label": "Spotlight",
+      "mode": "hybrid_3d",
+      "dim_color": "#0F1012",
+      "dim_opacity": 0.58,
+      "ring_color": "#FFFFFF",
+      "ring_width": 2.5,
+      "radius_meters": 2.2,
+      "feather_ratio": 0.25,
+      "turf_keying": false,
+      "fade_in_ms": 220,
+      "fade_out_ms": 220
+    },
+    "arrow_path": {
+      "label": "Arrow Path",
+      "mode": "hybrid_3d",
+      "stroke_color": "#FFD166",
+      "stroke_width": 4.0,
+      "head_size": 12.0,
+      "dashed": false,
+      "curved": true,
+      "outline_color": "#0F1012",
+      "outline_width": 1.2,
+      "turf_keying": true,
+      "animate_draw_ms": 350,
+      "fade_out_ms": 180
+    },
+    "zone_polygon": {
+      "label": "Zone Polygon",
+      "mode": "dynamic_3d",
+      "stroke_color": "#5B4CE6",
+      "fill_color": "#5B4CE6",
+      "fill_opacity": 0.26,
+      "stroke_width": 2.0,
+      "dashed": true,
+      "turf_keying": true,
+      "fade_in_ms": 200,
+      "fade_out_ms": 200
+    },
+    "ruler_measure": {
+      "label": "Ruler Measure",
+      "mode": "dynamic_3d",
+      "stroke_color": "#FFFFFF",
+      "stroke_width": 2.2,
+      "endpoint_radius": 4.0,
+      "unit": "meters",
+      "decimals": 1,
+      "badge_bg": "#0F1012",
+      "badge_opacity": 0.82,
+      "text_color": "#FFFFFF",
+      "turf_keying": true
+    },
+    "offside_line": {
+      "label": "Offside Line",
+      "mode": "dynamic_3d",
+      "stroke_color": "#E05252",
+      "stroke_width": 2.5,
+      "dashed": true,
+      "dash_length": 10.0,
+      "gap_length": 6.0,
+      "show_vertical_drop": true,
+      "turf_keying": true,
+      "fade_in_ms": 150,
+      "fade_out_ms": 150
+    }
+  }
+}

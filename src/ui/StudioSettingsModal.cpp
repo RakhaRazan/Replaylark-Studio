@@ -1,0 +1,647 @@
+#include "ui/StudioSettingsModal.hpp"
+
+#include <imgui.h>
+
+#include <array>
+#include <cstdio>
+#include <string>
+
+namespace replaylark {
+
+namespace {
+
+struct AccentOption {
+    const char* id;
+    const char* label;
+    const char* hex;
+};
+
+constexpr std::array<AccentOption, 5> kAccentOptions = {{
+    {"indigo", "Indigo", "#5B4CE6"},
+    {"orange", "Orange", "#E59A3C"},
+    {"green", "Green", "#16A34A"},
+    {"red", "Red", "#E11D48"},
+    {"blue", "Blue", "#3B82F6"}
+}};
+
+struct LangOption {
+    const char* code;
+    const char* name;
+};
+
+constexpr std::array<LangOption, 13> kLanguages = {{
+    {"id", "Bahasa Indonesia (id)"},
+    {"en", "English (en)"},
+    {"es", "Espanol (es)"},
+    {"fr", "Francais (fr)"},
+    {"de", "Deutsch (de)"},
+    {"it", "Italiano (it)"},
+    {"pt", "Portugues (pt)"},
+    {"nl", "Nederlands (nl)"},
+    {"ru", "Russian (ru)"},
+    {"vi", "Tieng Viet (vi)"},
+    {"ja", "Japanese (ja)"},
+    {"ko", "Korean (ko)"},
+    {"zh", "Chinese (zh)"}
+}};
+
+void pushAccentButtonStyle(const ThemePalette& pal) {
+    ImGui::PushStyleColor(ImGuiCol_Button, pal.accent);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal.accent_hover);
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, pal.accent_active);
+    ImGui::PushStyleColor(ImGuiCol_Text, pal.accent_text);
+}
+
+void popAccentButtonStyle() {
+    ImGui::PopStyleColor(4);
+}
+
+} // namespace
+
+void StudioSettingsModal::open() {
+    is_open_ = true;
+    open_popup_requested_ = true;
+}
+
+void StudioSettingsModal::close() {
+    is_open_ = false;
+    open_popup_requested_ = false;
+}
+
+void StudioSettingsModal::resetCurrentTab(
+    ThemeManager& theme,
+    StudioSettings& s,
+    LocalizationManager& i18n
+) {
+    StudioSettings def;
+    switch (active_tab_) {
+        case 0:
+            s.theme = def.theme;
+            s.accent = def.accent;
+            s.ui_scale = def.ui_scale;
+            theme.setThemeMode(s.theme);
+            theme.setAccent(s.accent);
+            theme.setDensity(UiDensity::Comfortable);
+            theme.setFontScale(static_cast<float>(s.ui_scale));
+            break;
+        case 1:
+            s.ui_language = def.ui_language;
+            s.report_language = def.report_language;
+            s.unit_system = def.unit_system;
+            (void)i18n.setLanguage(s.ui_language);
+            theme.setLanguage(s.ui_language);
+            break;
+        case 2:
+            s.tier_override = def.tier_override;
+            s.decode_backend = def.decode_backend;
+            s.encode_backend = def.encode_backend;
+            s.ring_buffer_frames = def.ring_buffer_frames;
+            s.auto_proxy_enabled = def.auto_proxy_enabled;
+            break;
+        case 3:
+            s.default_backend = def.default_backend;
+            s.enable_directml_onnx = def.enable_directml_onnx;
+            break;
+        case 4:
+            s.active_coding_board = def.active_coding_board;
+            s.bindings = def.bindings;
+            break;
+        case 5:
+            s.single_instance = def.single_instance;
+            s.dual_screen_monitor_index = def.dual_screen_monitor_index;
+            break;
+        default:
+            break;
+    }
+}
+
+void StudioSettingsModal::renderTab01Appearance(
+    ThemeManager& theme,
+    StudioSettings& s,
+    const LocalizationManager& i18n
+) {
+    const ThemePalette& pal = theme.palette();
+
+    ImGui::PushFont(theme.fontBold());
+    ImGui::TextUnformatted(i18n.tr("settings.appearance.theme").c_str());
+    ImGui::PopFont();
+    ImGui::Spacing();
+
+    // 3 Mini Theme Preview Cards: Dark / Light / System
+    struct ThemeCard {
+        const char* id;
+        const char* title;
+        const char* subtitle;
+        const char* bg_hex;
+        const char* bar_hex;
+    };
+    static constexpr std::array<ThemeCard, 3> kCards = {{
+        {"dark", "Sumi Graphite", "Dark Default (#0F1012)", "#0F1012", "#181A1D"},
+        {"light", "Daylight Paper", "Light Neutral (#F7F7F5)", "#F7F7F5", "#FFFFFF"},
+        {"system", "Same as System", "Follows Windows Theme", "#181A1D", "#E2E8F0"}
+    }};
+
+    for (int i = 0; i < 3; ++i) {
+        if (i > 0) {
+            ImGui::SameLine(0.0f, 10.0f);
+        }
+        const auto& card = kCards[static_cast<size_t>(i)];
+        const bool selected = (s.theme == card.id);
+        ImGui::PushID(card.id);
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.card);
+        ImGui::PushStyleColor(ImGuiCol_Border, selected ? pal.accent : pal.hairline);
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, selected ? 2.0f : 1.0f);
+
+        if (ImGui::BeginChild("##ThemeCard", ImVec2(175.0f, 88.0f), ImGuiChildFlags_Border)) {
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            const ImVec2 p0 = ImGui::GetCursorScreenPos();
+            const ImVec4 preview_bg = ThemeManager::parseHexColor(card.bg_hex, pal.canvas);
+            const ImVec4 preview_bar = ThemeManager::parseHexColor(card.bar_hex, pal.panel);
+            dl->AddRectFilled(p0, ImVec2(p0.x + 155.0f, p0.y + 34.0f), ThemePalette::toU32(preview_bg), 4.0f);
+            dl->AddRectFilled(p0, ImVec2(p0.x + 155.0f, p0.y + 10.0f), ThemePalette::toU32(preview_bar), 4.0f);
+            dl->AddCircleFilled(ImVec2(p0.x + 14.0f, p0.y + 22.0f), 4.0f, ThemePalette::toU32(pal.accent));
+            dl->AddRect(p0, ImVec2(p0.x + 155.0f, p0.y + 34.0f), ThemePalette::toU32(pal.hairline), 4.0f);
+
+            ImGui::Dummy(ImVec2(155.0f, 38.0f));
+            ImGui::TextUnformatted(card.title);
+            ImGui::TextColored(pal.muted, "%s", card.subtitle);
+
+            if (ImGui::IsWindowHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                s.theme = card.id;
+                theme.setThemeMode(s.theme);
+            }
+        }
+        ImGui::EndChild();
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor(2);
+        ImGui::PopID();
+    }
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    // 5 Accent Swatches
+    ImGui::PushFont(theme.fontBold());
+    ImGui::TextUnformatted(i18n.tr("settings.appearance.accent").c_str());
+    ImGui::PopFont();
+    ImGui::Spacing();
+
+    for (size_t i = 0; i < kAccentOptions.size(); ++i) {
+        if (i > 0) {
+            ImGui::SameLine(0.0f, 8.0f);
+        }
+        const auto& opt = kAccentOptions[i];
+        const bool selected = (s.accent == opt.id);
+        const ImVec4 sw_col = ThemeManager::parseHexColor(opt.hex, pal.accent);
+
+        ImGui::PushID(opt.id);
+        ImGui::PushStyleColor(ImGuiCol_Button, selected ? sw_col : pal.card);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, sw_col);
+        ImGui::PushStyleColor(ImGuiCol_Text, selected ? pal.accent_text : pal.ink);
+        ImGui::PushStyleColor(ImGuiCol_Border, selected ? pal.lark_pink : pal.hairline);
+        if (ImGui::Button(opt.label, ImVec2(98.0f, 32.0f))) {
+            s.accent = opt.id;
+            theme.setAccent(s.accent);
+        }
+        ImGui::PopStyleColor(4);
+        ImGui::PopID();
+    }
+
+    if (s.accent == "indigo") {
+        ImGui::SameLine();
+        ImGui::TextColored(pal.lark_pink, "  Brand Default");
+    }
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    // UI Density & Font Scale (90% - 120%)
+    ImGui::PushFont(theme.fontBold());
+    ImGui::TextUnformatted("Density & Font Scale");
+    ImGui::PopFont();
+    ImGui::Spacing();
+
+    int density_idx = (theme.density() == UiDensity::Compact) ? 0 : 1;
+    if (ImGui::RadioButton("Compact##density", &density_idx, 0)) {
+        theme.setDensity(UiDensity::Compact);
+    }
+    ImGui::SameLine(0.0f, 16.0f);
+    if (ImGui::RadioButton("Comfortable##density", &density_idx, 1)) {
+        theme.setDensity(UiDensity::Comfortable);
+    }
+
+    ImGui::Spacing();
+    int scale_pct = static_cast<int>(s.ui_scale * 100.0 + 0.5);
+    ImGui::SetNextItemWidth(240.0f);
+    if (ImGui::SliderInt("Font Scale##fontscale", &scale_pct, 90, 120, "%d%%")) {
+        s.ui_scale = static_cast<double>(scale_pct) / 100.0;
+        theme.setFontScale(static_cast<float>(s.ui_scale));
+    }
+}
+
+void StudioSettingsModal::renderTab02Language(
+    ThemeManager& theme,
+    StudioSettings& s,
+    LocalizationManager& i18n
+) {
+    const ThemePalette& pal = theme.palette();
+
+    ImGui::PushFont(theme.fontBold());
+    ImGui::TextUnformatted(i18n.tr("settings.general.ui_language").c_str());
+    ImGui::PopFont();
+    ImGui::Spacing();
+
+    // Quick live ID / EN toggle buttons
+    const bool is_id = (s.ui_language == "id");
+    const bool is_en = (s.ui_language == "en");
+
+    if (is_id) pushAccentButtonStyle(pal);
+    if (ImGui::Button("Bahasa Indonesia (id)##lang_id", ImVec2(200.0f, 34.0f))) {
+        s.ui_language = "id";
+        (void)i18n.setLanguage("id");
+        theme.setLanguage("id");
+    }
+    if (is_id) popAccentButtonStyle();
+
+    ImGui::SameLine(0.0f, 10.0f);
+
+    if (is_en) pushAccentButtonStyle(pal);
+    if (ImGui::Button("English (en)##lang_en", ImVec2(160.0f, 34.0f))) {
+        s.ui_language = "en";
+        (void)i18n.setLanguage("en");
+        theme.setLanguage("en");
+    }
+    if (is_en) popAccentButtonStyle();
+
+    ImGui::Spacing();
+
+    // Full 13-language dropdown
+    int current_lang_idx = 0;
+    for (size_t i = 0; i < kLanguages.size(); ++i) {
+        if (s.ui_language == kLanguages[i].code) {
+            current_lang_idx = static_cast<int>(i);
+            break;
+        }
+    }
+    ImGui::SetNextItemWidth(280.0f);
+    if (ImGui::BeginCombo("All 13 LTR Languages##all_langs", kLanguages[static_cast<size_t>(current_lang_idx)].name)) {
+        for (size_t i = 0; i < kLanguages.size(); ++i) {
+            const bool sel = (static_cast<int>(i) == current_lang_idx);
+            if (ImGui::Selectable(kLanguages[i].name, sel)) {
+                s.ui_language = kLanguages[i].code;
+                (void)i18n.setLanguage(s.ui_language);
+                theme.setLanguage(s.ui_language);
+            }
+            if (sel) {
+                ImGui::SetItemDefaultFocus();
+            }
+        }
+        ImGui::EndCombo();
+    }
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    // Independent Report Language
+    int rep_idx = 1;
+    for (size_t i = 0; i < kLanguages.size(); ++i) {
+        if (s.report_language == kLanguages[i].code) {
+            rep_idx = static_cast<int>(i);
+            break;
+        }
+    }
+    ImGui::SetNextItemWidth(280.0f);
+    if (ImGui::BeginCombo(i18n.tr("settings.general.report_language").c_str(), kLanguages[static_cast<size_t>(rep_idx)].name)) {
+        for (size_t i = 0; i < kLanguages.size(); ++i) {
+            const bool sel = (static_cast<int>(i) == rep_idx);
+            if (ImGui::Selectable(kLanguages[i].name, sel)) {
+                s.report_language = kLanguages[i].code;
+            }
+            if (sel) {
+                ImGui::SetItemDefaultFocus();
+            }
+        }
+        ImGui::EndCombo();
+    }
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    // Measurement Units (Metric vs Imperial)
+    ImGui::PushFont(theme.fontBold());
+    ImGui::TextUnformatted("Measurement Units");
+    ImGui::PopFont();
+    ImGui::Spacing();
+
+    int unit_idx = (s.unit_system == "imperial") ? 1 : 0;
+    if (ImGui::RadioButton("Metric (meters, km/h)##unit_metric", &unit_idx, 0)) {
+        s.unit_system = "metric";
+    }
+    ImGui::SameLine(0.0f, 16.0f);
+    if (ImGui::RadioButton("Imperial (yards, mph)##unit_imperial", &unit_idx, 1)) {
+        s.unit_system = "imperial";
+    }
+    ImGui::TextColored(
+        pal.muted,
+        "Preview: %s | %s",
+        LocalizationManager::formatDistance(18.3, s.unitSystemEnum()).c_str(),
+        LocalizationManager::formatSpeed(31.5, s.unitSystemEnum()).c_str()
+    );
+}
+
+void StudioSettingsModal::renderTab03Hardware(
+    const ThemeManager& theme,
+    StudioSettings& s,
+    const HardwareCapabilities& hw
+) {
+    const ThemePalette& pal = theme.palette();
+
+    ImGui::PushFont(theme.fontBold());
+    ImGui::TextUnformatted("Video Decode, Encode & Buffer Budget");
+    ImGui::PopFont();
+    ImGui::Spacing();
+
+    static constexpr const char* kTiers[] = {"auto", "tier0", "tier1", "tier2"};
+    int tier_idx = 0;
+    for (int i = 0; i < 4; ++i) {
+        if (s.tier_override == kTiers[i]) tier_idx = i;
+    }
+    ImGui::SetNextItemWidth(220.0f);
+    if (ImGui::Combo("Hardware Tier Override##tier", &tier_idx, kTiers, 4)) {
+        s.tier_override = kTiers[tier_idx];
+    }
+
+    static constexpr const char* kDecoders[] = {"auto", "d3d11va", "dxva2", "sw"};
+    int dec_idx = 0;
+    for (int i = 0; i < 4; ++i) {
+        if (s.decode_backend == kDecoders[i]) dec_idx = i;
+    }
+    ImGui::SetNextItemWidth(220.0f);
+    if (ImGui::Combo("Video Decode Backend##dec", &dec_idx, kDecoders, 4)) {
+        s.decode_backend = kDecoders[dec_idx];
+    }
+
+    static constexpr const char* kEncoders[] = {"auto", "nvenc", "amf", "qsv", "libx264"};
+    int enc_idx = 0;
+    for (int i = 0; i < 5; ++i) {
+        if (s.encode_backend == kEncoders[i]) enc_idx = i;
+    }
+    ImGui::SetNextItemWidth(220.0f);
+    if (ImGui::Combo("Video Encode Backend##enc", &enc_idx, kEncoders, 5)) {
+        s.encode_backend = kEncoders[enc_idx];
+    }
+
+    ImGui::SetNextItemWidth(220.0f);
+    ImGui::SliderInt("Frame Ring Buffer (16-24)##ring", &s.ring_buffer_frames, 16, 24);
+    ImGui::Checkbox("Enable Auto-Proxy 720p for 1080p60 / 4K##autoproxy", &s.auto_proxy_enabled);
+
+    ImGui::Spacing();
+    ImGui::TextColored(
+        pal.muted,
+        "Recommended for detected Tier %d: decode=%s, encode=%s, buffer=%d frames",
+        static_cast<int>(hw.tier),
+        hw.defaults.decoder_mode.c_str(),
+        hw.defaults.encoder_mode.c_str(),
+        hw.defaults.ring_buffer_frames
+    );
+}
+
+void StudioSettingsModal::renderTab04Vision(const ThemeManager& theme, StudioSettings& s) {
+    const ThemePalette& pal = theme.palette();
+
+    ImGui::PushFont(theme.fontBold());
+    ImGui::TextUnformatted("Player Tracking & Optional AI");
+    ImGui::PopFont();
+    ImGui::Spacing();
+
+    ImGui::TextColored(pal.muted, "Default Engine: Classical OpenCV Optical Flow (0 MB VRAM)");
+    ImGui::Spacing();
+    ImGui::Checkbox("Enable Optional DirectML ONNX Detector (requires ./models/*.onnx)##dml", &s.enable_directml_onnx);
+    ImGui::TextColored(pal.muted, "Models Directory: %s", s.models_dir_rel.c_str());
+}
+
+void StudioSettingsModal::renderTab05Shortcuts(const ThemeManager& theme, StudioSettings& s) {
+    const ThemePalette& pal = theme.palette();
+
+    ImGui::PushFont(theme.fontBold());
+    ImGui::TextUnformatted("Coding Board & Playback Shortcuts");
+    ImGui::PopFont();
+    ImGui::Spacing();
+
+    static constexpr const char* kBoards[] = {"pro_tactical", "simple_youth"};
+    int b_idx = (s.active_coding_board == "simple_youth") ? 1 : 0;
+    ImGui::SetNextItemWidth(220.0f);
+    if (ImGui::Combo("Active Coding Board##board", &b_idx, kBoards, 2)) {
+        s.active_coding_board = kBoards[b_idx];
+    }
+
+    ImGui::Spacing();
+    if (ImGui::BeginTable("##ShortcutsTable", 2, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg)) {
+        ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("Key", ImGuiTableColumnFlags_WidthFixed, 120.0f);
+        ImGui::TableHeadersRow();
+        for (const auto& [action, key] : s.bindings) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(action.c_str());
+            ImGui::TableNextColumn();
+            ImGui::PushFont(theme.fontMono());
+            ImGui::TextColored(pal.accent, "%s", key.c_str());
+            ImGui::PopFont();
+        }
+        ImGui::EndTable();
+    }
+}
+
+void StudioSettingsModal::renderTab06Storage(
+    const ThemeManager& theme,
+    StudioSettings& s,
+    const PortablePaths& paths
+) {
+    const ThemePalette& pal = theme.palette();
+
+    ImGui::PushFont(theme.fontBold());
+    ImGui::TextUnformatted("Storage Paths & Dual-Screen Presenter");
+    ImGui::PopFont();
+    ImGui::Spacing();
+
+    ImGui::Text("Storage Mode: %s", paths.isPortable() ? "Portable (Master Folder)" : "LocalAppData Fallback");
+    ImGui::TextColored(pal.muted, "Data Dir: %s", PortablePaths::wideToUtf8(paths.dataDir().wstring()).c_str());
+    ImGui::TextColored(pal.muted, "Logs Dir: %s", PortablePaths::wideToUtf8(paths.logsDir().wstring()).c_str());
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    ImGui::Checkbox("Keep Single Instance##single_inst", &s.single_instance);
+    ImGui::SetNextItemWidth(160.0f);
+    ImGui::InputInt("Dual-Screen Monitor Index##dual_idx", &s.dual_screen_monitor_index);
+    if (s.dual_screen_monitor_index < 0) {
+        s.dual_screen_monitor_index = 0;
+    }
+}
+
+void StudioSettingsModal::render(
+    ThemeManager& theme,
+    SettingsManager& settings_mgr,
+    LocalizationManager& i18n,
+    const HardwareCapabilities& hw,
+    const PortablePaths& paths
+) {
+    if (!is_open_) {
+        return;
+    }
+
+    const ThemePalette& pal = theme.palette();
+    const std::string popup_id = "STUDIO SETTINGS##StudioSettingsModal";
+    if (open_popup_requested_) {
+        ImGui::OpenPopup(popup_id.c_str());
+        open_popup_requested_ = false;
+    }
+
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    const ImVec2 modal_size(
+        std::min(880.0f, vp->Size.x - 60.0f),
+        std::min(590.0f, vp->Size.y - 60.0f)
+    );
+    ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(modal_size, ImGuiCond_Always);
+
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, pal.panel);
+    ImGui::PushStyleColor(ImGuiCol_Border, pal.hairline);
+
+    constexpr ImGuiWindowFlags kModalFlags =
+        ImGuiWindowFlags_NoResize |
+        ImGuiWindowFlags_NoMove |
+        ImGuiWindowFlags_NoCollapse |
+        ImGuiWindowFlags_NoTitleBar;
+
+    bool open_flag = is_open_;
+    if (ImGui::BeginPopupModal(popup_id.c_str(), &open_flag, kModalFlags)) {
+        // Header
+        ImGui::PushFont(theme.fontBold());
+        ImGui::TextUnformatted(i18n.tr("settings.title").c_str());
+        ImGui::PopFont();
+        ImGui::SameLine(modal_size.x - 38.0f);
+        if (ImGui::Button("X##CloseSettingsX", ImVec2(24.0f, 22.0f))) {
+            ImGui::CloseCurrentPopup();
+            is_open_ = false;
+        }
+        ImGui::Separator();
+
+        const float body_h = modal_size.y - 96.0f;
+        const float sidebar_w = 235.0f;
+
+        // Left numbered sidebar + ACTIVE RUNTIME card
+        ImGui::BeginChild("##SettingsSidebar", ImVec2(sidebar_w, body_h), ImGuiChildFlags_None);
+        {
+            static constexpr std::array<const char*, 6> kNavLabels = {{
+                "01 Appearance",
+                "02 Language & Region",
+                "03 Video & Hardware",
+                "04 Vision & Tracking",
+                "05 Shortcuts & Boards",
+                "06 Storage & Dual-Screen"
+            }};
+
+            for (int i = 0; i < 6; ++i) {
+                const bool active = (active_tab_ == i);
+                ImGui::PushID(i);
+                if (active) {
+                    pushAccentButtonStyle(pal);
+                }
+                if (ImGui::Button(kNavLabels[static_cast<size_t>(i)], ImVec2(sidebar_w - 8.0f, 32.0f))) {
+                    active_tab_ = i;
+                }
+                if (active) {
+                    popAccentButtonStyle();
+                }
+                ImGui::PopID();
+            }
+
+            // Bottom-left ACTIVE RUNTIME telemetry card
+            const float card_h = 128.0f;
+            const float spacer = body_h - ImGui::GetCursorPosY() - card_h - 4.0f;
+            if (spacer > 8.0f) {
+                ImGui::Dummy(ImVec2(1.0f, spacer));
+            }
+
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.card);
+            if (ImGui::BeginChild("##ActiveRuntimeCard", ImVec2(sidebar_w - 8.0f, card_h), ImGuiChildFlags_Border)) {
+                ImGui::PushFont(theme.fontBold());
+                ImGui::TextColored(pal.lark_pink, "ACTIVE RUNTIME");
+                ImGui::PopFont();
+                ImGui::PushFont(theme.fontMono());
+                ImGui::Text("Tier %d (%s)", static_cast<int>(hw.tier), hardwareTierToString(hw.tier));
+                ImGui::TextWrapped("%s", hw.selected_gpu.name.c_str());
+                ImGui::TextColored(
+                    pal.muted,
+                    "VRAM: %llu MB | RAM: %llu MB",
+                    static_cast<unsigned long long>(hw.selected_gpu.dedicated_vram_mb),
+                    static_cast<unsigned long long>(hw.total_ram_mb)
+                );
+                ImGui::TextColored(
+                    pal.muted,
+                    "Mode: %s",
+                    paths.isPortable() ? "Portable" : "AppData"
+                );
+                ImGui::PopFont();
+            }
+            ImGui::EndChild();
+            ImGui::PopStyleColor();
+        }
+        ImGui::EndChild();
+
+        ImGui::SameLine(0.0f, 12.0f);
+
+        // Right content pane
+        ImGui::BeginChild("##SettingsContent", ImVec2(0.0f, body_h), ImGuiChildFlags_Border);
+        {
+            StudioSettings& s = settings_mgr.mutableSettings();
+            switch (active_tab_) {
+                case 0: renderTab01Appearance(theme, s, i18n); break;
+                case 1: renderTab02Language(theme, s, i18n); break;
+                case 2: renderTab03Hardware(theme, s, hw); break;
+                case 3: renderTab04Vision(theme, s); break;
+                case 4: renderTab05Shortcuts(theme, s); break;
+                case 5: renderTab06Storage(theme, s, paths); break;
+                default: break;
+            }
+        }
+        ImGui::EndChild();
+
+        ImGui::Separator();
+
+        // Footer: Reset Tab | Close | Save Settings
+        if (ImGui::Button("Reset Tab##ResetTab", ImVec2(110.0f, 30.0f))) {
+            resetCurrentTab(theme, settings_mgr.mutableSettings(), i18n);
+        }
+
+        ImGui::SameLine(modal_size.x - 265.0f);
+        if (ImGui::Button("Close##CloseSettings", ImVec2(100.0f, 30.0f))) {
+            ImGui::CloseCurrentPopup();
+            is_open_ = false;
+        }
+
+        ImGui::SameLine(0.0f, 10.0f);
+        pushAccentButtonStyle(pal);
+        if (ImGui::Button("Save Settings##SaveSettings", ImVec2(135.0f, 30.0f))) {
+            (void)settings_mgr.save(paths.settingsPath());
+            ImGui::CloseCurrentPopup();
+            is_open_ = false;
+        }
+        popAccentButtonStyle();
+
+        ImGui::EndPopup();
+    } else {
+        is_open_ = false;
+    }
+
+    ImGui::PopStyleColor(2);
+}
+
+} // namespace replaylark
