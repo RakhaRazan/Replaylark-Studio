@@ -23,6 +23,9 @@ void HardwareStatusBar::render(
     const HardwareCapabilities& hw,
     float fps,
     const std::string& proxy_status,
+    bool can_toggle_proxy,
+    bool using_proxy,
+    const std::function<void()>& on_toggle_proxy,
     const std::string& timecode_text,
     const std::string& active_decoder,
     float window_width,
@@ -57,16 +60,29 @@ void HardwareStatusBar::render(
 
         ImGui::PushFont(theme.fontMono());
 
-        char left_buf[160] = {};
-        std::snprintf(
-            left_buf,
-            sizeof(left_buf),
-            "%.0f FPS  |  %s  |  %s",
-            static_cast<double>(fps),
-            proxy_status.c_str(),
-            timecode_text.c_str()
-        );
-        ImGui::TextColored(pal.muted, "%s", left_buf);
+        char fps_buf[32] = {};
+        std::snprintf(fps_buf, sizeof(fps_buf), "%.0f FPS  | ", static_cast<double>(fps));
+        ImGui::TextColored(pal.muted, "%s", fps_buf);
+
+        ImGui::SameLine(0.0f, 4.0f);
+        if (can_toggle_proxy) {
+            ImGui::PushStyleColor(ImGuiCol_Button, using_proxy ? pal.accent : pal.card);
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, using_proxy ? pal.accent_hover : pal.card_hover);
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, pal.accent_active);
+            ImGui::PushStyleColor(ImGuiCol_Text, using_proxy ? pal.accent_text : pal.ink);
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6.0f, 0.0f));
+            const std::string pill = proxy_status + "##ProxyTogglePill";
+            if (ImGui::SmallButton(pill.c_str()) && on_toggle_proxy) {
+                on_toggle_proxy();
+            }
+            ImGui::PopStyleVar();
+            ImGui::PopStyleColor(4);
+        } else {
+            ImGui::TextColored(pal.muted, "%s", proxy_status.c_str());
+        }
+
+        ImGui::SameLine(0.0f, 8.0f);
+        ImGui::TextColored(pal.muted, "|  %s", timecode_text.c_str());
 
         const std::string& dec_label = active_decoder.empty()
             ? hw.defaults.decoder_mode

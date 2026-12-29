@@ -124,11 +124,11 @@ void AppShell::onFilesDropped(GLFWwindow* window, int path_count, const char** p
 }
 
 void AppShell::openVideoFile(const std::filesystem::path& path) {
-    if (path.empty() || hw_ == nullptr || settings_mgr_ == nullptr) {
+    if (path.empty() || hw_ == nullptr || settings_mgr_ == nullptr || paths_ == nullptr) {
         return;
     }
     opened_video_path_ = path;
-    (void)viewport_.openVideo(path, *hw_, settings_mgr_->settings());
+    (void)viewport_.openVideo(path, *hw_, settings_mgr_->settings(), paths_->cacheDir());
 }
 
 void AppShell::promptOpenVideoDialog() {
@@ -216,14 +216,29 @@ bool AppShell::renderOneFrame() {
         theme_,
         *hw_,
         ImGui::GetIO().Framerate,
-        "Proxy: Idle",
+        viewport_.proxyStatusText(),
+        viewport_.canToggleProxy(),
+        viewport_.isUsingProxy(),
+        [this]() {
+            (void)viewport_.toggleProxyPlayback(*hw_, settings_mgr_->settings());
+        },
         viewport_.formattedTimecode(),
         viewport_.activeDecoderLabel(*hw_),
         w,
         h - HardwareStatusBar::kHeightPx
     );
 
-    settings_modal_.render(theme_, *settings_mgr_, *i18n_, *hw_, *paths_);
+    settings_modal_.render(
+        theme_,
+        *settings_mgr_,
+        *i18n_,
+        *hw_,
+        *paths_,
+        viewport_.activeProxyPath(),
+        [this]() {
+            viewport_.applyHardwareSettings(settings_mgr_->settings());
+        }
+    );
 
     ImGui::Render();
 

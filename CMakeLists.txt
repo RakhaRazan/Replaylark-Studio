@@ -69,6 +69,8 @@ add_library(ReplaylarkCoreLib STATIC
     src/media/VideoDecoder.cpp
     src/media/AudioDecoder.cpp
     src/media/AudioEngine.cpp
+    src/media/ProxyGenerator.cpp
+    src/media/ThumbnailStripGen.cpp
 )
 
 replaylark_apply_common_options(ReplaylarkCoreLib)

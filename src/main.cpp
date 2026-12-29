@@ -19,6 +19,8 @@
 #include "media/FrameRingBuffer.hpp"
 #include "media/MediaProbe.hpp"
 #include "media/PacketIndex.hpp"
+#include "media/ProxyGenerator.hpp"
+#include "media/ThumbnailStripGen.hpp"
 #include "media/VideoDecoder.hpp"
 #include "ui/AppShell.hpp"
 
@@ -985,7 +987,81 @@ int runSelfTestMedia(
         }
     }
 
-    // 4. Corrupt / 0-byte file graceful failure (Audit Gate A5).
+    // 4. ProxyGenerator (LGPL encoder probe + 720p Short-GOP + atomic rename + seamless switch).
+    std::string proxy_encoder = "none";
+    {
+        ProxyGenerator proxy_gen;
+        const auto start_res = proxy_gen.startProxyBuild(target_video, temp_dir, hw, "auto", 10.0);
+        const bool finished = start_res.ok() && proxy_gen.waitForCompletion(30000);
+        const ProxyProgress pst = proxy_gen.status();
+        proxy_encoder = pst.encoder_name;
+
+        bool proxy_ok = finished &&
+                        pst.status == ProxyStatus::Ready &&
+                        std::filesystem::exists(pst.proxy_path, ec) && !ec;
+        bool switch_ok = false;
+        if (proxy_ok) {
+            const auto proxy_probe = MediaProbe::probe(pst.proxy_path);
+            proxy_ok = proxy_probe.ok() && proxy_probe.value().height <= 720;
+
+            // Verify seamless switch from Original -> Proxy preserving timecode without drift.
+            VideoDecoder orig_dec;
+            VideoDecoder prox_dec;
+            if (orig_dec.open(target_video, hw, "auto", 16).ok() &&
+                prox_dec.open(pst.proxy_path, hw, "auto", 16).ok()) {
+                const TimecodeMs target_ms = orig_dec.packetIndex().timeMsForFrame(
+                    orig_dec.totalFrames() / 2
+                );
+                auto f_orig = orig_dec.seekToTimeMs(target_ms);
+                auto f_prox = prox_dec.seekToTimeMs(target_ms);
+                if (f_orig.ok() && f_prox.ok() && f_orig.value() && f_prox.value()) {
+                    const int64_t drift_ms = std::llabs(
+                        f_orig.value()->time_ms - f_prox.value()->time_ms
+                    );
+                    switch_ok = (drift_ms <= 80);
+                }
+                orig_dec.close();
+                prox_dec.close();
+            }
+        }
+        reportCheck(
+            "proxy_generator_720p",
+            proxy_ok && switch_ok,
+            "encoder=" + proxy_encoder + " switch_sync=" + (switch_ok ? "ok" : "fail")
+        );
+    }
+
+    // 5. ThumbnailStripGen (3 x 160x90 RGBA thumbnails + atomic disk cache).
+    {
+        ThumbnailStripGen thumb_gen;
+        const TimecodeMs dur = probe_ok ? probe_res.value().duration_ms : 1500;
+        const std::vector<TimecodeMs> req = {0, dur / 2, std::max<TimecodeMs>(0, dur - 100)};
+        thumb_gen.requestThumbnails(target_video, temp_dir, req);
+        const bool idle_ok = thumb_gen.waitForIdle(15000);
+        const auto thumbs = thumb_gen.popReadyThumbnails();
+        bool thumbs_ok = idle_ok && thumbs.size() == 3u;
+        if (thumbs_ok) {
+            constexpr size_t kExpectedBytes =
+                static_cast<size_t>(ThumbnailStripGen::kThumbWidth) *
+                static_cast<size_t>(ThumbnailStripGen::kThumbHeight) * 4u;
+            for (const auto& t : thumbs) {
+                if (t.width != ThumbnailStripGen::kThumbWidth ||
+                    t.height != ThumbnailStripGen::kThumbHeight ||
+                    t.rgba_pixels.size() != kExpectedBytes) {
+                    thumbs_ok = false;
+                    break;
+                }
+            }
+        }
+        thumb_gen.cancel();
+        reportCheck(
+            "thumbnail_strip_gen",
+            thumbs_ok,
+            "extracted=" + std::to_string(thumbs.size()) + "/3 (160x90 RGBA)"
+        );
+    }
+
+    // 6. Corrupt / 0-byte file graceful failure (Audit Gate A5).
     const std::filesystem::path zero_file = temp_dir / L"corrupt_zero.mp4";
     {
         std::ofstream zf(zero_file, std::ios::binary);
@@ -997,7 +1073,7 @@ int runSelfTestMedia(
     const bool corrupt_ok = !zero_probe.ok() && !zero_idx.ok() && !zero_dec.ok();
     reportCheck("corrupt_0byte_resilience", corrupt_ok, "graceful typed error on 0-byte file");
 
-    // 5. Temp artifact teardown.
+    // 7. Temp artifact teardown.
     std::filesystem::remove_all(temp_dir, ec);
     const bool cleanup_ok = !std::filesystem::exists(temp_dir, ec);
     reportCheck("temp_teardown", cleanup_ok, "zero temporary artifacts remaining");
@@ -1013,6 +1089,7 @@ int runSelfTestMedia(
         {"duration_ms", elapsed_ms},
         {"details", {
             {"decoder_backend", active_decoder_label},
+            {"proxy_encoder", proxy_encoder},
             {"total_frames", total_frames},
             {"peak_ring_buffer_frames", peak_buf_frames},
             {"peak_ring_buffer_bytes", peak_buf_bytes}

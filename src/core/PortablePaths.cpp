@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <cwctype>
 #include <limits>
 #include <vector>
@@ -317,6 +318,220 @@ Result<void> PortablePaths::atomicWriteText(
     }
 
     return Result<void>::success();
+}
+
+Result<void> PortablePaths::atomicMoveFile(
+    const std::filesystem::path& tmp_path,
+    const std::filesystem::path& dst_path
+) {
+    if (tmp_path.empty() || dst_path.empty()) {
+        return Result<void>::failure(ErrorCode::InvalidArgument, "Empty path in atomicMoveFile");
+    }
+
+    std::error_code ec;
+    if (dst_path.has_parent_path()) {
+        std::filesystem::create_directories(dst_path.parent_path(), ec);
+    }
+
+    const std::wstring long_tmp = toWin32LongPath(tmp_path);
+    const std::wstring long_dst = toWin32LongPath(dst_path);
+
+    if (!::MoveFileExW(
+            long_tmp.c_str(),
+            long_dst.c_str(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        const DWORD err = ::GetLastError();
+        return Result<void>::failure(
+            ErrorCode::IoError,
+            "MoveFileExW failed (Win32 error " + std::to_string(err) + ")"
+        );
+    }
+    return Result<void>::success();
+}
+
+std::string PortablePaths::computeFastFileHashHex(const std::filesystem::path& path) {
+    uint64_t hash = 14695981039346656037ull; // FNV-1a 64-bit offset basis
+    auto mixBytes = [&](const void* data, size_t len) {
+        const auto* ptr = static_cast<const uint8_t*>(data);
+        for (size_t i = 0; i < len; ++i) {
+            hash ^= static_cast<uint64_t>(ptr[i]);
+            hash *= 1099511628211ull;
+        }
+    };
+
+    const std::wstring long_path = toWin32LongPath(path);
+    UniqueHandle hFile(::CreateFileW(
+        long_path.c_str(),
+        GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr
+    ));
+
+    if (hFile.valid()) {
+        LARGE_INTEGER size_li{};
+        if (::GetFileSizeEx(hFile.get(), &size_li)) {
+            const uint64_t sz = static_cast<uint64_t>(size_li.QuadPart);
+            mixBytes(&sz, sizeof(sz));
+
+            constexpr DWORD kChunk = 65536;
+            std::vector<uint8_t> buf(kChunk);
+            DWORD read_bytes = 0;
+            if (::ReadFile(hFile.get(), buf.data(), kChunk, &read_bytes, nullptr) && read_bytes > 0) {
+                mixBytes(buf.data(), read_bytes);
+            }
+            if (sz > kChunk) {
+                LARGE_INTEGER tail_off{};
+                tail_off.QuadPart = static_cast<LONGLONG>(sz - kChunk);
+                if (::SetFilePointerEx(hFile.get(), tail_off, nullptr, FILE_BEGIN)) {
+                    if (::ReadFile(hFile.get(), buf.data(), kChunk, &read_bytes, nullptr) && read_bytes > 0) {
+                        mixBytes(buf.data(), read_bytes);
+                    }
+                }
+            }
+        }
+    } else {
+        const std::string fallback = wideToUtf8(path.wstring());
+        mixBytes(fallback.data(), fallback.size());
+    }
+
+    char hex[17] = {};
+    std::snprintf(hex, sizeof(hex), "%016llx", static_cast<unsigned long long>(hash));
+    return std::string(hex);
+}
+
+uint64_t PortablePaths::computeDirectorySizeBytes(const std::filesystem::path& dir) {
+    std::error_code ec;
+    if (dir.empty() || !std::filesystem::exists(dir, ec) || ec) {
+        return 0;
+    }
+
+    uint64_t total = 0;
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(
+             dir, std::filesystem::directory_options::skip_permission_denied, ec)) {
+        if (ec) {
+            ec.clear();
+            continue;
+        }
+        if (entry.is_regular_file(ec) && !ec) {
+            const uintmax_t sz = entry.file_size(ec);
+            if (!ec) {
+                total += static_cast<uint64_t>(sz);
+            }
+        }
+    }
+    return total;
+}
+
+uint64_t PortablePaths::pruneCacheLru(
+    const std::filesystem::path& cache_root,
+    uint64_t max_bytes,
+    const std::filesystem::path& protected_path
+) {
+    std::error_code ec;
+    if (cache_root.empty() || !std::filesystem::exists(cache_root, ec) || ec) {
+        return 0;
+    }
+
+    std::wstring protected_norm;
+    if (!protected_path.empty()) {
+        protected_norm = std::filesystem::weakly_canonical(protected_path, ec).wstring();
+        if (ec) {
+            protected_norm = protected_path.lexically_normal().wstring();
+            ec.clear();
+        }
+    }
+
+    struct CacheFile {
+        std::filesystem::path path;
+        uint64_t size = 0;
+        std::filesystem::file_time_type mtime{};
+        bool is_protected = false;
+    };
+
+    std::vector<CacheFile> files;
+    uint64_t total_bytes = 0;
+
+    const std::array<std::filesystem::path, 2> subdirs = {
+        cache_root / L"proxies",
+        cache_root / L"thumbs"
+    };
+
+    for (const auto& sub : subdirs) {
+        if (!std::filesystem::exists(sub, ec) || ec) {
+            ec.clear();
+            continue;
+        }
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(
+                 sub, std::filesystem::directory_options::skip_permission_denied, ec)) {
+            if (ec) {
+                ec.clear();
+                continue;
+            }
+            if (!entry.is_regular_file(ec) || ec) {
+                ec.clear();
+                continue;
+            }
+            const uint64_t sz = static_cast<uint64_t>(entry.file_size(ec));
+            if (ec) {
+                ec.clear();
+                continue;
+            }
+            const auto mtime = entry.last_write_time(ec);
+            if (ec) {
+                ec.clear();
+            }
+
+            bool is_prot = false;
+            if (!protected_norm.empty()) {
+                std::wstring cand = std::filesystem::weakly_canonical(entry.path(), ec).wstring();
+                if (ec) {
+                    cand = entry.path().lexically_normal().wstring();
+                    ec.clear();
+                }
+                is_prot = equalsIgnoreCaseAscii(cand, protected_norm.c_str());
+            }
+
+            total_bytes += sz;
+            files.push_back(CacheFile{entry.path(), sz, mtime, is_prot});
+        }
+    }
+
+    if (total_bytes <= max_bytes) {
+        return 0;
+    }
+
+    std::sort(files.begin(), files.end(), [](const CacheFile& a, const CacheFile& b) {
+        return a.mtime < b.mtime;
+    });
+
+    uint64_t freed = 0;
+    for (const auto& f : files) {
+        if (total_bytes <= max_bytes) {
+            break;
+        }
+        if (f.is_protected) {
+            continue;
+        }
+        std::filesystem::remove(f.path, ec);
+        if (!ec) {
+            total_bytes = (total_bytes >= f.size) ? (total_bytes - f.size) : 0;
+            freed += f.size;
+        } else {
+            ec.clear();
+        }
+    }
+
+    return freed;
+}
+
+uint64_t PortablePaths::clearCacheDirectory(
+    const std::filesystem::path& cache_root,
+    const std::filesystem::path& protected_path
+) {
+    return pruneCacheLru(cache_root, 0, protected_path);
 }
 
 Result<bool> PortablePaths::checkFreeDiskBytes(

@@ -341,13 +341,14 @@ void ViewportCanvas::uploadAndConvertFrame(const media::DecodedVideoFrame& frame
 Result<void> ViewportCanvas::openVideo(
     const std::filesystem::path& path,
     const HardwareCapabilities& hw,
-    const StudioSettings& settings
+    const StudioSettings& settings,
+    const std::filesystem::path& cache_root
 ) {
     closeVideo();
     last_error_.clear();
 
     const size_t ring_frames = static_cast<size_t>(
-        std::clamp(settings.ring_buffer_frames, 16, 24)
+        std::clamp(settings.ring_buffer_frames, 12, 32)
     );
     auto v_res = video_decoder_.open(path, hw, settings.decode_backend, ring_frames);
     if (!v_res.ok()) {
@@ -361,7 +362,9 @@ Result<void> ViewportCanvas::openVideo(
         Logger::warn("ViewportCanvas: audio open warning: {}", a_res.error().message);
     }
 
+    original_source_path_ = path;
     loaded_path_ = path;
+    using_proxy_ = false;
     duration_ms_ = std::max<TimecodeMs>(
         video_decoder_.mediaInfo().duration_ms,
         video_decoder_.packetIndex().durationMs()
@@ -378,6 +381,29 @@ Result<void> ViewportCanvas::openVideo(
         uploadAndConvertFrame(*current_frame_);
     }
 
+    // Trigger background 720p Smart Proxy and 160x90 thumbnail strip when cache_root is provided.
+    if (!cache_root.empty()) {
+        const std::string policy = settings.auto_proxy_enabled
+            ? settings.auto_proxy_policy
+            : std::string("never");
+        if (media::ProxyGenerator::shouldAutoProxy(video_decoder_.mediaInfo(), hw, policy)) {
+            (void)proxy_gen_.startProxyBuild(
+                original_source_path_,
+                cache_root,
+                hw,
+                settings.encode_backend,
+                settings.max_cache_gb
+            );
+        }
+
+        std::vector<TimecodeMs> thumb_times = {0};
+        if (duration_ms_ > 500) {
+            thumb_times.push_back(duration_ms_ / 2);
+            thumb_times.push_back(std::max<TimecodeMs>(0, duration_ms_ - 100));
+        }
+        thumb_gen_.requestThumbnails(original_source_path_, cache_root, thumb_times);
+    }
+
     Logger::info(
         "ViewportCanvas: opened '{}' ({}x{}, {}, backend={}, audio={})",
         PortablePaths::wideToUtf8(path.filename().wstring()),
@@ -391,15 +417,112 @@ Result<void> ViewportCanvas::openVideo(
 }
 
 void ViewportCanvas::closeVideo() {
+    proxy_gen_.reset();
+    thumb_gen_.cancel();
+    strip_thumb_textures_.clear();
     audio_engine_.closeMedia();
     video_decoder_.close();
     current_frame_.reset();
+    original_source_path_.clear();
     loaded_path_.clear();
+    using_proxy_ = false;
     current_time_ms_ = 0;
     duration_ms_ = 0;
     uploaded_frame_index_ = -1;
     is_scrubbing_ = false;
     was_playing_before_scrub_ = false;
+}
+
+Result<void> ViewportCanvas::toggleProxyPlayback(
+    const HardwareCapabilities& hw,
+    const StudioSettings& settings
+) {
+    if (!hasVideo() || original_source_path_.empty()) {
+        return Result<void>::failure(ErrorCode::InvalidArgument, "No active video to toggle proxy");
+    }
+
+    const media::ProxyProgress st = proxy_gen_.status();
+    const std::filesystem::path target_path = using_proxy_
+        ? original_source_path_
+        : st.proxy_path;
+
+    if (!using_proxy_ && (st.status != media::ProxyStatus::Ready || target_path.empty())) {
+        return Result<void>::failure(ErrorCode::NotFound, "720p proxy is not ready yet");
+    }
+
+    const bool was_playing = isPlaying();
+    const TimecodeMs preserve_ms = current_time_ms_;
+    if (was_playing) {
+        pause();
+    }
+
+    const size_t ring_frames = static_cast<size_t>(
+        std::clamp(settings.ring_buffer_frames, 12, 32)
+    );
+    auto open_res = video_decoder_.open(target_path, hw, settings.decode_backend, ring_frames);
+    if (!open_res.ok()) {
+        // Recover cleanly back to previous source if switch fails.
+        (void)video_decoder_.open(loaded_path_, hw, settings.decode_backend, ring_frames);
+        return open_res;
+    }
+
+    loaded_path_ = target_path;
+    using_proxy_ = !using_proxy_;
+    uploaded_frame_index_ = -1;
+
+    auto seek_res = video_decoder_.seekToTimeMs(preserve_ms);
+    if (seek_res.ok() && seek_res.value()) {
+        current_frame_ = seek_res.value();
+        current_time_ms_ = preserve_ms;
+        uploadAndConvertFrame(*current_frame_);
+    }
+
+    audio_engine_.seekToTimeMs(preserve_ms);
+    if (was_playing) {
+        play();
+    }
+
+    Logger::info("ViewportCanvas: switched playback to {} at {} ms",
+                 using_proxy_ ? "Proxy 720p" : "Original Source",
+                 preserve_ms);
+    return Result<void>::success();
+}
+
+void ViewportCanvas::applyHardwareSettings(const StudioSettings& settings) {
+    video_decoder_.setRingBufferFrames(
+        static_cast<size_t>(std::clamp(settings.ring_buffer_frames, 12, 32))
+    );
+}
+
+std::string ViewportCanvas::proxyStatusText() const {
+    const media::ProxyProgress st = proxy_gen_.status();
+    switch (st.status) {
+        case media::ProxyStatus::None:
+            return "Proxy: Idle";
+        case media::ProxyStatus::Queued:
+            return "Proxy: Queued";
+        case media::ProxyStatus::Building: {
+            char buf[48] = {};
+            std::snprintf(buf, sizeof(buf), "Proxy: %d%%", static_cast<int>(st.progress * 100.0f));
+            return std::string(buf);
+        }
+        case media::ProxyStatus::Ready:
+            return using_proxy_ ? "Proxy 720p (Active)" : "Use Proxy (720p)";
+        case media::ProxyStatus::Failed:
+            return "Proxy: Failed";
+    }
+    return "Proxy: Idle";
+}
+
+bool ViewportCanvas::canToggleProxy() const {
+    return hasVideo() && proxy_gen_.status().status == media::ProxyStatus::Ready;
+}
+
+std::filesystem::path ViewportCanvas::activeProxyPath() const {
+    const media::ProxyProgress st = proxy_gen_.status();
+    return (st.status == media::ProxyStatus::Ready || st.status == media::ProxyStatus::Building)
+        ? st.proxy_path
+        : std::filesystem::path{};
 }
 
 void ViewportCanvas::togglePlayPause() {
@@ -495,6 +618,33 @@ void ViewportCanvas::handleKeyboardShortcuts() {
 }
 
 void ViewportCanvas::update(bool handle_shortcuts) {
+    // Upload any newly extracted background thumbnails to OpenGL textures on the UI thread.
+    auto ready_thumbs = thumb_gen_.popReadyThumbnails();
+    for (const auto& t : ready_thumbs) {
+        if (t.width > 0 && t.height > 0 && !t.rgba_pixels.empty()) {
+            GLuint tid = 0;
+            glGenTextures(1, &tid);
+            if (tid != 0) {
+                configureLinearClampTexture(tid);
+                glTexImage2D(
+                    GL_TEXTURE_2D,
+                    0,
+                    GL_RGBA8,
+                    t.width,
+                    t.height,
+                    0,
+                    GL_RGBA,
+                    GL_UNSIGNED_BYTE,
+                    t.rgba_pixels.data()
+                );
+                glBindTexture(GL_TEXTURE_2D, 0);
+                GlTexture wrapped;
+                wrapped.assign(tid, t.width, t.height);
+                strip_thumb_textures_.push_back(std::move(wrapped));
+            }
+        }
+    }
+
     if (!hasVideo()) {
         return;
     }

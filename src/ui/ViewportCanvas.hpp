@@ -5,7 +5,10 @@
 #include "core/SettingsManager.hpp"
 #include "core/Types.hpp"
 #include "media/AudioEngine.hpp"
+#include "media/ProxyGenerator.hpp"
+#include "media/ThumbnailStripGen.hpp"
 #include "media/VideoDecoder.hpp"
+#include "render/GlContextManager.hpp"
 #include "render/ShaderLibrary.hpp"
 #include "ui/ThemeManager.hpp"
 
@@ -38,9 +41,19 @@ public:
     Result<void> openVideo(
         const std::filesystem::path& path,
         const HardwareCapabilities& hw,
-        const StudioSettings& settings
+        const StudioSettings& settings,
+        const std::filesystem::path& cache_root = {}
     );
     void closeVideo();
+
+    // Seamlessly toggles playback between 720p proxy and original source without timecode drift.
+    Result<void> toggleProxyPlayback(
+        const HardwareCapabilities& hw,
+        const StudioSettings& settings
+    );
+
+    // Live-applies Settings 03 ring buffer / hardware updates.
+    void applyHardwareSettings(const StudioSettings& settings);
 
     // Advances playback clock, fetches next frame from VideoDecoder, and updates GPU FBO.
     void update(bool handle_shortcuts = true);
@@ -71,6 +84,11 @@ public:
     TimecodeMs durationMs() const noexcept { return duration_ms_; }
     std::string formattedTimecode() const;
     std::string activeDecoderLabel(const HardwareCapabilities& hw) const;
+    std::string proxyStatusText() const;
+    bool canToggleProxy() const;
+    bool isUsingProxy() const noexcept { return using_proxy_; }
+    std::filesystem::path activeProxyPath() const;
+    const std::filesystem::path& originalSourcePath() const noexcept { return original_source_path_; }
     const std::filesystem::path& loadedVideoPath() const noexcept { return loaded_path_; }
     const std::string& lastErrorMessage() const noexcept { return last_error_; }
 
@@ -117,8 +135,13 @@ private:
 
     media::VideoDecoder video_decoder_;
     media::AudioEngine audio_engine_;
+    media::ProxyGenerator proxy_gen_;
+    media::ThumbnailStripGen thumb_gen_;
+    std::vector<GlTexture> strip_thumb_textures_;
 
+    std::filesystem::path original_source_path_;
     std::filesystem::path loaded_path_;
+    bool using_proxy_ = false;
     std::string last_error_;
     std::shared_ptr<const media::DecodedVideoFrame> current_frame_;
     int64_t uploaded_frame_index_ = -1;

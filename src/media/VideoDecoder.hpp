@@ -57,6 +57,7 @@ public:
     // Telemetry accessors for HardwareStatusBar.
     std::string activeDecoderLabel() const;
     DecoderBackend activeDecoderBackend() const noexcept;
+    void setRingBufferFrames(size_t frames) { ring_buffer_.setMaxFrames(frames); }
     size_t bufferMemoryBytes() const noexcept { return ring_buffer_.memoryBytes(); }
     size_t bufferedFrameCount() const noexcept { return ring_buffer_.frameCount(); }
     size_t ringBufferCapacity() const noexcept { return ring_buffer_.maxFrames(); }

@@ -3,6 +3,7 @@
 #include "core/HardwareCapabilities.hpp"
 #include "ui/ThemeManager.hpp"
 
+#include <functional>
 #include <string>
 
 namespace replaylark {
@@ -16,6 +17,9 @@ public:
         const HardwareCapabilities& hw,
         float fps,
         const std::string& proxy_status,
+        bool can_toggle_proxy,
+        bool using_proxy,
+        const std::function<void()>& on_toggle_proxy,
         const std::string& timecode_text,
         const std::string& active_decoder,
         float window_width,

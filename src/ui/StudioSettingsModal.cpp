@@ -61,6 +61,8 @@ void popAccentButtonStyle() {
 void StudioSettingsModal::open() {
     is_open_ = true;
     open_popup_requested_ = true;
+    cache_size_dirty_ = true;
+    cache_status_note_.clear();
 }
 
 void StudioSettingsModal::close() {
@@ -97,6 +99,7 @@ void StudioSettingsModal::resetCurrentTab(
             s.encode_backend = def.encode_backend;
             s.ring_buffer_frames = def.ring_buffer_frames;
             s.auto_proxy_enabled = def.auto_proxy_enabled;
+            s.auto_proxy_policy = def.auto_proxy_policy;
             break;
         case 3:
             s.default_backend = def.default_backend;
@@ -109,6 +112,7 @@ void StudioSettingsModal::resetCurrentTab(
         case 5:
             s.single_instance = def.single_instance;
             s.dual_screen_monitor_index = def.dual_screen_monitor_index;
+            s.max_cache_gb = def.max_cache_gb;
             break;
         default:
             break;
@@ -356,9 +360,11 @@ void StudioSettingsModal::renderTab02Language(
 void StudioSettingsModal::renderTab03Hardware(
     const ThemeManager& theme,
     StudioSettings& s,
-    const HardwareCapabilities& hw
+    const HardwareCapabilities& hw,
+    const std::function<void()>& on_hardware_settings_changed
 ) {
     const ThemePalette& pal = theme.palette();
+    bool changed = false;
 
     ImGui::PushFont(theme.fontBold());
     ImGui::TextUnformatted("Video Decode, Encode & Buffer Budget");
@@ -370,44 +376,89 @@ void StudioSettingsModal::renderTab03Hardware(
     for (int i = 0; i < 4; ++i) {
         if (s.tier_override == kTiers[i]) tier_idx = i;
     }
-    ImGui::SetNextItemWidth(220.0f);
+    ImGui::SetNextItemWidth(240.0f);
     if (ImGui::Combo("Hardware Tier Override##tier", &tier_idx, kTiers, 4)) {
         s.tier_override = kTiers[tier_idx];
+        changed = true;
     }
 
-    static constexpr const char* kDecoders[] = {"auto", "d3d11va", "dxva2", "sw"};
+    static constexpr const char* kDecoderVals[] = {"auto", "d3d11va", "dxva2", "sw"};
+    static constexpr const char* kDecoderLabels[] = {
+        "Auto (D3D11VA -> DXVA2 -> SW)", "D3D11VA", "DXVA2", "Software CPU"
+    };
     int dec_idx = 0;
     for (int i = 0; i < 4; ++i) {
-        if (s.decode_backend == kDecoders[i]) dec_idx = i;
+        if (s.decode_backend == kDecoderVals[i]) dec_idx = i;
     }
-    ImGui::SetNextItemWidth(220.0f);
-    if (ImGui::Combo("Video Decode Backend##dec", &dec_idx, kDecoders, 4)) {
-        s.decode_backend = kDecoders[dec_idx];
+    ImGui::SetNextItemWidth(240.0f);
+    if (ImGui::Combo("Video Decode Backend##dec", &dec_idx, kDecoderLabels, 4)) {
+        s.decode_backend = kDecoderVals[dec_idx];
+        changed = true;
     }
 
-    static constexpr const char* kEncoders[] = {"auto", "nvenc", "amf", "qsv", "libx264"};
+    // Strictly LGPL encoders only (no GPL libx264).
+    static constexpr const char* kEncoderVals[] = {"auto", "nvenc", "amf", "qsv", "openh264"};
+    static constexpr const char* kEncoderLabels[] = {
+        "Auto (NVENC -> AMF -> QSV -> OpenH264)", "NVENC (NVIDIA)", "AMF (AMD)", "QSV (Intel)", "OpenH264 CPU"
+    };
     int enc_idx = 0;
     for (int i = 0; i < 5; ++i) {
-        if (s.encode_backend == kEncoders[i]) enc_idx = i;
+        if (s.encode_backend == kEncoderVals[i]) enc_idx = i;
     }
-    ImGui::SetNextItemWidth(220.0f);
-    if (ImGui::Combo("Video Encode Backend##enc", &enc_idx, kEncoders, 5)) {
-        s.encode_backend = kEncoders[enc_idx];
+    ImGui::SetNextItemWidth(240.0f);
+    if (ImGui::Combo("Video Encode Backend##enc", &enc_idx, kEncoderLabels, 5)) {
+        s.encode_backend = kEncoderVals[enc_idx];
+        changed = true;
     }
 
-    ImGui::SetNextItemWidth(220.0f);
-    ImGui::SliderInt("Frame Ring Buffer (16-24)##ring", &s.ring_buffer_frames, 16, 24);
-    ImGui::Checkbox("Enable Auto-Proxy 720p for 1080p60 / 4K##autoproxy", &s.auto_proxy_enabled);
+    ImGui::SetNextItemWidth(240.0f);
+    if (ImGui::SliderInt("Frame Ring Buffer (12-32)##ring", &s.ring_buffer_frames, 12, 32)) {
+        changed = true;
+    }
+    const double est_1080p_mb = static_cast<double>(s.ring_buffer_frames) * 3.11;
+    ImGui::SameLine();
+    ImGui::PushFont(theme.fontMono());
+    ImGui::TextColored(pal.muted, "~%.0f MB @ 1080p", est_1080p_mb);
+    ImGui::PopFont();
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    ImGui::PushFont(theme.fontBold());
+    ImGui::TextUnformatted("Smart Auto-Proxy 720p Policy");
+    ImGui::PopFont();
+    ImGui::Spacing();
+
+    static constexpr const char* kProxyVals[] = {"never", "gt_1080p_or_hevc", "always"};
+    static constexpr const char* kProxyLabels[] = {
+        "Never (Original Only)",
+        ">1080p / 60fps / HEVC / Tier 0 (Recommended)",
+        "Always Build 720p Proxy"
+    };
+    int proxy_idx = 1;
+    for (int i = 0; i < 3; ++i) {
+        if (s.auto_proxy_policy == kProxyVals[i]) proxy_idx = i;
+    }
+    ImGui::SetNextItemWidth(300.0f);
+    if (ImGui::Combo("Auto-Proxy 720p Policy##proxypol", &proxy_idx, kProxyLabels, 3)) {
+        s.auto_proxy_policy = kProxyVals[proxy_idx];
+        s.auto_proxy_enabled = (proxy_idx != 0);
+        changed = true;
+    }
 
     ImGui::Spacing();
     ImGui::TextColored(
         pal.muted,
-        "Recommended for detected Tier %d: decode=%s, encode=%s, buffer=%d frames",
+        "Recommended for detected Tier %d: decode=%s, buffer=%d frames",
         static_cast<int>(hw.tier),
         hw.defaults.decoder_mode.c_str(),
-        hw.defaults.encoder_mode.c_str(),
         hw.defaults.ring_buffer_frames
     );
+
+    if (changed && on_hardware_settings_changed) {
+        on_hardware_settings_changed();
+    }
 }
 
 void StudioSettingsModal::renderTab04Vision(const ThemeManager& theme, StudioSettings& s) {
@@ -460,21 +511,63 @@ void StudioSettingsModal::renderTab05Shortcuts(const ThemeManager& theme, Studio
 void StudioSettingsModal::renderTab06Storage(
     const ThemeManager& theme,
     StudioSettings& s,
-    const PortablePaths& paths
+    const PortablePaths& paths,
+    const std::filesystem::path& active_proxy_path
 ) {
     const ThemePalette& pal = theme.palette();
 
+    if (cache_size_dirty_) {
+        cached_disk_bytes_ = PortablePaths::computeDirectorySizeBytes(paths.cacheDir());
+        cache_size_dirty_ = false;
+    }
+
     ImGui::PushFont(theme.fontBold());
-    ImGui::TextUnformatted("Storage Paths & Dual-Screen Presenter");
+    ImGui::TextUnformatted("Storage Paths & Disk Cache Budget");
     ImGui::PopFont();
     ImGui::Spacing();
 
     ImGui::Text("Storage Mode: %s", paths.isPortable() ? "Portable (Master Folder)" : "LocalAppData Fallback");
     ImGui::TextColored(pal.muted, "Data Dir: %s", PortablePaths::wideToUtf8(paths.dataDir().wstring()).c_str());
+    ImGui::TextColored(pal.muted, "Cache Dir: %s", PortablePaths::wideToUtf8(paths.cacheDir().wstring()).c_str());
     ImGui::TextColored(pal.muted, "Logs Dir: %s", PortablePaths::wideToUtf8(paths.logsDir().wstring()).c_str());
 
     ImGui::Spacing();
+    const double used_mb = static_cast<double>(cached_disk_bytes_) / (1024.0 * 1024.0);
+    ImGui::PushFont(theme.fontMono());
+    ImGui::Text("Disk Cache Usage: %.1f MB / %.1f GB", used_mb, s.max_cache_gb);
+    ImGui::PopFont();
+
+    float max_gb = static_cast<float>(s.max_cache_gb);
+    ImGui::SetNextItemWidth(220.0f);
+    if (ImGui::SliderFloat("Max Cache Budget (GB)##max_cache", &max_gb, 1.0f, 100.0f, "%.0f GB")) {
+        s.max_cache_gb = static_cast<double>(max_gb);
+    }
+
+    ImGui::Spacing();
+    if (ImGui::Button("Clear Proxy Cache##ClearProxyCacheBtn", ImVec2(170.0f, 30.0f))) {
+        const uint64_t freed = PortablePaths::clearCacheDirectory(paths.cacheDir(), active_proxy_path);
+        cached_disk_bytes_ = PortablePaths::computeDirectorySizeBytes(paths.cacheDir());
+        char msg[96] = {};
+        std::snprintf(
+            msg,
+            sizeof(msg),
+            "Cleared %.1f MB from proxy/thumbnail cache.",
+            static_cast<double>(freed) / (1024.0 * 1024.0)
+        );
+        cache_status_note_ = msg;
+    }
+    if (!cache_status_note_.empty()) {
+        ImGui::SameLine(0.0f, 10.0f);
+        ImGui::TextColored(pal.positive, "%s", cache_status_note_.c_str());
+    }
+
+    ImGui::Spacing();
     ImGui::Separator();
+    ImGui::Spacing();
+
+    ImGui::PushFont(theme.fontBold());
+    ImGui::TextUnformatted("Dual-Screen Presenter & Instance");
+    ImGui::PopFont();
     ImGui::Spacing();
 
     ImGui::Checkbox("Keep Single Instance##single_inst", &s.single_instance);
@@ -490,7 +583,9 @@ void StudioSettingsModal::render(
     SettingsManager& settings_mgr,
     LocalizationManager& i18n,
     const HardwareCapabilities& hw,
-    const PortablePaths& paths
+    const PortablePaths& paths,
+    const std::filesystem::path& active_proxy_path,
+    const std::function<void()>& on_hardware_settings_changed
 ) {
     if (!is_open_) {
         return;
@@ -605,10 +700,10 @@ void StudioSettingsModal::render(
             switch (active_tab_) {
                 case 0: renderTab01Appearance(theme, s, i18n); break;
                 case 1: renderTab02Language(theme, s, i18n); break;
-                case 2: renderTab03Hardware(theme, s, hw); break;
+                case 2: renderTab03Hardware(theme, s, hw, on_hardware_settings_changed); break;
                 case 3: renderTab04Vision(theme, s); break;
                 case 4: renderTab05Shortcuts(theme, s); break;
-                case 5: renderTab06Storage(theme, s, paths); break;
+                case 5: renderTab06Storage(theme, s, paths, active_proxy_path); break;
                 default: break;
             }
         }

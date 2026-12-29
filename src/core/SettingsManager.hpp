@@ -31,9 +31,11 @@ struct StudioSettings {
 
     // 04 Media & Auto-Proxy
     bool auto_proxy_enabled = true;
+    std::string auto_proxy_policy = "gt_1080p_or_hevc"; // "never" | "gt_1080p_or_hevc" | "always"
     int proxy_height = 720;
     int proxy_trigger_height = 1080;
     std::string cache_dir_rel = "./data/cache/";
+    double max_cache_gb = 10.0;
 
     // 05 Tracking & AI
     std::string default_backend = "classical_opencv";

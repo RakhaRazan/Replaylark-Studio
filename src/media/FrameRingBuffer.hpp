@@ -56,8 +56,8 @@ struct DecodedVideoFrame {
 // Enforces settings.hardware.ring_buffer_frames (16-24) and a hard <= 256 MB ceiling (Audit Gate A2).
 class FrameRingBuffer {
 public:
-    static constexpr size_t kMinFrames = 16;
-    static constexpr size_t kMaxFrames = 24;
+    static constexpr size_t kMinFrames = 12;
+    static constexpr size_t kMaxFrames = 32;
     static constexpr size_t kHardMaxBytes = 256ull * 1024ull * 1024ull;
 
     explicit FrameRingBuffer(

@@ -47,10 +47,36 @@ public:
         const std::string& content
     );
 
+    // Atomic file move: MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH) with long-path support.
+    static Result<void> atomicMoveFile(
+        const std::filesystem::path& tmp_path,
+        const std::filesystem::path& dst_path
+    );
+
     // Verifies free disk space with 1.5x safety margin.
     static Result<bool> checkFreeDiskBytes(
         const std::filesystem::path& path,
         uint64_t required_bytes
+    );
+
+    // Fast deterministic 16-hex-char content fingerprint (size + head/tail 64 KB) for cache keys.
+    static std::string computeFastFileHashHex(const std::filesystem::path& path);
+
+    // Computes total bytes of regular files inside dir (returns 0 if dir does not exist).
+    static uint64_t computeDirectorySizeBytes(const std::filesystem::path& dir);
+
+    // Prunes oldest files in cache_root/{proxies,thumbs} until size <= max_bytes.
+    // Never deletes protected_path. Returns bytes freed.
+    static uint64_t pruneCacheLru(
+        const std::filesystem::path& cache_root,
+        uint64_t max_bytes,
+        const std::filesystem::path& protected_path = {}
+    );
+
+    // Deletes all cached proxy/thumbnail files in cache_root except protected_path. Returns bytes freed.
+    static uint64_t clearCacheDirectory(
+        const std::filesystem::path& cache_root,
+        const std::filesystem::path& protected_path = {}
     );
 
     // Sanitizes filename for NTFS (blocks .., reserved device names, illegal chars).
