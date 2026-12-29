@@ -137,6 +137,9 @@ add_executable(ReplaylarkCore WIN32
     src/ui/HardwareStatusBar.cpp
     src/ui/StudioSettingsModal.cpp
     src/ui/ViewportCanvas.cpp
+    src/ui/CodingBoardPanel.cpp
+    src/ui/ClipListPanel.cpp
+    src/ui/LineupOverlayPanel.cpp
     src/ui/AppShell.cpp
     assets/app.rc
 )
@@ -151,6 +154,7 @@ target_link_libraries(ReplaylarkCore PRIVATE
     Freetype::Freetype
     opengl32
     windowscodecs
+    comdlg32
     psapi
 )
 

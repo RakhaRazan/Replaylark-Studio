@@ -1,20 +1,29 @@
 #pragma once
 
+#include "core/CommandStack.hpp"
 #include "core/HardwareCapabilities.hpp"
 #include "core/LocalizationManager.hpp"
 #include "core/PortablePaths.hpp"
 #include "core/SettingsManager.hpp"
 #include "core/Types.hpp"
 #include "data/ProjectDatabase.hpp"
+#include "data/ProjectSession.hpp"
 #include "data/StatePresetStore.hpp"
 #include "render/GlContextManager.hpp"
 #include "render/ShaderLibrary.hpp"
+#include "tagging/ClipManager.hpp"
+#include "tagging/CodingBoardModel.hpp"
+#include "tagging/HotkeyRouter.hpp"
+#include "ui/ClipListPanel.hpp"
+#include "ui/CodingBoardPanel.hpp"
 #include "ui/HardwareStatusBar.hpp"
+#include "ui/LineupOverlayPanel.hpp"
 #include "ui/StudioSettingsModal.hpp"
 #include "ui/ThemeManager.hpp"
 #include "ui/ViewportCanvas.hpp"
 
 #include <filesystem>
+#include <memory>
 #include <string>
 
 namespace replaylark {
@@ -71,6 +80,9 @@ private:
     void renderWorkspaceEditor(float x, float y, float w, float h);
     void renderWorkspaceBoard2D(float x, float y, float w, float h);
     void renderWorkspaceReport(float x, float y, float w, float h);
+    void handleTaggingHotkeys();
+    void showToast(const std::string& message, bool show_undo = false);
+    void renderToastOverlay(float viewport_w, float viewport_h);
 
     const PortablePaths* paths_ = nullptr;
     const HardwareCapabilities* hw_ = nullptr;
@@ -84,7 +96,15 @@ private:
     HardwareStatusBar status_bar_;
     StudioSettingsModal settings_modal_;
 
-    CodingBoardData active_board_;
+    ProjectDatabase project_db_;
+    CommandStack command_stack_;
+    CodingBoardModel coding_board_;
+    HotkeyRouter hotkey_router_;
+    std::unique_ptr<ClipManager> clip_manager_;
+    CodingBoardPanel coding_board_panel_;
+    ClipListPanel clip_list_panel_;
+    LineupOverlayPanel lineup_overlay_panel_;
+
     StatePresetStore state_store_;
 
     bool imgui_initialized_ = false;
@@ -96,9 +116,13 @@ private:
     // Workspace 1 state
     bool show_coding_panel_ = true;
     bool show_clip_panel_ = true;
-    int clip_sort_mode_ = 0;   // 0 = By Time, 1 = By Group
-    int clip_filter_mode_ = 0; // 0 = All, 1 = Positive, 2 = Negative
     std::filesystem::path opened_video_path_;
+    std::string active_project_media_id_;
+
+    // Non-blocking toast banner state
+    std::string toast_message_;
+    bool toast_show_undo_ = false;
+    double toast_expire_time_sec_ = 0.0;
 
     // Workspace 2 state
     int draw_mode_idx_ = 1; // 0 = Static, 1 = Hybrid 3D, 2 = Dynamic 3D

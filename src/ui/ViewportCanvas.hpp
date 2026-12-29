@@ -62,7 +62,8 @@ public:
     void render(
         const ThemeManager& theme,
         const LocalizationManager& i18n,
-        const std::function<void()>& on_open_video_requested
+        const std::function<void()>& on_open_video_requested,
+        bool* show_lineup_overlay = nullptr
     );
 
     // Playback controls.
@@ -82,6 +83,12 @@ public:
 
     TimecodeMs currentTimeMs() const noexcept { return current_time_ms_; }
     TimecodeMs durationMs() const noexcept { return duration_ms_; }
+    double videoFps() const noexcept { return video_decoder_.mediaInfo().fps(); }
+    Result<bool> captureCurrentFrameRgba(
+        std::vector<uint8_t>& out_rgba,
+        int& out_w,
+        int& out_h
+    ) const;
     std::string formattedTimecode() const;
     std::string activeDecoderLabel(const HardwareCapabilities& hw) const;
     std::string proxyStatusText() const;

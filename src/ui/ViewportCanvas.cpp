@@ -717,10 +717,37 @@ std::string ViewportCanvas::activeDecoderLabel(const HardwareCapabilities& hw) c
     return hw.defaults.decoder_mode;
 }
 
+Result<bool> ViewportCanvas::captureCurrentFrameRgba(
+    std::vector<uint8_t>& out_rgba,
+    int& out_w,
+    int& out_h
+) const {
+    if (!hasVideo() || fbo_ == 0 || fbo_w_ <= 0 || fbo_h_ <= 0) {
+        return Result<bool>::success(false);
+    }
+
+    GLint prev_read_fbo = 0;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prev_read_fbo);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo_);
+
+    const size_t row_bytes = static_cast<size_t>(fbo_w_) * 4u;
+    std::vector<uint8_t> raw(row_bytes * static_cast<size_t>(fbo_h_));
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, fbo_w_, fbo_h_, GL_RGBA, GL_UNSIGNED_BYTE, raw.data());
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(prev_read_fbo));
+
+    // GL FBO matches the textured quad orientation (top-down from shader uv.y).
+    out_rgba = std::move(raw);
+    out_w = fbo_w_;
+    out_h = fbo_h_;
+    return Result<bool>::success(true);
+}
+
 void ViewportCanvas::render(
     const ThemeManager& theme,
     const LocalizationManager& i18n,
-    const std::function<void()>& on_open_video_requested
+    const std::function<void()>& on_open_video_requested,
+    bool* show_lineup_overlay
 ) {
     const ThemePalette& pal = theme.palette();
     const ImVec2 avail = ImGui::GetContentRegionAvail();
@@ -949,6 +976,22 @@ void ViewportCanvas::render(
             }
         }
         ImGui::PopItemWidth();
+
+        // Optional Lineup Overlay toggle button in transport bar (Workspace 1).
+        if (show_lineup_overlay != nullptr) {
+            ImGui::SameLine(0.0f, 8.0f);
+            const bool active = *show_lineup_overlay;
+            if (active) {
+                pushAccentButton(pal);
+            }
+            const std::string lineup_lbl = i18n.tr("tagging.lineup_button") + "##LineupToggleBtn";
+            if (ImGui::Button(lineup_lbl.c_str(), ImVec2(0.0f, 26.0f))) {
+                *show_lineup_overlay = !active;
+            }
+            if (active) {
+                popAccentButton();
+            }
+        }
 
         // Right-aligned tabular-mono timecode (HH:MM:SS.ff / HH:MM:SS.ff).
         ImGui::PushFont(theme.fontMono());

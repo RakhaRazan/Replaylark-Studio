@@ -84,12 +84,12 @@ Result<void> AppShell::initialize(
     }
 
     // Load Pro_Tactical.json coding board for Workspace 1 grid.
-    const std::filesystem::path pro_board_path =
-        paths.assetsDir() / L"templates" / L"coding_boards" / L"Pro_Tactical.json";
-    auto board_res = CodingBoardSerializer::loadFromFile(pro_board_path);
-    if (board_res.ok()) {
-        active_board_ = std::move(board_res.value());
-    }
+    const std::filesystem::path boards_dir =
+        paths.assetsDir() / L"templates" / L"coding_boards";
+    (void)coding_board_.loadBuiltInTemplate(boards_dir, "Pro_Tactical.json");
+    coding_board_.setColumns(2);
+    hotkey_router_.loadOverridesFromSettings(settings_mgr);
+    clip_manager_ = std::make_unique<ClipManager>(project_db_, command_stack_);
 
     // Load Default_States.json merged with user_states.json for Workspace 2 inspector.
     (void)state_store_.initialize(
@@ -128,7 +128,40 @@ void AppShell::openVideoFile(const std::filesystem::path& path) {
         return;
     }
     opened_video_path_ = path;
-    (void)viewport_.openVideo(path, *hw_, settings_mgr_->settings(), paths_->cacheDir());
+    const auto vp_res = viewport_.openVideo(path, *hw_, settings_mgr_->settings(), paths_->cacheDir());
+    if (!vp_res.ok()) {
+        return;
+    }
+
+    // Create or open a project session for this video so tagging & Undo/Redo persist to SQLite.
+    command_stack_.clear();
+    project_db_.close();
+    active_project_media_id_.clear();
+
+    const std::string project_name = PortablePaths::wideToUtf8(path.stem().wstring());
+    const std::filesystem::path boards_dir =
+        paths_->assetsDir() / L"templates" / L"coding_boards";
+    const auto session_res = ProjectSession::createMatchProject(
+        project_db_,
+        paths_->projectsDir(),
+        project_name.empty() ? "Match_Session" : project_name,
+        path,
+        boards_dir,
+        "Pro_Tactical.json"
+    );
+    if (session_res.ok() && session_res.value().primary_media.has_value()) {
+        const auto& sess = session_res.value();
+        active_project_media_id_ = sess.primary_media->id;
+        if (!sess.coding_board.buttons().empty()) {
+            coding_board_ = sess.coding_board;
+            coding_board_.setColumns(2);
+        }
+        if (clip_manager_) {
+            (void)clip_manager_->loadFromDatabase(active_project_media_id_, viewport_.durationMs());
+        }
+    }
+
+    clip_list_panel_.setActiveVideoSource(path, paths_->cacheDir());
 }
 
 void AppShell::promptOpenVideoDialog() {
@@ -143,11 +176,15 @@ void AppShell::shutdown() noexcept {
         glfwSetDropCallback(gl_ctx_.window(), nullptr);
         glfwSetWindowUserPointer(gl_ctx_.window(), nullptr);
     }
+    clip_list_panel_.shutdown();
+    lineup_overlay_panel_.shutdown();
+    project_db_.close();
     viewport_.shutdown();
     shader_lib_.clear();
 
     if (imgui_initialized_) {
         if (settings_mgr_ != nullptr && paths_ != nullptr && gl_ctx_.window() != nullptr) {
+            hotkey_router_.saveOverridesToSettings(*settings_mgr_);
             const WindowRect rect = gl_ctx_.captureWindowRect();
             if (rect.width >= GlContextManager::kMinWidthLogical &&
                 rect.height >= GlContextManager::kMinHeightLogical) {
@@ -184,9 +221,22 @@ bool AppShell::renderOneFrame() {
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();
 
-    const bool video_workspace_active =
-        (active_tab_ == WorkspaceTab::Tagging || active_tab_ == WorkspaceTab::VideoEditor);
-    viewport_.update(video_workspace_active);
+    // In Workspace 1 (Tagging), HotkeyRouter owns keyboard routing (including transport + undo/redo).
+    const bool viewport_direct_shortcuts = (active_tab_ == WorkspaceTab::VideoEditor);
+    viewport_.update(viewport_direct_shortcuts);
+    handleTaggingHotkeys();
+
+    if (clip_manager_ && viewport_.hasVideo()) {
+        ClipListPanelCallbacks playback_cb;
+        playback_cb.on_seek_to_ms = [this](TimecodeMs ms) { viewport_.seekToTimeMs(ms); };
+        playback_cb.on_pause_video = [this]() { viewport_.pause(); };
+        clip_list_panel_.updateClipPlayback(
+            *clip_manager_,
+            viewport_.isPlaying(),
+            viewport_.currentTimeMs(),
+            playback_cb
+        );
+    }
 
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const float w = vp->Size.x;
@@ -227,6 +277,11 @@ bool AppShell::renderOneFrame() {
         w,
         h - HardwareStatusBar::kHeightPx
     );
+
+    if (active_tab_ == WorkspaceTab::Tagging) {
+        lineup_overlay_panel_.render(theme_, *i18n_, viewport_);
+    }
+    renderToastOverlay(w, h);
 
     settings_modal_.render(
         theme_,
@@ -325,8 +380,12 @@ void AppShell::renderTopBar(float width) {
 
         menuButton((i18n_->tr("menus.edit") + "##MenuEdit").c_str(), "##PopupEdit");
         if (ImGui::BeginPopup("##PopupEdit")) {
-            ImGui::MenuItem(i18n_->tr("menus.edit_undo").c_str(), "Ctrl+Z", false, false);
-            ImGui::MenuItem(i18n_->tr("menus.edit_redo").c_str(), "Ctrl+Y", false, false);
+            if (ImGui::MenuItem(i18n_->tr("menus.edit_undo").c_str(), "Ctrl+Z", false, command_stack_.canUndo())) {
+                (void)command_stack_.undo();
+            }
+            if (ImGui::MenuItem(i18n_->tr("menus.edit_redo").c_str(), "Ctrl+Y", false, command_stack_.canRedo())) {
+                (void)command_stack_.redo();
+            }
             ImGui::EndPopup();
         }
 
@@ -441,11 +500,11 @@ void AppShell::renderWorkspaceTagging(float x, float y, float w, float h) {
                                         (show_coding_panel_ ? 8.0f : 0.0f) -
                                         (show_clip_panel_ ? 8.0f : 0.0f));
 
-        // Left: Collapsible 260 px Coding Board grid (Pro_Tactical.json)
+        // Left: Collapsible 260 px Coding Board Panel
         if (show_coding_panel_) {
             ImGui::BeginChild("##CodingBoardPanel", ImVec2(left_w, inner_h), ImGuiChildFlags_Border);
             ImGui::PushFont(theme_.fontBold());
-            ImGui::TextUnformatted(active_board_.name.empty() ? "Coding Board" : active_board_.name.c_str());
+            ImGui::TextUnformatted(i18n_->tr("tagging.coding_board_title").c_str());
             ImGui::PopFont();
             ImGui::SameLine(left_w - 34.0f);
             if (ImGui::SmallButton("<##HideCoding")) {
@@ -453,61 +512,61 @@ void AppShell::renderWorkspaceTagging(float x, float y, float w, float h) {
             }
             ImGui::Separator();
 
-            const float btn_w = (left_w - 28.0f) * 0.5f;
-            int col = 0;
-            for (size_t i = 0; i < active_board_.buttons.size(); ++i) {
-                const auto& btn = active_board_.buttons[i];
-                if (col > 0) {
-                    ImGui::SameLine(0.0f, 6.0f);
-                }
-                const ImVec4 cat_col = ThemeManager::parseHexColor(btn.category_color, pal.accent);
-                const ImVec4 subtle_bg(cat_col.x, cat_col.y, cat_col.z, pal.is_dark ? 0.22f : 0.14f);
-                const ImVec4 subtle_hov(cat_col.x, cat_col.y, cat_col.z, pal.is_dark ? 0.36f : 0.24f);
-
-                ImGui::PushID(static_cast<int>(i));
-                ImGui::PushStyleColor(ImGuiCol_Button, subtle_bg);
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, subtle_hov);
-                ImGui::PushStyleColor(ImGuiCol_Border, cat_col);
-                const std::string caption = "[" + btn.hotkey + "] " + btn.label;
-                ImGui::Button(caption.c_str(), ImVec2(btn_w, 34.0f));
-                ImGui::PopStyleColor(3);
-                ImGui::PopID();
-
-                col = (col + 1) % 2;
-            }
+            CodingBoardPanelCallbacks cb_callbacks;
+            cb_callbacks.on_toast = [this](const std::string& msg, bool show_undo) {
+                showToast(msg, show_undo);
+            };
+            const std::filesystem::path boards_dir =
+                paths_->assetsDir() / L"templates" / L"coding_boards";
+            coding_board_panel_.render(
+                coding_board_,
+                clip_manager_.get(),
+                project_db_.isOpen() ? &project_db_ : nullptr,
+                hotkey_router_,
+                theme_,
+                *i18n_,
+                boards_dir,
+                viewport_.hasVideo(),
+                viewport_.currentTimeMs(),
+                viewport_.durationMs(),
+                cb_callbacks
+            );
             ImGui::EndChild();
             ImGui::SameLine(0.0f, 8.0f);
         }
 
-        // Center: Neutral Video Viewport + Empty State Card
+        // Center: Neutral Video Viewport + Empty State Card + Lineup toggle
         ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.canvas);
         ImGui::BeginChild("##TaggingViewport", ImVec2(center_w, inner_h), ImGuiChildFlags_Border);
         {
             if (!show_coding_panel_) {
-                if (ImGui::SmallButton("> Coding Board##ShowCoding")) {
+                if (ImGui::SmallButton(("> " + i18n_->tr("tagging.coding_board_title") + "##ShowCoding").c_str())) {
                     show_coding_panel_ = true;
                 }
                 ImGui::SameLine();
             }
             if (!show_clip_panel_) {
-                if (ImGui::SmallButton("< Clips##ShowClips")) {
+                if (ImGui::SmallButton(("< " + i18n_->tr("tagging.clip_list_title") + "##ShowClips").c_str())) {
                     show_clip_panel_ = true;
                 }
             }
 
-            viewport_.render(theme_, *i18n_, [this]() {
-                promptOpenVideoDialog();
-            });
+            viewport_.render(
+                theme_,
+                *i18n_,
+                [this]() { promptOpenVideoDialog(); },
+                lineup_overlay_panel_.visiblePtr()
+            );
         }
         ImGui::EndChild();
         ImGui::PopStyleColor();
 
-        // Right: Collapsible 320 px Clip Manager
+        // Right: Collapsible 320 px Clip Manager Panel
         if (show_clip_panel_) {
             ImGui::SameLine(0.0f, 8.0f);
             ImGui::BeginChild("##ClipManagerPanel", ImVec2(right_w, inner_h), ImGuiChildFlags_Border);
             ImGui::PushFont(theme_.fontBold());
-            ImGui::TextUnformatted("Clip Manager");
+            ImGui::TextUnformatted(i18n_->tr("tagging.clip_list_title").c_str());
             ImGui::PopFont();
             ImGui::SameLine(right_w - 34.0f);
             if (ImGui::SmallButton(">##HideClips")) {
@@ -515,41 +574,30 @@ void AppShell::renderWorkspaceTagging(float x, float y, float w, float h) {
             }
             ImGui::Separator();
 
-            // By Time | By Group
-            if (clip_sort_mode_ == 0) pushAccentButton(pal);
-            if (ImGui::Button("By Time##SortTime", ImVec2(142.0f, 26.0f))) clip_sort_mode_ = 0;
-            if (clip_sort_mode_ == 0) popAccentButton();
-            ImGui::SameLine(0.0f, 6.0f);
-            if (clip_sort_mode_ == 1) pushAccentButton(pal);
-            if (ImGui::Button("By Group##SortGroup", ImVec2(142.0f, 26.0f))) clip_sort_mode_ = 1;
-            if (clip_sort_mode_ == 1) popAccentButton();
+            if (clip_manager_) {
+                ClipListPanelCallbacks cl_callbacks;
+                cl_callbacks.on_seek_to_ms = [this](TimecodeMs ms) { viewport_.seekToTimeMs(ms); };
+                cl_callbacks.on_play_video = [this]() { viewport_.play(); };
+                cl_callbacks.on_pause_video = [this]() { viewport_.pause(); };
+                cl_callbacks.on_toast = [this](const std::string& msg, bool show_undo) {
+                    showToast(msg, show_undo);
+                };
+                cl_callbacks.on_sent_to_editor = [this](const std::string&, size_t) {
+                    active_tab_ = WorkspaceTab::VideoEditor;
+                };
 
-            ImGui::Spacing();
-
-            // All | Positive | Negative
-            const char* filters[] = {"All##FAll", "Positive##FPos", "Negative##FNeg"};
-            for (int f = 0; f < 3; ++f) {
-                if (f > 0) ImGui::SameLine(0.0f, 6.0f);
-                const bool active = (clip_filter_mode_ == f);
-                if (active) pushAccentButton(pal);
-                if (ImGui::Button(filters[f], ImVec2(92.0f, 24.0f))) clip_filter_mode_ = f;
-                if (active) popAccentButton();
+                clip_list_panel_.render(
+                    *clip_manager_,
+                    coding_board_,
+                    theme_,
+                    *i18n_,
+                    viewport_.hasVideo(),
+                    viewport_.currentTimeMs(),
+                    viewport_.durationMs(),
+                    viewport_.videoFps(),
+                    cl_callbacks
+                );
             }
-
-            ImGui::Spacing();
-            ImGui::Separator();
-
-            const float list_h = std::max(80.0f, inner_h - 170.0f);
-            ImGui::BeginChild("##ClipListEmpty", ImVec2(0.0f, list_h), ImGuiChildFlags_None);
-            ImGui::TextColored(pal.muted, "No tagged clips yet.");
-            ImGui::TextWrapped("Press coding board buttons or hotkeys during playback to capture moments.");
-            ImGui::EndChild();
-
-            pushAccentButton(pal);
-            if (ImGui::Button("Send Selected to Editor ->##SendToEditor", ImVec2(right_w - 20.0f, 34.0f))) {
-                active_tab_ = WorkspaceTab::VideoEditor;
-            }
-            popAccentButton();
             ImGui::EndChild();
         }
     }
@@ -903,6 +951,153 @@ void AppShell::renderWorkspaceReport(float x, float y, float w, float h) {
 
     ImGui::PopStyleColor();
     ImGui::PopStyleVar();
+}
+
+void AppShell::showToast(const std::string& message, bool show_undo) {
+    toast_message_ = message;
+    toast_show_undo_ = show_undo;
+    toast_expire_time_sec_ = ImGui::GetTime() + 4.0;
+}
+
+void AppShell::renderToastOverlay(float viewport_w, float viewport_h) {
+    if (toast_message_.empty() || ImGui::GetTime() > toast_expire_time_sec_) {
+        toast_message_.clear();
+        toast_show_undo_ = false;
+        return;
+    }
+
+    const ThemePalette& pal = theme_.palette();
+    const float toast_y = viewport_h - HardwareStatusBar::kHeightPx - 48.0f;
+    ImGui::SetNextWindowPos(
+        ImVec2(viewport_w * 0.5f, toast_y),
+        ImGuiCond_Always,
+        ImVec2(0.5f, 1.0f)
+    );
+    ImGui::SetNextWindowBgAlpha(0.94f);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, pal.card);
+    ImGui::PushStyleColor(ImGuiCol_Border, pal.accent);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 6.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 7.0f));
+
+    constexpr ImGuiWindowFlags kToastFlags =
+        ImGuiWindowFlags_NoDecoration |
+        ImGuiWindowFlags_AlwaysAutoResize |
+        ImGuiWindowFlags_NoSavedSettings |
+        ImGuiWindowFlags_NoFocusOnAppearing |
+        ImGuiWindowFlags_NoNav;
+
+    if (ImGui::Begin("##TaggingToastOverlay", nullptr, kToastFlags)) {
+        ImGui::TextColored(pal.ink, "%s", toast_message_.c_str());
+        if (toast_show_undo_ && command_stack_.canUndo()) {
+            ImGui::SameLine(0.0f, 10.0f);
+            pushAccentButton(pal);
+            if (ImGui::SmallButton((i18n_->tr("tagging.undo_action") + "##ToastUndo").c_str())) {
+                (void)command_stack_.undo();
+                toast_message_.clear();
+                toast_show_undo_ = false;
+            }
+            popAccentButton();
+        }
+    }
+    ImGui::End();
+
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor(2);
+}
+
+void AppShell::handleTaggingHotkeys() {
+    const ImGuiIO& io = ImGui::GetIO();
+    const bool modal_open =
+        settings_modal_.isOpen() || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+
+    const HotkeyContextMode mode =
+        io.WantTextInput
+            ? HotkeyContextMode::TextInputFocused
+            : (active_tab_ == WorkspaceTab::Tagging
+                   ? HotkeyContextMode::Tagging
+                   : HotkeyContextMode::Editor);
+
+    auto dispatchKey = [&](const std::string& key_name) {
+        HotkeyInput in;
+        in.key = key_name;
+        in.ctrl = io.KeyCtrl;
+        in.alt = io.KeyAlt;
+        in.shift = io.KeyShift;
+        in.want_text_input = io.WantTextInput;
+        in.modal_open = modal_open;
+
+        const HotkeyDispatchResult res = hotkey_router_.routeKey(in, mode, coding_board_);
+        switch (res.action) {
+            case HotkeyActionKind::EditUndo:
+                (void)command_stack_.undo();
+                break;
+            case HotkeyActionKind::EditRedo:
+                (void)command_stack_.redo();
+                break;
+            case HotkeyActionKind::FileSave:
+                if (project_db_.isOpen()) {
+                    (void)coding_board_.saveToDatabase(project_db_, true);
+                }
+                if (settings_mgr_ != nullptr && paths_ != nullptr) {
+                    (void)settings_mgr_->save(paths_->settingsPath());
+                }
+                break;
+            case HotkeyActionKind::TransportPlayPause:
+                if (active_tab_ == WorkspaceTab::Tagging) viewport_.togglePlayPause();
+                break;
+            case HotkeyActionKind::TransportStepBack:
+                if (active_tab_ == WorkspaceTab::Tagging) viewport_.stepFrame(-1);
+                break;
+            case HotkeyActionKind::TransportStepForward:
+                if (active_tab_ == WorkspaceTab::Tagging) viewport_.stepFrame(1);
+                break;
+            case HotkeyActionKind::TransportShuttleReverse:
+                if (active_tab_ == WorkspaceTab::Tagging) viewport_.jumpSeconds(-5.0);
+                break;
+            case HotkeyActionKind::TransportShuttleForward:
+                if (active_tab_ == WorkspaceTab::Tagging) viewport_.jumpSeconds(5.0);
+                break;
+            case HotkeyActionKind::TriggerTagButton:
+                if (active_tab_ == WorkspaceTab::Tagging &&
+                    !coding_board_panel_.isEditingBoard() &&
+                    viewport_.hasVideo()) {
+                    CodingBoardPanelCallbacks cb;
+                    cb.on_toast = [this](const std::string& msg, bool show_undo) {
+                        showToast(msg, show_undo);
+                    };
+                    (void)coding_board_panel_.triggerButton(
+                        coding_board_,
+                        clip_manager_.get(),
+                        res.button_id,
+                        viewport_.currentTimeMs(),
+                        viewport_.durationMs(),
+                        *i18n_,
+                        cb
+                    );
+                }
+                break;
+            case HotkeyActionKind::None:
+            case HotkeyActionKind::Blocked:
+                break;
+        }
+    };
+
+    if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) dispatchKey("Space");
+    if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow, true)) dispatchKey("Left");
+    if (ImGui::IsKeyPressed(ImGuiKey_RightArrow, true)) dispatchKey("Right");
+
+    for (int k = 0; k < 26; ++k) {
+        const ImGuiKey key = static_cast<ImGuiKey>(ImGuiKey_A + k);
+        if (ImGui::IsKeyPressed(key, false)) {
+            dispatchKey(std::string(1, static_cast<char>('A' + k)));
+        }
+    }
+    for (int d = 0; d < 10; ++d) {
+        const ImGuiKey key = static_cast<ImGuiKey>(ImGuiKey_0 + d);
+        if (ImGui::IsKeyPressed(key, false)) {
+            dispatchKey(std::string(1, static_cast<char>('0' + d)));
+        }
+    }
 }
 
 } // namespace replaylark
