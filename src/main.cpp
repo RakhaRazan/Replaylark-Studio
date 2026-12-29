@@ -1086,7 +1086,8 @@ int runSmokeUi(
     }
 
     const bool logo_ok = shell.theme().activeLogoTextureId() != 0;
-    if (!logo_ok) {
+    const bool shader_fbo_ok = shell.viewport().isShaderAndFboReady();
+    if (!logo_ok || !shader_fbo_ok) {
         all_ok = false;
     }
 
@@ -1101,7 +1102,8 @@ int runSmokeUi(
         " (startup_ms=" + std::to_string(startup_ms) +
         " total_ms=" + std::to_string(total_ms) +
         " workspaces=4 themes=dark/light/dark langs=id/en/id logo_tex=" +
-        (logo_ok ? "ok" : "missing") + ")"
+        (logo_ok ? "ok" : "missing") +
+        " yuv_shader_fbo=" + (shader_fbo_ok ? "ok" : "fail") + ")"
     );
 
     nlohmann::json summary = {
@@ -1113,7 +1115,8 @@ int runSmokeUi(
         {"details", {
             {"frames_rendered", 30},
             {"workspaces_tested", 4},
-            {"logo_texture_loaded", logo_ok}
+            {"logo_texture_loaded", logo_ok},
+            {"yuv_shader_fbo_ready", shader_fbo_ok}
         }}
     };
     console.writeLine(summary.dump());

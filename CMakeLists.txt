@@ -67,6 +67,8 @@ add_library(ReplaylarkCoreLib STATIC
     src/media/HwAccelContext.cpp
     src/media/FrameRingBuffer.cpp
     src/media/VideoDecoder.cpp
+    src/media/AudioDecoder.cpp
+    src/media/AudioEngine.cpp
 )
 
 replaylark_apply_common_options(ReplaylarkCoreLib)
@@ -123,9 +125,11 @@ set_target_properties(Replaylark PROPERTIES
 add_executable(ReplaylarkCore WIN32
     src/main.cpp
     src/render/GlContextManager.cpp
+    src/render/ShaderLibrary.cpp
     src/ui/ThemeManager.cpp
     src/ui/HardwareStatusBar.cpp
     src/ui/StudioSettingsModal.cpp
+    src/ui/ViewportCanvas.cpp
     src/ui/AppShell.cpp
     assets/app.rc
 )

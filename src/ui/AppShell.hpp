@@ -8,9 +8,11 @@
 #include "data/ProjectDatabase.hpp"
 #include "data/StatePresetStore.hpp"
 #include "render/GlContextManager.hpp"
+#include "render/ShaderLibrary.hpp"
 #include "ui/HardwareStatusBar.hpp"
 #include "ui/StudioSettingsModal.hpp"
 #include "ui/ThemeManager.hpp"
+#include "ui/ViewportCanvas.hpp"
 
 #include <filesystem>
 #include <string>
@@ -56,8 +58,14 @@ public:
 
     ThemeManager& theme() noexcept { return theme_; }
     GlContextManager& glContext() noexcept { return gl_ctx_; }
+    const ViewportCanvas& viewport() const noexcept { return viewport_; }
+
+    void openVideoFile(const std::filesystem::path& path);
+    void promptOpenVideoDialog();
 
 private:
+    static void onFilesDropped(GLFWwindow* window, int path_count, const char** paths);
+
     void renderTopBar(float width);
     void renderWorkspaceTagging(float x, float y, float w, float h);
     void renderWorkspaceEditor(float x, float y, float w, float h);
@@ -70,6 +78,8 @@ private:
     LocalizationManager* i18n_ = nullptr;
 
     GlContextManager gl_ctx_;
+    ShaderLibrary shader_lib_;
+    ViewportCanvas viewport_;
     ThemeManager theme_;
     HardwareStatusBar status_bar_;
     StudioSettingsModal settings_modal_;

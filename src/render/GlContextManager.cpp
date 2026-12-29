@@ -329,7 +329,7 @@ std::filesystem::path GlContextManager::showOpenVideoDialog() const {
     }
 
     static constexpr COMDLG_FILTERSPEC kFilters[] = {
-        {L"Match Video Files", L"*.mp4;*.mov;*.mkv;*.avi;*.ts;*.m2ts;*.mts;*.mxf;*.webm"},
+        {L"Match Video Files", L"*.mp4;*.mov;*.mkv;*.avi;*.ts;*.m2ts;*.mts;*.mxf;*.webm;*.m4v;*.wmv;*.flv"},
         {L"All Files", L"*.*"}
     };
     dialog->SetFileTypes(2, kFilters);

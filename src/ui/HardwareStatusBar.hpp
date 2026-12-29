@@ -17,6 +17,7 @@ public:
         float fps,
         const std::string& proxy_status,
         const std::string& timecode_text,
+        const std::string& active_decoder,
         float window_width,
         float y_pos
     ) const;

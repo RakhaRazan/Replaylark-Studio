@@ -97,10 +97,55 @@ Result<void> AppShell::initialize(
         paths.dataDir() / L"user_states.json"
     );
 
+    // Initialize GLSL 3.30 Core ShaderLibrary and shared GPU Video Viewport (Phase 2.2).
+    shader_lib_.initialize(paths.assetsDir() / L"shaders");
+    auto vp_res = viewport_.initialize(shader_lib_);
+    if (!vp_res.ok()) {
+        shutdown();
+        return vp_res;
+    }
+
+    // Enable drag-and-drop video loading directly onto the window.
+    glfwSetWindowUserPointer(gl_ctx_.window(), this);
+    glfwSetDropCallback(gl_ctx_.window(), &AppShell::onFilesDropped);
+
     return Result<void>::success();
 }
 
+void AppShell::onFilesDropped(GLFWwindow* window, int path_count, const char** paths) {
+    if (window == nullptr || path_count <= 0 || paths == nullptr || paths[0] == nullptr) {
+        return;
+    }
+    auto* self = static_cast<AppShell*>(glfwGetWindowUserPointer(window));
+    if (self != nullptr) {
+        const std::filesystem::path dropped = PortablePaths::utf8ToWide(paths[0]);
+        self->openVideoFile(dropped);
+    }
+}
+
+void AppShell::openVideoFile(const std::filesystem::path& path) {
+    if (path.empty() || hw_ == nullptr || settings_mgr_ == nullptr) {
+        return;
+    }
+    opened_video_path_ = path;
+    (void)viewport_.openVideo(path, *hw_, settings_mgr_->settings());
+}
+
+void AppShell::promptOpenVideoDialog() {
+    const auto picked = gl_ctx_.showOpenVideoDialog();
+    if (!picked.empty()) {
+        openVideoFile(picked);
+    }
+}
+
 void AppShell::shutdown() noexcept {
+    if (gl_ctx_.window() != nullptr) {
+        glfwSetDropCallback(gl_ctx_.window(), nullptr);
+        glfwSetWindowUserPointer(gl_ctx_.window(), nullptr);
+    }
+    viewport_.shutdown();
+    shader_lib_.clear();
+
     if (imgui_initialized_) {
         if (settings_mgr_ != nullptr && paths_ != nullptr && gl_ctx_.window() != nullptr) {
             const WindowRect rect = gl_ctx_.captureWindowRect();
@@ -139,6 +184,10 @@ bool AppShell::renderOneFrame() {
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();
 
+    const bool video_workspace_active =
+        (active_tab_ == WorkspaceTab::Tagging || active_tab_ == WorkspaceTab::VideoEditor);
+    viewport_.update(video_workspace_active);
+
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const float w = vp->Size.x;
     const float h = vp->Size.y;
@@ -168,7 +217,8 @@ bool AppShell::renderOneFrame() {
         *hw_,
         ImGui::GetIO().Framerate,
         "Proxy: Idle",
-        "00:00:00 / 00:00:00",
+        viewport_.formattedTimecode(),
+        viewport_.activeDecoderLabel(*hw_),
         w,
         h - HardwareStatusBar::kHeightPx
     );
@@ -246,10 +296,7 @@ void AppShell::renderTopBar(float width) {
         menuButton((i18n_->tr("menus.file") + "##MenuFile").c_str(), "##PopupFile");
         if (ImGui::BeginPopup("##PopupFile")) {
             if (ImGui::MenuItem(i18n_->tr("menus.file_import_video").c_str())) {
-                const auto picked = gl_ctx_.showOpenVideoDialog();
-                if (!picked.empty()) {
-                    opened_video_path_ = picked;
-                }
+                promptOpenVideoDialog();
             }
             if (ImGui::MenuItem(i18n_->tr("menus.file_settings").c_str())) {
                 settings_modal_.open();
@@ -433,42 +480,9 @@ void AppShell::renderWorkspaceTagging(float x, float y, float w, float h) {
                 }
             }
 
-            const ImVec2 card_sz(380.0f, 195.0f);
-            ImGui::SetCursorPos(ImVec2(
-                std::max(12.0f, (center_w - card_sz.x) * 0.5f),
-                std::max(24.0f, (inner_h - card_sz.y) * 0.5f)
-            ));
-
-            ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.card);
-            if (ImGui::BeginChild("##EmptyVideoCard", card_sz, ImGuiChildFlags_Border)) {
-                ImGui::Dummy(ImVec2(1.0f, 10.0f));
-                ImGui::PushFont(theme_.fontBold());
-                ImGui::TextUnformatted("Match Video Viewport");
-                ImGui::PopFont();
-                ImGui::Spacing();
-
-                if (opened_video_path_.empty()) {
-                    ImGui::TextWrapped(
-                        "Open a match recording (.mp4, .mov, .mkv, .ts) to begin hotkey tagging and clip review."
-                    );
-                } else {
-                    ImGui::TextColored(pal.positive, "Selected Video:");
-                    ImGui::TextWrapped("%s", PortablePaths::wideToUtf8(opened_video_path_.filename().wstring()).c_str());
-                    ImGui::TextColored(pal.muted, "(FFmpeg playback engine plugs in at Phase 2)");
-                }
-
-                ImGui::Dummy(ImVec2(1.0f, 14.0f));
-                pushAccentButton(pal);
-                if (ImGui::Button("Open Match Video##OpenMatchBtn", ImVec2(card_sz.x - 24.0f, 36.0f))) {
-                    const auto picked = gl_ctx_.showOpenVideoDialog();
-                    if (!picked.empty()) {
-                        opened_video_path_ = picked;
-                    }
-                }
-                popAccentButton();
-            }
-            ImGui::EndChild();
-            ImGui::PopStyleColor();
+            viewport_.render(theme_, *i18n_, [this]() {
+                promptOpenVideoDialog();
+            });
         }
         ImGui::EndChild();
         ImGui::PopStyleColor();
@@ -584,12 +598,16 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
 
         ImGui::SameLine(0.0f, 8.0f);
 
-        // Center neutral video canvas
+        // Center neutral video canvas (shared ViewportCanvas with Workspace 1)
         ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.canvas);
         ImGui::BeginChild("##EditorCanvas", ImVec2(vp_w, top_h), ImGuiChildFlags_Border);
         {
             const char* mode_names[] = {"Static", "Hybrid 3D", "Dynamic 3D"};
             ImGui::TextColored(pal.muted, "Telestration Canvas  |  Mode: %s  |  OpenGL 3.3 Core", mode_names[draw_mode_idx_]);
+            ImGui::Separator();
+            viewport_.render(theme_, *i18n_, [this]() {
+                promptOpenVideoDialog();
+            });
         }
         ImGui::EndChild();
         ImGui::PopStyleColor();

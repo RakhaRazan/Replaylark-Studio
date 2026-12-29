@@ -24,6 +24,7 @@ void HardwareStatusBar::render(
     float fps,
     const std::string& proxy_status,
     const std::string& timecode_text,
+    const std::string& active_decoder,
     float window_width,
     float y_pos
 ) const {
@@ -67,6 +68,9 @@ void HardwareStatusBar::render(
         );
         ImGui::TextColored(pal.muted, "%s", left_buf);
 
+        const std::string& dec_label = active_decoder.empty()
+            ? hw.defaults.decoder_mode
+            : active_decoder;
         const uint64_t ram_mb = queryProcessWorkingSetMb();
         char right_buf[256] = {};
         std::snprintf(
@@ -75,7 +79,7 @@ void HardwareStatusBar::render(
             "Tier %d  |  %s  |  %s  |  RAM %llu MB",
             static_cast<int>(hw.tier),
             hw.selected_gpu.name.c_str(),
-            hw.defaults.decoder_mode.c_str(),
+            dec_label.c_str(),
             static_cast<unsigned long long>(ram_mb)
         );
 
