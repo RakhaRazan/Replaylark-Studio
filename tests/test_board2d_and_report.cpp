@@ -4,6 +4,8 @@
 #include "core/CommandStack.hpp"
 #include "data/ProjectDatabase.hpp"
 #include "data/ProjectMigrator.hpp"
+#include "report/PdfReportWriter.hpp"
+#include "report/ReportDataAggregator.hpp"
 #include "timeline/SequenceModel.hpp"
 #include "timeline/TimelineOperations.hpp"
 
@@ -12,6 +14,7 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -211,6 +214,138 @@ TEST(Board2DTest, InsertBoard2dStripUpdatesDurationAndRollsBackOnUndo) {
     ASSERT_TRUE(stack.redo());
     EXPECT_EQ(seq.strips().size(), 1u);
     EXPECT_EQ(seq.totalDurationMs(), 6000);
+}
+
+TEST(ReportEngineTest, DataAggregatorMathAndMultiPagePdfGeneration) {
+    const std::filesystem::path tmp_dir =
+        std::filesystem::temp_directory_path() / L"replaylark_test_pdf_report";
+    std::error_code ec;
+    std::filesystem::remove_all(tmp_dir, ec);
+    std::filesystem::create_directories(tmp_dir, ec);
+
+    ProjectDatabase db;
+    ASSERT_TRUE(db.open(tmp_dir).ok());
+    ASSERT_TRUE(ProjectMigrator::migrate(db.connection()).ok());
+    ASSERT_TRUE(db.createProject("proj_rep_1", "Champions Quarter-Final").ok());
+    ASSERT_TRUE(db.updateProjectMeta("home_team", "FC Indigo").ok());
+    ASSERT_TRUE(db.updateProjectMeta("away_team", "Real Paper").ok());
+    ASSERT_TRUE(db.updateProjectMeta("match_date", "2026-05-14").ok());
+
+    MediaAssetRow media;
+    media.id = "m_rep_1";
+    media.display_name = "match.mp4";
+    media.relative_path = "./match.mp4";
+    media.container_format = "mp4";
+    media.video_codec = "h264";
+    media.width = 1280;
+    media.height = 720;
+    media.duration_ms = 5400000;
+    media.file_size_bytes = 1024;
+    ASSERT_TRUE(db.insertMediaAsset(media).ok());
+
+    auto makeClip = [&](const std::string& id, const std::string& cat, const std::string& code,
+                        const std::string& label, int64_t s, int64_t e, SentimentFlag flag,
+                        const std::string& notes) {
+        TaggedClip c;
+        c.id = id;
+        c.media_id = media.id;
+        c.category_id = cat;
+        c.group_name = cat;
+        c.event_code = code;
+        c.label = label;
+        c.in_ms = s;
+        c.out_ms = e;
+        c.sentiment_flag = flag;
+        c.notes = notes;
+        return c.toRow();
+    };
+
+    ASSERT_TRUE(db.insertClip(makeClip("c1", "Attacking", "shot", "Shot on Target", 10000, 18000,
+                                       SentimentFlag::Positive, "Great cutback from right half-space.")).ok());
+    ASSERT_TRUE(db.insertClip(makeClip("c2", "Attacking", "buildup", "Line-Breaking Pass", 35000, 44000,
+                                       SentimentFlag::Positive, "Central progression past first pressing line.")).ok());
+    ASSERT_TRUE(db.insertClip(makeClip("c3", "Defending", "turnover", "High Turnover", 70000, 79000,
+                                       SentimentFlag::Negative, "Late compact shift left central lane open.")).ok());
+    ASSERT_TRUE(db.insertClip(makeClip("c4", "Set Piece", "corner", "Corner Routine", 120000, 130000,
+                                       SentimentFlag::Neutral, "Near-post flick-on to back-post runner.")).ok());
+
+    BoardDocument bdoc = BoardDocument::createDefault("b_rep_1", "Corner Set Piece");
+    bdoc.keyframes[0].caption = "Block zonal markers and attack near post.";
+    ASSERT_TRUE(bdoc.saveToDatabase(db).ok());
+
+    // 1. Verify ReportDataAggregator math
+    const auto agg_res = report::ReportDataAggregator::aggregateFromDatabase(db);
+    ASSERT_TRUE(agg_res.ok());
+    report::ReportDataModel model = agg_res.value();
+
+    EXPECT_EQ(model.match.title, "Champions Quarter-Final");
+    EXPECT_EQ(model.match.home_team, "FC Indigo");
+    EXPECT_EQ(model.match.away_team, "Real Paper");
+    EXPECT_EQ(model.match.match_date, "2026-05-14");
+    EXPECT_EQ(model.match.total_clips, 4u);
+    EXPECT_EQ(model.match.total_duration_ms, 8000 + 9000 + 9000 + 10000);
+    EXPECT_EQ(model.positive_count, 2u);
+    EXPECT_EQ(model.negative_count, 1u);
+    EXPECT_EQ(model.neutral_count, 1u);
+    EXPECT_EQ(model.set_piece_count, 1u);
+    EXPECT_EQ(model.phase_counts["Attacking"], 2u);
+    EXPECT_EQ(model.phase_counts["Defending"], 1u);
+    EXPECT_EQ(model.phase_counts["Set Piece"], 1u);
+    EXPECT_GE(model.items.size(), 5u);
+
+    // Attach optional QR URLs to first two items
+    model.items[0].optional_qr_url = "https://youtu.be/dQw4w9WgXcQ?t=10";
+    model.items[1].optional_qr_url = "https://drive.google.com/file/d/example/view";
+
+    auto verifyPdfHeaderAndSize = [](const std::filesystem::path& p) {
+        ASSERT_TRUE(std::filesystem::exists(p));
+        const auto sz = std::filesystem::file_size(p);
+        EXPECT_GT(sz, 8192u);
+        std::ifstream ifs(p, std::ios::binary);
+        ASSERT_TRUE(ifs.is_open());
+        char magic[5] = {};
+        ifs.read(magic, 5);
+        EXPECT_EQ(std::string(magic, 5), "%PDF-");
+    };
+
+    // 2. Generate Minimalist_Light PDF in English ("en", TwoPerPage)
+    report::PdfReportConfig cfg_light;
+    cfg_light.report_id = "rep_light_en";
+    cfg_light.output_language = "en";
+    cfg_light.template_id = "minimalist_light";
+    cfg_light.layout = report::StoryboardLayout::TwoPerPage;
+    cfg_light.include_summary_charts = true;
+    cfg_light.include_qr = true;
+    cfg_light.assets_dir = std::filesystem::path(L"assets");
+    cfg_light.locales_dir = std::filesystem::path(L"assets/locales");
+    cfg_light.project_dir = tmp_dir;
+
+    const std::filesystem::path light_pdf = tmp_dir / L"report_light_en.pdf";
+    const auto light_res = report::PdfReportWriter::generatePdf(model, cfg_light, light_pdf, &db);
+    ASSERT_TRUE(light_res.ok()) << light_res.error().message;
+    EXPECT_GE(light_res.value().page_count, 4);
+    verifyPdfHeaderAndSize(light_pdf);
+
+    // 3. Generate Dark_Brief PDF in Indonesian ("id", FourPerPage)
+    report::PdfReportConfig cfg_dark = cfg_light;
+    cfg_dark.report_id = "rep_dark_id";
+    cfg_dark.output_language = "id";
+    cfg_dark.template_id = "dark_brief";
+    cfg_dark.layout = report::StoryboardLayout::FourPerPage;
+
+    const std::filesystem::path dark_pdf = tmp_dir / L"report_dark_id.pdf";
+    const auto dark_res = report::PdfReportWriter::generatePdf(model, cfg_dark, dark_pdf, &db);
+    ASSERT_TRUE(dark_res.ok()) << dark_res.error().message;
+    EXPECT_GE(dark_res.value().page_count, 3);
+    verifyPdfHeaderAndSize(dark_pdf);
+
+    // Verify SQLite pdf_reports persistence
+    const auto saved_reports = db.listPdfReports();
+    ASSERT_TRUE(saved_reports.ok());
+    EXPECT_EQ(saved_reports.value().size(), 2u);
+
+    db.close();
+    std::filesystem::remove_all(tmp_dir, ec);
 }
 
 } // namespace

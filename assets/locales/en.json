@@ -439,6 +439,25 @@
     "exported_png_toast": "Exported 2D tactical board snapshot to PNG",
     "export_failed_toast": "2D board export failed"
   },
+  "report": {
+    "default_title": "Match Tactical Report",
+    "match_date": "Match Date",
+    "total_clips": "Total Clips",
+    "positive": "Positive",
+    "negative": "Negative",
+    "neutral": "Neutral",
+    "set_pieces": "Set Pieces",
+    "summary_title": "Tagging Summary & Quantitative Breakdown",
+    "phase_breakdown": "Breakdown by Tactical Phase",
+    "top_tags": "Top Event Labels",
+    "sentiment_distribution": "Sentiment Distribution",
+    "storyboard_title": "Annotated Tactical Storyboard",
+    "notes_label": "Analyst Notes",
+    "scan_clip_qr": "Scan for Clip",
+    "page_label": "Page",
+    "footer_brand": "replaylark - A play button that takes flight.",
+    "offline_placeholder": "Video source offline - frame preview unavailable"
+  },
   "common": {
     "ok": "OK",
     "cancel": "Cancel",

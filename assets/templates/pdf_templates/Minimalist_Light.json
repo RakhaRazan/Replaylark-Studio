@@ -1,0 +1,21 @@
+{
+  "schema_version": "1.0.0",
+  "id": "minimalist_light",
+  "name": "Minimalist Light",
+  "description": "Clean ink-saving white A4 paper with Replaylark Indigo accent header bar.",
+  "colors": {
+    "page_bg": "#FFFFFF",
+    "card_bg": "#F8FAFC",
+    "ink_primary": "#0F172A",
+    "ink_muted": "#475569",
+    "accent": "#331D8A",
+    "accent_secondary": "#5B4CE6",
+    "accent_text": "#FFFFFF",
+    "border": "#E2E8F0",
+    "positive": "#16A34A",
+    "negative": "#DC2626",
+    "neutral": "#64748B",
+    "qr_fg": "#0F172A",
+    "qr_bg": "#FFFFFF"
+  }
+}

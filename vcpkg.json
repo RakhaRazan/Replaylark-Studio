@@ -38,6 +38,7 @@
       ]
     },
     "miniaudio",
+    "libharu",
     {
       "name": "opencv4",
       "default-features": false,

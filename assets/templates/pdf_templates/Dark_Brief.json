@@ -1,0 +1,21 @@
+{
+  "schema_version": "1.0.0",
+  "id": "dark_brief",
+  "name": "Dark Brief",
+  "description": "Modern tablet and screen dark tactical brief with subtle Lark Pink badge accent.",
+  "colors": {
+    "page_bg": "#0F1012",
+    "card_bg": "#181A1D",
+    "ink_primary": "#F3F4F6",
+    "ink_muted": "#9CA3AF",
+    "accent": "#5B4CE6",
+    "accent_secondary": "#F8B4CB",
+    "accent_text": "#FFFFFF",
+    "border": "#2A2D34",
+    "positive": "#22C55E",
+    "negative": "#EF4444",
+    "neutral": "#94A3B8",
+    "qr_fg": "#0F1012",
+    "qr_bg": "#FFFFFF"
+  }
+}

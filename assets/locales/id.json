@@ -439,6 +439,25 @@
     "exported_png_toast": "Cuplikan papan taktik 2D diekspor ke PNG",
     "export_failed_toast": "Ekspor papan 2D gagal"
   },
+  "report": {
+    "default_title": "Laporan Taktikal Pertandingan",
+    "match_date": "Tanggal Pertandingan",
+    "total_clips": "Total Klip",
+    "positive": "Positif",
+    "negative": "Negatif",
+    "neutral": "Netral",
+    "set_pieces": "Bola Mati",
+    "summary_title": "Ringkasan Tagging & Statistik Kuantitatif",
+    "phase_breakdown": "Distribusi per Fase Taktikal",
+    "top_tags": "Label Kejadian Terbanyak",
+    "sentiment_distribution": "Distribusi Sentimen",
+    "storyboard_title": "Papan Cerita Taktikal Beranotasi",
+    "notes_label": "Catatan Analis",
+    "scan_clip_qr": "Pindai untuk Klip",
+    "page_label": "Halaman",
+    "footer_brand": "replaylark - Tombol putar yang terbang bebas.",
+    "offline_placeholder": "Sumber video luring - pratinjau frame tidak tersedia"
+  },
   "common": {
     "ok": "OK",
     "cancel": "Batal",

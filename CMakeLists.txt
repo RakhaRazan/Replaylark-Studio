@@ -21,6 +21,8 @@ find_package(imgui CONFIG REQUIRED)
 find_package(Freetype REQUIRED)
 find_package(FFMPEG REQUIRED)
 find_package(OpenCV CONFIG REQUIRED)
+find_path(HPDF_INCLUDE_DIR NAMES hpdf.h REQUIRED)
+find_library(HPDF_LIBRARY NAMES hpdf libhpdf hpdfs libhpdfs REQUIRED)
 
 function(replaylark_apply_common_options target_name)
     target_compile_definitions(${target_name} PRIVATE
@@ -104,6 +106,10 @@ add_library(ReplaylarkCoreLib STATIC
     src/board2d/BoardDocument.cpp
     src/board2d/BoardAnimator.cpp
     src/board2d/BoardExporter.cpp
+    src/third_party/qrcodegen/qrcodegen.cpp
+    src/report/ReportDataAggregator.cpp
+    src/report/ReportSnapshotter.cpp
+    src/report/PdfReportWriter.cpp
 )
 
 replaylark_apply_common_options(ReplaylarkCoreLib)
@@ -115,6 +121,7 @@ target_include_directories(ReplaylarkCoreLib PUBLIC
 target_include_directories(ReplaylarkCoreLib SYSTEM PUBLIC
     ${FFMPEG_INCLUDE_DIRS}
     ${OpenCV_INCLUDE_DIRS}
+    ${HPDF_INCLUDE_DIR}
 )
 
 target_link_libraries(ReplaylarkCoreLib PUBLIC
@@ -123,6 +130,7 @@ target_link_libraries(ReplaylarkCoreLib PUBLIC
     unofficial::sqlite3::sqlite3
     ${FFMPEG_LIBRARIES}
     ${OpenCV_LIBS}
+    ${HPDF_LIBRARY}
     dxgi
     dwmapi
     shell32
@@ -222,6 +230,7 @@ if(DEFINED _REPLAYLARK_VCPKG_BIN AND EXISTS "${_REPLAYLARK_VCPKG_BIN}")
         "${_REPLAYLARK_VCPKG_BIN}/openh264*.dll"
         "${_REPLAYLARK_VCPKG_BIN}/dav1d*.dll"
         "${_REPLAYLARK_VCPKG_BIN}/opencv_*.dll"
+        "${_REPLAYLARK_VCPKG_BIN}/hpdf*.dll"
         "${_REPLAYLARK_VCPKG_BIN}/zlib*.dll"
         "${_REPLAYLARK_VCPKG_BIN}/jpeg*.dll"
         "${_REPLAYLARK_VCPKG_BIN}/libpng*.dll"

@@ -1,5 +1,8 @@
 // Replaylark Core Application Entry Point (runtime/ReplaylarkCore.exe)
 
+#include "board2d/BoardDocument.hpp"
+#include "report/PdfReportWriter.hpp"
+#include "report/ReportDataAggregator.hpp"
 #include "core/Clock.hpp"
 #include "core/CommandStack.hpp"
 #include "core/HardwareCapabilities.hpp"
@@ -1907,6 +1910,100 @@ int runSelfTestRender(const PortablePaths& paths) {
                        " acodec=" + probe_res.value().audio_codec +
                        " bytes=" + std::to_string(probe_res.value().file_size_bytes))
                     : probe_res.error().message
+            );
+
+            // 5. Generate & validate sample multi-page A4 PDF tactical report.
+            const std::filesystem::path pdf_path = temp_dir / L"self_test_report.pdf";
+            report::ReportDataModel rep_model;
+            rep_model.match.title = "Self-Test Tactical Brief";
+            rep_model.match.home_team = "FC Indigo";
+            rep_model.match.away_team = "Sporting Paper";
+            rep_model.match.match_date = "2026-12-29";
+            rep_model.match.total_clips = 2;
+            rep_model.positive_count = 1;
+            rep_model.negative_count = 1;
+            rep_model.set_piece_count = 1;
+            rep_model.phase_counts["Attacking"] = 1;
+            rep_model.phase_counts["Set Piece"] = 1;
+            rep_model.tag_counts["Shot"] = 1;
+            rep_model.tag_counts["Corner"] = 1;
+
+            board2d::BoardDocument sample_board = board2d::BoardDocument::createDefault("st_board_1", "Corner Play");
+            sample_board.keyframes[0].caption = "Attack near post channel with decoy runner.";
+            rep_model.board2d_docs.emplace(sample_board.id, sample_board);
+
+            report::ReportItem vid_item;
+            vid_item.id = "st_vid_1";
+            vid_item.kind = report::ReportItemKind::VideoFrame;
+            vid_item.title = "Transition Press";
+            vid_item.category = "Attacking";
+            vid_item.sentiment_flag = SentimentFlag::Positive;
+            vid_item.timestamp_label = "00:01";
+            vid_item.notes = "Hybrid 3D stop-frame highlight rendered via OffscreenRenderer.";
+            vid_item.optional_qr_url = "https://replaylark.local/clip/1";
+            vid_item.timeline_ms = 1800;
+            rep_model.items.push_back(vid_item);
+
+            report::ReportItem b2d_item;
+            b2d_item.id = "st_b2d_1";
+            b2d_item.kind = report::ReportItemKind::Board2dKeyframe;
+            b2d_item.title = "Corner Play - Step 1";
+            b2d_item.category = "Set Piece";
+            b2d_item.sentiment_flag = SentimentFlag::Neutral;
+            b2d_item.timestamp_label = "00:00";
+            b2d_item.notes = sample_board.keyframes[0].caption;
+            b2d_item.optional_qr_url = "https://replaylark.local/board/1";
+            b2d_item.board2d_doc_id = sample_board.id;
+            b2d_item.board2d_step_index = 0;
+            rep_model.items.push_back(b2d_item);
+
+            report::PdfReportConfig pdf_cfg;
+            pdf_cfg.report_id = "self_test_pdf";
+            pdf_cfg.output_language = "en";
+            pdf_cfg.template_id = "minimalist_light";
+            pdf_cfg.layout = report::StoryboardLayout::TwoPerPage;
+            pdf_cfg.include_summary_charts = true;
+            pdf_cfg.include_qr = true;
+            pdf_cfg.assets_dir = paths.assetsDir();
+            pdf_cfg.locales_dir = paths.localesDir();
+            pdf_cfg.project_dir = temp_dir;
+
+            render::OffscreenRenderer pdf_offscreen;
+            if (pdf_offscreen.initialize(shaders, 960, 540).ok()) {
+                pdf_cfg.snapshot_options.video_frame_provider = [&](
+                    const report::ReportItem& it,
+                    int sw,
+                    int sh,
+                    std::vector<uint8_t>& out_rgba
+                ) -> bool {
+                    if (sw != 960 || sh != 540) {
+                        return false;
+                    }
+                    return pdf_offscreen.renderFrameRgba(seq, it.timeline_ms, rctx, out_rgba).ok();
+                };
+            }
+
+            const auto pdf_res = report::PdfReportWriter::generatePdf(rep_model, pdf_cfg, pdf_path, nullptr);
+            pdf_offscreen.shutdown();
+
+            bool pdf_header_ok = false;
+            size_t pdf_bytes = 0;
+            int pdf_pages = 0;
+            if (pdf_res.ok() && std::filesystem::exists(pdf_path, ec)) {
+                pdf_bytes = static_cast<size_t>(std::filesystem::file_size(pdf_path, ec));
+                pdf_pages = pdf_res.value().page_count;
+                std::ifstream pifs(pdf_path, std::ios::binary);
+                char magic[5] = {};
+                if (pifs.read(magic, 5)) {
+                    pdf_header_ok = (std::string(magic, 5) == "%PDF-");
+                }
+            }
+            reportCheck(
+                "a4_pdf_report_export",
+                pdf_res.ok() && pdf_header_ok && pdf_bytes > 8192 && pdf_pages >= 3,
+                pdf_res.ok()
+                    ? ("pages=" + std::to_string(pdf_pages) + " bytes=" + std::to_string(pdf_bytes))
+                    : pdf_res.error().message
             );
 
             shaders.clear();
