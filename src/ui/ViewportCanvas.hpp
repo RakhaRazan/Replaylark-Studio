@@ -8,9 +8,15 @@
 #include "media/ProxyGenerator.hpp"
 #include "media/ThumbnailStripGen.hpp"
 #include "media/VideoDecoder.hpp"
+#include "render/FrameCompositor.hpp"
 #include "render/GlContextManager.hpp"
 #include "render/ShaderLibrary.hpp"
+#include "telestration/SceneGraph.hpp"
+#include "telestration/SnappingGuides.hpp"
+#include "ui/DrawingToolbar.hpp"
 #include "ui/ThemeManager.hpp"
+#include "vision/HomographySolver.hpp"
+#include "vision/PitchModel.hpp"
 
 #include <glad/glad.h>
 
@@ -21,6 +27,35 @@
 #include <string>
 
 namespace replaylark {
+
+struct TelestrationOverlayState {
+    telestration::SceneGraph* scene_graph = nullptr;
+    DrawingTool active_tool = DrawingTool::Select;
+    std::string* selected_object_id = nullptr;
+    UnitSystem unit_system = UnitSystem::Metric;
+
+    // Calibration state
+    bool* is_calibrating = nullptr;
+    vision::PitchModel* pitch_model = nullptr;
+    std::vector<vision::PointCorrespondence>* calib_points = nullptr;
+    bool* has_homography = nullptr;
+    Mat3x3* H_img_to_pitch = nullptr;
+    Mat3x3* H_pitch_to_img = nullptr;
+    std::function<std::optional<Vec2>(const std::string&)> entity_foot_resolver;
+
+    // Callbacks (for CommandStack undo/redo + ProjectDatabase persistence)
+    std::function<void(telestration::GraphicObjectType, Vec2, Vec2)> on_create_object;
+    std::function<void(const std::string&, Vec2)> on_move_object_delta;
+    std::function<void()> on_scene_committed;
+    std::function<void(const std::string&)> on_duplicate_object;
+    std::function<void(const std::string&)> on_delete_object;
+    std::function<void(const std::string&)> on_correct_position;
+    std::function<void(const std::string&, bool)> on_toggle_manual_mode;
+    std::function<void(const std::string&)> on_save_as_state;
+    std::function<void()> on_auto_detect_pitch;
+    std::function<void()> on_calibration_changed;
+    std::function<void(const std::string&)> on_switch_pitch_blueprint;
+};
 
 // 60 FPS GPU-accelerated video viewport with rotating PBO uploads, YUV-to-RGB FBO pass,
 // WASAPI audio sync, and localized transport controls.
@@ -63,7 +98,8 @@ public:
         const ThemeManager& theme,
         const LocalizationManager& i18n,
         const std::function<void()>& on_open_video_requested,
-        bool* show_lineup_overlay = nullptr
+        bool* show_lineup_overlay = nullptr,
+        TelestrationOverlayState* telestration = nullptr
     );
 
     // Playback controls.
@@ -80,6 +116,9 @@ public:
     bool isShaderAndFboReady() const noexcept {
         return yuv_shader_ != nullptr && yuv_shader_->valid() && fbo_ != 0 && rgba_tex_ != 0;
     }
+    bool isCompositorReady() const noexcept { return compositor_.isInitialized(); }
+    int videoFrameWidth() const noexcept { return fbo_w_; }
+    int videoFrameHeight() const noexcept { return fbo_h_; }
 
     TimecodeMs currentTimeMs() const noexcept { return current_time_ms_; }
     TimecodeMs durationMs() const noexcept { return duration_ms_; }
@@ -116,9 +155,27 @@ private:
     );
     void handleKeyboardShortcuts();
     void releaseVideoGlResources() noexcept;
+    void renderTelestrationOverlay(
+        const ThemeManager& theme,
+        const LocalizationManager& i18n,
+        const ImVec2& img_min,
+        const ImVec2& img_size,
+        TelestrationOverlayState& tele
+    );
 
     const GlShaderProgram* yuv_shader_ = nullptr;
+    FrameCompositor compositor_;
     GLuint quad_vao_ = 0;
+
+    // Interactive canvas drag & calibration state
+    bool is_dragging_object_ = false;
+    bool is_creating_drag_ = false;
+    Vec2 drag_start_video_px_{};
+    Vec2 drag_last_video_px_{};
+    std::vector<telestration::SnapGuideLine> active_snap_guides_;
+    bool pending_calib_video_pt_ = false;
+    Vec2 pending_calib_px_{};
+    std::string context_menu_obj_id_;
 
     // Pooled YUV textures.
     GLuint tex_y_ = 0;

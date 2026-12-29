@@ -101,6 +101,12 @@ void SettingsManager::validate() {
     if (!isInSet(settings_.default_backend, {"classical_opencv", "directml_onnx"})) {
         settings_.default_backend = "classical_opencv";
     }
+    if (!isInSet(settings_.default_tracker_algo, {"classical_csrt", "classical_kcf", "directml_onnx"})) {
+        settings_.default_tracker_algo = "classical_kcf";
+    }
+    if (!isInSet(settings_.default_pitch_blueprint, {"fifa_105x68", "futsal_40x20"})) {
+        settings_.default_pitch_blueprint = "fifa_105x68";
+    }
     if (settings_.models_dir_rel.empty()) {
         settings_.models_dir_rel = "./models/";
     }
@@ -217,6 +223,9 @@ Result<void> SettingsManager::load(const std::filesystem::path& path) {
     if (root.contains("tracking") && root["tracking"].is_object()) {
         const auto& t = root["tracking"];
         settings_.default_backend = readOr<std::string>(t, "default_backend", settings_.default_backend);
+        settings_.default_tracker_algo = readOr<std::string>(t, "default_tracker_algo", settings_.default_tracker_algo);
+        settings_.default_pitch_blueprint = readOr<std::string>(t, "default_pitch_blueprint", settings_.default_pitch_blueprint);
+        settings_.default_turf_keying = readOr<bool>(t, "default_turf_keying", settings_.default_turf_keying);
         settings_.enable_directml_onnx = readOr<bool>(t, "enable_directml_onnx", settings_.enable_directml_onnx);
         settings_.models_dir_rel = readOr<std::string>(t, "models_dir_rel", settings_.models_dir_rel);
     }
@@ -289,6 +298,9 @@ Result<void> SettingsManager::save(const std::filesystem::path& path) const {
         }},
         {"tracking", {
             {"default_backend", s.default_backend},
+            {"default_tracker_algo", s.default_tracker_algo},
+            {"default_pitch_blueprint", s.default_pitch_blueprint},
+            {"default_turf_keying", s.default_turf_keying},
             {"enable_directml_onnx", s.enable_directml_onnx},
             {"models_dir_rel", s.models_dir_rel}
         }},

@@ -63,6 +63,11 @@ Result<void> ViewportCanvas::initialize(ShaderLibrary& shaders) {
         return fbo_res;
     }
 
+    const auto comp_res = compositor_.initialize(shaders);
+    if (!comp_res.ok()) {
+        Logger::warn("ViewportCanvas: FrameCompositor init warning: {}", comp_res.error().message);
+    }
+
     (void)audio_engine_.initialize();
     initialized_ = true;
     return Result<void>::success();
@@ -89,6 +94,7 @@ void ViewportCanvas::releaseVideoGlResources() noexcept {
 void ViewportCanvas::shutdown() noexcept {
     closeVideo();
     audio_engine_.shutdown();
+    compositor_.shutdown();
 
     releaseVideoGlResources();
 
@@ -747,7 +753,8 @@ void ViewportCanvas::render(
     const ThemeManager& theme,
     const LocalizationManager& i18n,
     const std::function<void()>& on_open_video_requested,
-    bool* show_lineup_overlay
+    bool* show_lineup_overlay,
+    TelestrationOverlayState* telestration
 ) {
     const ThemePalette& pal = theme.palette();
     const ImVec2 avail = ImGui::GetContentRegionAvail();
@@ -824,10 +831,57 @@ void ViewportCanvas::render(
         const float pad_x = std::max(0.0f, (area.x - draw_w) * 0.5f);
         const float pad_y = std::max(0.0f, (area.y - draw_h) * 0.5f);
         ImGui::SetCursorPos(ImVec2(pad_x, pad_y));
+        const ImVec2 img_screen_min = ImGui::GetCursorScreenPos();
 
-        const ImTextureID tex_id = static_cast<ImTextureID>(static_cast<uintptr_t>(rgba_tex_));
+        GLuint display_tex = rgba_tex_;
+        if (telestration != nullptr &&
+            telestration->scene_graph != nullptr &&
+            compositor_.isInitialized() &&
+            rgba_tex_ != 0 && fbo_w_ > 0 && fbo_h_ > 0) {
+            CompositorVideoInput vid_in;
+            vid_in.width = fbo_w_;
+            vid_in.height = fbo_h_;
+            vid_in.existing_rgb_tex = rgba_tex_;
+
+            telestration::EvaluationContext eval_ctx;
+            eval_ctx.scene_mode = telestration->scene_graph->scene().mode;
+            eval_ctx.video_width = fbo_w_;
+            eval_ctx.video_height = fbo_h_;
+            const bool has_h = (telestration->has_homography != nullptr && *telestration->has_homography);
+            eval_ctx.H_img_to_pitch = has_h ? telestration->H_img_to_pitch : nullptr;
+            eval_ctx.H_pitch_to_img = has_h ? telestration->H_pitch_to_img : nullptr;
+            eval_ctx.pitch = telestration->pitch_model;
+            eval_ctx.unit_system = telestration->unit_system;
+            eval_ctx.entity_foot_resolver = telestration->entity_foot_resolver;
+
+            CompositorOptions opts;
+            opts.turf_keying_enabled = telestration->scene_graph->scene().turf_key_enabled;
+            opts.turf_params = telestration->scene_graph->scene().turf_params;
+
+            const auto comp_res = compositor_.renderFrame(
+                vid_in,
+                telestration->scene_graph,
+                current_time_ms_,
+                eval_ctx,
+                opts
+            );
+            if (comp_res.ok() && compositor_.outputTextureId() != 0) {
+                display_tex = compositor_.outputTextureId();
+            }
+        }
+
+        const ImTextureID tex_id = static_cast<ImTextureID>(static_cast<uintptr_t>(display_tex));
         ImGui::Image(tex_id, ImVec2(draw_w, draw_h), ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f));
-        if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
+
+        if (telestration != nullptr) {
+            renderTelestrationOverlay(
+                theme,
+                i18n,
+                img_screen_min,
+                ImVec2(draw_w, draw_h),
+                *telestration
+            );
+        } else if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
             togglePlayPause();
         }
     }
@@ -1009,6 +1063,339 @@ void ViewportCanvas::render(
     ImGui::EndChild();
     ImGui::PopStyleVar();
     ImGui::PopStyleColor();
+}
+
+void ViewportCanvas::renderTelestrationOverlay(
+    const ThemeManager& theme,
+    const LocalizationManager& i18n,
+    const ImVec2& img_min,
+    const ImVec2& img_size,
+    TelestrationOverlayState& tele
+) {
+    if (tele.scene_graph == nullptr || img_size.x <= 1.0f || img_size.y <= 1.0f) {
+        return;
+    }
+
+    const ThemePalette& pal = theme.palette();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float vid_w = static_cast<float>(std::max(1, fbo_w_));
+    const float vid_h = static_cast<float>(std::max(1, fbo_h_));
+
+    auto videoToScreen = [&](Vec2 vpx) -> ImVec2 {
+        return ImVec2(
+            img_min.x + (vpx.x / vid_w) * img_size.x,
+            img_min.y + (vpx.y / vid_h) * img_size.y
+        );
+    };
+    auto screenToVideo = [&](const ImVec2& spx) -> Vec2 {
+        return Vec2{
+            ((spx.x - img_min.x) / img_size.x) * vid_w,
+            ((spx.y - img_min.y) / img_size.y) * vid_h
+        };
+    };
+
+    const bool has_h = (tele.has_homography != nullptr && *tele.has_homography &&
+                        tele.H_img_to_pitch != nullptr && tele.H_pitch_to_img != nullptr);
+    const bool calibrating = (tele.is_calibrating != nullptr && *tele.is_calibrating);
+
+    telestration::EvaluationContext eval_ctx;
+    eval_ctx.scene_mode = tele.scene_graph->scene().mode;
+    eval_ctx.video_width = static_cast<int>(vid_w);
+    eval_ctx.video_height = static_cast<int>(vid_h);
+    eval_ctx.H_img_to_pitch = has_h ? tele.H_img_to_pitch : nullptr;
+    eval_ctx.H_pitch_to_img = has_h ? tele.H_pitch_to_img : nullptr;
+    eval_ctx.pitch = tele.pitch_model;
+    eval_ctx.unit_system = tele.unit_system;
+    eval_ctx.entity_foot_resolver = tele.entity_foot_resolver;
+
+    // 1. Draw crisp screen-space vector text labels (Ruler distances, PlayerRing badges, TextCallouts).
+    const auto render_cmds = tele.scene_graph->buildRenderList(current_time_ms_, eval_ctx);
+    for (const auto& cmd : render_cmds) {
+        if (cmd.overlay_text.empty()) {
+            continue;
+        }
+        const ImVec2 pos = videoToScreen(cmd.overlay_anchor_px);
+        const ImVec2 txt_sz = ImGui::CalcTextSize(cmd.overlay_text.c_str());
+        const ImVec2 box_min(pos.x - txt_sz.x * 0.5f - 6.0f, pos.y - txt_sz.y * 0.5f - 3.0f);
+        const ImVec2 box_max(pos.x + txt_sz.x * 0.5f + 6.0f, pos.y + txt_sz.y * 0.5f + 3.0f);
+        ImVec4 bg_col = pal.panel;
+        bg_col.w = 0.85f * cmd.opacity;
+        ImVec4 txt_col = pal.ink;
+        txt_col.w = cmd.opacity;
+        dl->AddRectFilled(box_min, box_max, ThemePalette::toU32(bg_col), 4.0f);
+        dl->AddRect(box_min, box_max, ThemePalette::toU32(pal.hairline), 4.0f, 0, 1.0f);
+        dl->AddText(ImVec2(box_min.x + 6.0f, box_min.y + 3.0f), ThemePalette::toU32(txt_col), cmd.overlay_text.c_str());
+    }
+
+    // 2. Highlight selected object bounding box.
+    if (!calibrating && tele.selected_object_id != nullptr && !tele.selected_object_id->empty()) {
+        if (const auto* sel = tele.scene_graph->findObject(*tele.selected_object_id)) {
+            const RectF b = sel->screenBounds(eval_ctx);
+            const ImVec2 p0 = videoToScreen(Vec2{b.x, b.y});
+            const ImVec2 p1 = videoToScreen(Vec2{b.x + b.w, b.y + b.h});
+            dl->AddRect(p0, p1, ThemePalette::toU32(pal.accent), 2.0f, 0, 1.8f);
+        }
+    }
+
+    // 3. Draw active SnappingGuides hairlines while dragging.
+    for (const auto& g : active_snap_guides_) {
+        if (g.vertical) {
+            const float sx = videoToScreen(Vec2{g.coord_px, 0.0f}).x;
+            dl->AddLine(ImVec2(sx, img_min.y), ImVec2(sx, img_min.y + img_size.y), ThemePalette::toU32(pal.lark_pink), 1.2f);
+        } else {
+            const float sy = videoToScreen(Vec2{0.0f, g.coord_px}).y;
+            dl->AddLine(ImVec2(img_min.x, sy), ImVec2(img_min.x + img_size.x, sy), ThemePalette::toU32(pal.lark_pink), 1.2f);
+        }
+    }
+
+    // 4. Interactive Pitch Calibration Mode: verification grid + mini pitch blueprint corner card.
+    if (calibrating && tele.pitch_model != nullptr && tele.calib_points != nullptr) {
+        // Draw faint perspective verification grid over the grass when H is valid.
+        if (has_h) {
+            ImVec4 grid_col = pal.pitch_lines;
+            grid_col.w = 0.35f;
+            const ImU32 grid_u32 = ThemePalette::toU32(grid_col);
+            const float L = tele.pitch_model->lengthMeters();
+            const float W = tele.pitch_model->widthMeters();
+            auto drawGridLine = [&](float x0, float y0, float x1, float y1) {
+                const auto a = vision::HomographySolver::pitchToImage(*tele.H_pitch_to_img, Vec2{x0, y0});
+                const auto b = vision::HomographySolver::pitchToImage(*tele.H_pitch_to_img, Vec2{x1, y1});
+                if (a && b) {
+                    dl->AddLine(videoToScreen(*a), videoToScreen(*b), grid_u32, 1.2f);
+                }
+            };
+            drawGridLine(0.0f, 0.0f, L, 0.0f);
+            drawGridLine(L, 0.0f, L, W);
+            drawGridLine(L, W, 0.0f, W);
+            drawGridLine(0.0f, W, 0.0f, 0.0f);
+            drawGridLine(L * 0.5f, 0.0f, L * 0.5f, W);
+            for (int gx = 1; gx < 6; ++gx) {
+                const float x = (L * static_cast<float>(gx)) / 6.0f;
+                drawGridLine(x, 0.0f, x, W);
+            }
+            for (int gy = 1; gy < 4; ++gy) {
+                const float y = (W * static_cast<float>(gy)) / 4.0f;
+                drawGridLine(0.0f, y, L, y);
+            }
+        }
+
+        // Draw placed calibration markers on the video canvas.
+        for (size_t i = 0; i < tele.calib_points->size(); ++i) {
+            const ImVec2 sp = videoToScreen((*tele.calib_points)[i].image_px);
+            dl->AddCircleFilled(sp, 5.5f, ThemePalette::toU32(pal.positive));
+            dl->AddCircle(sp, 7.5f, ThemePalette::toU32(pal.ink), 16, 1.4f);
+        }
+        if (pending_calib_video_pt_) {
+            const ImVec2 sp = videoToScreen(pending_calib_px_);
+            dl->AddCircleFilled(sp, 6.0f, ThemePalette::toU32(pal.warning));
+        }
+
+        // Semi-transparent mini pitch blueprint in top-right corner of the video rect.
+        const float mini_w = std::min(250.0f, img_size.x * 0.36f);
+        const float mini_h = 195.0f;
+        const ImVec2 card_pos(
+            img_min.x + img_size.x - mini_w - 10.0f,
+            img_min.y + 10.0f
+        );
+        ImGui::SetCursorScreenPos(card_pos);
+        ImVec4 card_bg = pal.panel;
+        card_bg.w = 0.90f;
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, card_bg);
+        if (ImGui::BeginChild("##PitchCalibMini", ImVec2(mini_w, mini_h), ImGuiChildFlags_Border)) {
+            ImGui::PushFont(theme.fontBold());
+            ImGui::TextUnformatted(i18n.tr("telestration.calibration_title").c_str());
+            ImGui::PopFont();
+            ImGui::TextColored(pal.muted, "%s (%zu/4)", i18n.tr("telestration.click_4_points").c_str(), tele.calib_points->size());
+
+            // Blueprint switcher (FIFA / Futsal)
+            const bool is_fifa = (tele.pitch_model->id() == "fifa_105x68");
+            if (is_fifa) pushAccentButton(pal);
+            if (ImGui::Button("FIFA##CalFifa", ImVec2(64.0f, 20.0f)) && tele.on_switch_pitch_blueprint) {
+                tele.on_switch_pitch_blueprint("fifa_105x68");
+            }
+            if (is_fifa) popAccentButton();
+            ImGui::SameLine(0.0f, 4.0f);
+            if (!is_fifa) pushAccentButton(pal);
+            if (ImGui::Button("Futsal##CalFutsal", ImVec2(64.0f, 20.0f)) && tele.on_switch_pitch_blueprint) {
+                tele.on_switch_pitch_blueprint("futsal_40x20");
+            }
+            if (!is_fifa) popAccentButton();
+
+            // Interactive mini pitch rectangle
+            const ImVec2 pitch_pos = ImGui::GetCursorScreenPos();
+            const float pw = mini_w - 20.0f;
+            const float ph = 78.0f;
+            ImDrawList* mdl = ImGui::GetWindowDrawList();
+            mdl->AddRectFilled(pitch_pos, ImVec2(pitch_pos.x + pw, pitch_pos.y + ph), ThemePalette::toU32(pal.pitch_grass), 3.0f);
+            mdl->AddRect(pitch_pos, ImVec2(pitch_pos.x + pw, pitch_pos.y + ph), ThemePalette::toU32(pal.pitch_lines), 3.0f, 0, 1.4f);
+            mdl->AddLine(ImVec2(pitch_pos.x + pw * 0.5f, pitch_pos.y), ImVec2(pitch_pos.x + pw * 0.5f, pitch_pos.y + ph), ThemePalette::toU32(pal.pitch_lines), 1.2f);
+            mdl->AddCircle(ImVec2(pitch_pos.x + pw * 0.5f, pitch_pos.y + ph * 0.5f), ph * 0.14f, ThemePalette::toU32(pal.pitch_lines), 24, 1.2f);
+
+            ImGui::InvisibleButton("##MiniPitchClick", ImVec2(pw, ph));
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Left) && pending_calib_video_pt_) {
+                const ImVec2 mp = ImGui::GetIO().MousePos;
+                const float mx = std::clamp((mp.x - pitch_pos.x) / pw, 0.0f, 1.0f) * tele.pitch_model->lengthMeters();
+                const float my = std::clamp((mp.y - pitch_pos.y) / ph, 0.0f, 1.0f) * tele.pitch_model->widthMeters();
+                tele.calib_points->push_back(vision::PointCorrespondence{pending_calib_px_, Vec2{mx, my}});
+                pending_calib_video_pt_ = false;
+                if (tele.on_calibration_changed) {
+                    tele.on_calibration_changed();
+                }
+            }
+
+            // Plot mapped points on mini pitch
+            for (const auto& c : *tele.calib_points) {
+                const float rx = (c.pitch_m.x / std::max(1.0f, tele.pitch_model->lengthMeters())) * pw;
+                const float ry = (c.pitch_m.y / std::max(1.0f, tele.pitch_model->widthMeters())) * ph;
+                mdl->AddCircleFilled(ImVec2(pitch_pos.x + rx, pitch_pos.y + ry), 3.5f, ThemePalette::toU32(pal.positive));
+            }
+
+            // Action buttons: Auto Detect | Remove Mapping | Done
+            if (ImGui::Button((i18n.tr("telestration.auto_detect") + "##CalAuto").c_str(), ImVec2(82.0f, 22.0f))) {
+                if (tele.on_auto_detect_pitch) {
+                    tele.on_auto_detect_pitch();
+                }
+            }
+            ImGui::SameLine(0.0f, 4.0f);
+            if (ImGui::Button((i18n.tr("telestration.remove_mapping") + "##CalRem").c_str(), ImVec2(78.0f, 22.0f))) {
+                tele.calib_points->clear();
+                pending_calib_video_pt_ = false;
+                if (tele.has_homography != nullptr) {
+                    *tele.has_homography = false;
+                }
+                if (tele.on_calibration_changed) {
+                    tele.on_calibration_changed();
+                }
+            }
+            ImGui::SameLine(0.0f, 4.0f);
+            pushAccentButton(pal);
+            if (ImGui::Button((i18n.tr("telestration.done") + "##CalDone").c_str(), ImVec2(56.0f, 22.0f))) {
+                *tele.is_calibrating = false;
+                pending_calib_video_pt_ = false;
+            }
+            popAccentButton();
+        }
+        ImGui::EndChild();
+        ImGui::PopStyleColor();
+
+        // Capture video point clicks outside the mini pitch card.
+        const ImVec2 mp = ImGui::GetIO().MousePos;
+        const bool in_img = mp.x >= img_min.x && mp.x <= img_min.x + img_size.x &&
+                            mp.y >= img_min.y && mp.y <= img_min.y + img_size.y;
+        const bool in_card = mp.x >= card_pos.x && mp.x <= card_pos.x + mini_w &&
+                             mp.y >= card_pos.y && mp.y <= card_pos.y + mini_h;
+        if (in_img && !in_card && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            pending_calib_px_ = screenToVideo(mp);
+            pending_calib_video_pt_ = true;
+        }
+        return;
+    }
+
+    // 5. Direct Canvas Manipulation (Select / Move / Create / Context Menu).
+    const ImVec2 mouse_pos = ImGui::GetIO().MousePos;
+    const bool mouse_in_img =
+        mouse_pos.x >= img_min.x && mouse_pos.x <= img_min.x + img_size.x &&
+        mouse_pos.y >= img_min.y && mouse_pos.y <= img_min.y + img_size.y;
+    const Vec2 mouse_video_px = screenToVideo(mouse_pos);
+
+    if (mouse_in_img && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+        if (auto* hit = tele.scene_graph->hitTest(mouse_video_px, eval_ctx, current_time_ms_)) {
+            context_menu_obj_id_ = hit->id;
+            if (tele.selected_object_id != nullptr) {
+                *tele.selected_object_id = hit->id;
+            }
+            ImGui::OpenPopup("##CanvasObjCtxMenu");
+        }
+    }
+
+    if (ImGui::BeginPopup("##CanvasObjCtxMenu")) {
+        if (ImGui::MenuItem(i18n.tr("telestration.duplicate").c_str()) && tele.on_duplicate_object) {
+            tele.on_duplicate_object(context_menu_obj_id_);
+        }
+        if (ImGui::MenuItem(i18n.tr("telestration.correct_position").c_str()) && tele.on_correct_position) {
+            tele.on_correct_position(context_menu_obj_id_);
+        }
+        if (ImGui::MenuItem(i18n.tr("telestration.manual_mode").c_str()) && tele.on_toggle_manual_mode) {
+            tele.on_toggle_manual_mode(context_menu_obj_id_, true);
+        }
+        if (ImGui::MenuItem(i18n.tr("telestration.save_as_state").c_str()) && tele.on_save_as_state) {
+            tele.on_save_as_state(context_menu_obj_id_);
+        }
+        ImGui::Separator();
+        if (ImGui::MenuItem(i18n.tr("telestration.delete_object").c_str()) && tele.on_delete_object) {
+            tele.on_delete_object(context_menu_obj_id_);
+        }
+        ImGui::EndPopup();
+    }
+
+    if (mouse_in_img && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGui::IsPopupOpen("##CanvasObjCtxMenu")) {
+        if (tele.active_tool == DrawingTool::Select) {
+            auto* hit = tele.scene_graph->hitTest(mouse_video_px, eval_ctx, current_time_ms_);
+            if (tele.selected_object_id != nullptr) {
+                *tele.selected_object_id = (hit != nullptr) ? hit->id : std::string{};
+            }
+            if (hit != nullptr) {
+                is_dragging_object_ = true;
+                drag_start_video_px_ = mouse_video_px;
+                drag_last_video_px_ = mouse_video_px;
+            }
+        } else {
+            is_creating_drag_ = true;
+            drag_start_video_px_ = mouse_video_px;
+            drag_last_video_px_ = mouse_video_px;
+        }
+    }
+
+    if (is_dragging_object_ && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+        active_snap_guides_.clear();
+        if (tele.selected_object_id != nullptr && !tele.selected_object_id->empty()) {
+            const auto siblings = tele.scene_graph->collectSiblingSnapBoxes(*tele.selected_object_id, eval_ctx);
+            const auto snap = telestration::SnappingGuides::snapPoint(mouse_video_px, vid_w, vid_h, siblings, 8.0f);
+            active_snap_guides_ = snap.guides;
+            const Vec2 target_px = snap.snapped_px;
+
+            Vec2 delta_coord{target_px.x - drag_last_video_px_.x, target_px.y - drag_last_video_px_.y};
+            if (eval_ctx.has3DHomography()) {
+                const auto p0 = eval_ctx.screenToPitch(drag_last_video_px_);
+                const auto p1 = eval_ctx.screenToPitch(target_px);
+                if (p0 && p1) {
+                    delta_coord = Vec2{p1->x - p0->x, p1->y - p0->y};
+                }
+            }
+            if (tele.on_move_object_delta && (std::abs(delta_coord.x) > 1e-4f || std::abs(delta_coord.y) > 1e-4f)) {
+                tele.on_move_object_delta(*tele.selected_object_id, delta_coord);
+            }
+            drag_last_video_px_ = target_px;
+        }
+    }
+
+    if (is_dragging_object_ && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+        is_dragging_object_ = false;
+        active_snap_guides_.clear();
+        if (tele.on_scene_committed) {
+            tele.on_scene_committed();
+        }
+    }
+
+    if (is_creating_drag_ && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+        is_creating_drag_ = false;
+        const Vec2 end_px = mouse_video_px;
+        if (tele.on_create_object) {
+            telestration::GraphicObjectType obj_type = telestration::GraphicObjectType::PlayerRing;
+            switch (tele.active_tool) {
+                case DrawingTool::PlayerRing: obj_type = telestration::GraphicObjectType::PlayerRing; break;
+                case DrawingTool::Spotlight: obj_type = telestration::GraphicObjectType::Spotlight; break;
+                case DrawingTool::ArrowPath: obj_type = telestration::GraphicObjectType::ArrowPath; break;
+                case DrawingTool::ZonePolygon: obj_type = telestration::GraphicObjectType::ZonePolygon; break;
+                case DrawingTool::RulerMeasure: obj_type = telestration::GraphicObjectType::RulerMeasure; break;
+                case DrawingTool::OffsideLine: obj_type = telestration::GraphicObjectType::OffsideLine; break;
+                case DrawingTool::ConnectedLine: obj_type = telestration::GraphicObjectType::ConnectedLine; break;
+                case DrawingTool::TextCallout: obj_type = telestration::GraphicObjectType::TextCallout; break;
+                default: break;
+            }
+            tele.on_create_object(obj_type, drag_start_video_px_, end_px);
+        }
+    }
 }
 
 } // namespace replaylark

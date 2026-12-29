@@ -39,8 +39,11 @@ struct StudioSettings {
     std::string cache_dir_rel = "./data/cache/";
     double max_cache_gb = 10.0;
 
-    // 05 Tracking & AI
+    // 04 Vision & Tracking
     std::string default_backend = "classical_opencv";
+    std::string default_tracker_algo = "classical_kcf"; // "classical_csrt" | "classical_kcf" | "directml_onnx"
+    std::string default_pitch_blueprint = "fifa_105x68"; // "fifa_105x68" | "futsal_40x20"
+    bool default_turf_keying = true;
     bool enable_directml_onnx = false;
     std::string models_dir_rel = "./models/";
 

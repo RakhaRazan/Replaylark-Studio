@@ -44,7 +44,12 @@ private:
         const HardwareCapabilities& hw,
         const std::function<void()>& on_hardware_settings_changed
     );
-    void renderTab04Vision(const ThemeManager& theme, StudioSettings& s);
+    void renderTab04Vision(
+        const ThemeManager& theme,
+        StudioSettings& s,
+        const LocalizationManager& i18n,
+        const HardwareCapabilities& hw
+    );
     void renderTab05Shortcuts(
         const ThemeManager& theme,
         SettingsManager& settings_mgr,

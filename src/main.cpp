@@ -1728,7 +1728,17 @@ int runSmokeUi(
         "tagging.shortcuts_board_header",
         "tagging.new_project_title",
         "tagging.relink_title",
-        "tagging.clear_filters"
+        "tagging.clear_filters",
+        "telestration.mode_static",
+        "telestration.mode_hybrid_3d",
+        "telestration.mode_dynamic_3d",
+        "telestration.calibrate_pitch",
+        "telestration.inspector_title",
+        "telestration.saved_states",
+        "telestration.track_player",
+        "telestration.turf_fine_tune",
+        "settings.tracking.title",
+        "settings.tracking.default_tracker"
     };
     for (const char* lang : {"id", "en"}) {
         (void)i18n.setLanguage(lang);
@@ -1748,17 +1758,33 @@ int runSmokeUi(
         if (frame == 0) {
             shell.setActiveWorkspace(WorkspaceTab::Tagging);
         } else if (frame == 6) {
+            // Workspace 2: create synthetic Hybrid 3D & Static objects + exercise DrawingToolbar & InspectorPanel
             shell.setActiveWorkspace(WorkspaceTab::VideoEditor);
+            shell.setEditorDrawMode(telestration::DrawMode::Hybrid3D);
+            shell.setEditorTurfKeying(true);
+            auto ring = std::make_unique<telestration::PlayerRingObject>();
+            ring->id = "smoke_ws2_ring";
+            shell.editorSceneGraph().addObject(std::move(ring));
+            shell.selectEditorObject("smoke_ws2_ring");
+        } else if (frame == 9) {
+            shell.setEditorDrawMode(telestration::DrawMode::Static);
+            shell.setEditorTurfKeying(false);
+            auto arrow = std::make_unique<telestration::ArrowPathObject>();
+            arrow->id = "smoke_ws2_arrow";
+            shell.editorSceneGraph().addObject(std::move(arrow));
+            shell.selectEditorObject("smoke_ws2_arrow");
         } else if (frame == 12) {
             shell.setActiveWorkspace(WorkspaceTab::Board2D);
         } else if (frame == 16) {
             shell.setActiveWorkspace(WorkspaceTab::PdfReport);
         } else if (frame == 20) {
-            // Dark -> Light, id -> en, Tagging + Lineup + Settings Tab 05 (Shortcuts & Boards)
-            shell.setActiveWorkspace(WorkspaceTab::Tagging);
+            // Dark -> Light, id -> en, Settings Tab 04 (Vision & Tracking) + Tab 05
+            shell.setActiveWorkspace(WorkspaceTab::VideoEditor);
             shell.theme().setThemeMode("light");
             (void)i18n.setLanguage("en");
             shell.theme().setLanguage("en");
+            shell.openSettingsTab(3);
+        } else if (frame == 24) {
             shell.openSettingsTab(4);
         } else if (frame == 28) {
             // Close modal & switch back Light -> Dark, en -> id

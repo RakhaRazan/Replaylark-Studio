@@ -2,6 +2,16 @@
 #include "core/Logger.hpp"
 #include "data/CodingBoardSerializer.hpp"
 #include "data/XmlInterchange.hpp"
+#include "telestration/objects/ArrowPathObject.hpp"
+#include "telestration/objects/ConnectedLineObject.hpp"
+#include "telestration/objects/OffsideLineObject.hpp"
+#include "telestration/objects/PlayerRingObject.hpp"
+#include "telestration/objects/RulerMeasureObject.hpp"
+#include "telestration/objects/SpotlightObject.hpp"
+#include "telestration/objects/TextCalloutObject.hpp"
+#include "telestration/objects/ZonePolygonObject.hpp"
+
+#include <opencv2/imgproc.hpp>
 
 #include <windows.h>
 #include <commdlg.h>
@@ -813,54 +823,156 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
     if (ImGui::Begin("##WorkspaceEditor", nullptr, kHostFlags)) {
         const float pad = 8.0f;
         const float top_h = std::max(200.0f, h - timeline_height_ - pad * 3.0f);
-        const float rail_w = 56.0f;
-        const float insp_w = 290.0f;
+        const float rail_w = DrawingToolbar::kRailWidth;
+        const float insp_w = InspectorPanel::kPanelWidth;
         const float vp_w = std::max(260.0f, w - pad * 2.0f - rail_w - insp_w - 16.0f);
 
-        // Left 56 px vertical tool rail
+        // Keyboard tool shortcut V (Select) & Ctrl+Z / Ctrl+Y Undo/Redo.
+        if (!ImGui::GetIO().WantTextInput) {
+            if (ImGui::IsKeyPressed(ImGuiKey_V)) {
+                active_tool_ = DrawingTool::Select;
+            }
+            if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z)) {
+                (void)command_stack_.undo();
+                persistEditorScene();
+            } else if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Y)) {
+                (void)command_stack_.redo();
+                persistEditorScene();
+            }
+        }
+
+        // Left 56 px vertical DrawingToolbar rail
         ImGui::BeginChild("##EditorToolRail", ImVec2(rail_w, top_h), ImGuiChildFlags_Border);
         {
-            static constexpr std::array<const char*, 3> kModes = {"2D", "H3D", "D3D"};
-            for (int m = 0; m < 3; ++m) {
-                const bool active = (draw_mode_idx_ == m);
-                ImGui::PushID(m + 300);
-                if (active) pushAccentButton(pal);
-                if (ImGui::Button(kModes[static_cast<size_t>(m)], ImVec2(38.0f, 24.0f))) {
-                    draw_mode_idx_ = m;
-                }
-                if (active) popAccentButton();
-                ImGui::PopID();
-            }
-            ImGui::Separator();
-
-            static constexpr std::array<const char*, 8> kTools = {
-                "Sel", "Rng", "Spt", "Arr", "Zon", "Rul", "Off", "Trf"
+            DrawingToolbarCallbacks tb_cb;
+            tb_cb.on_mode_changed = [this](telestration::DrawMode m) {
+                draw_mode_idx_ = static_cast<int>(m);
+                persistEditorScene();
             };
-            for (int t = 0; t < 8; ++t) {
-                const bool active = (active_tool_idx_ == t);
-                ImGui::PushID(t + 400);
-                if (active) pushAccentButton(pal);
-                if (ImGui::Button(kTools[static_cast<size_t>(t)], ImVec2(38.0f, 28.0f))) {
-                    active_tool_idx_ = t;
+            tb_cb.on_toggle_calibration = [this]() {
+                is_calibrating_pitch_ = !is_calibrating_pitch_;
+                if (is_calibrating_pitch_) {
+                    active_tool_ = DrawingTool::Select;
                 }
-                if (active) popAccentButton();
-                ImGui::PopID();
-            }
+            };
+            tb_cb.on_toggle_turf_keying = [this](bool /*enabled*/) {
+                persistEditorScene();
+            };
+
+            const int64_t clip_dur_ms = viewport_.hasVideo() ? viewport_.durationMs() : 0;
+            drawing_toolbar_.render(
+                theme_,
+                *i18n_,
+                editor_scene_graph_.scene().mode,
+                active_tool_,
+                has_editor_homography_,
+                is_calibrating_pitch_,
+                editor_scene_graph_.scene().turf_key_enabled,
+                clip_dur_ms,
+                tb_cb
+            );
         }
         ImGui::EndChild();
 
         ImGui::SameLine(0.0f, 8.0f);
 
-        // Center neutral video canvas (shared ViewportCanvas with Workspace 1)
+        // Center neutral video canvas (4-pass FrameCompositor + Interactive Calibration & Drawing)
         ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.canvas);
         ImGui::BeginChild("##EditorCanvas", ImVec2(vp_w, top_h), ImGuiChildFlags_Border);
         {
-            const char* mode_names[] = {"Static", "Hybrid 3D", "Dynamic 3D"};
-            ImGui::TextColored(pal.muted, "Telestration Canvas  |  Mode: %s  |  OpenGL 3.3 Core", mode_names[draw_mode_idx_]);
-            ImGui::Separator();
-            viewport_.render(theme_, *i18n_, [this]() {
-                promptOpenVideoDialog();
-            });
+            const int64_t clip_dur_ms = viewport_.hasVideo() ? viewport_.durationMs() : 0;
+            if (drawing_toolbar_.shouldShowLongClipBanner(editor_scene_graph_.scene().mode, clip_dur_ms)) {
+                ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.card);
+                if (ImGui::BeginChild("##LongClipTipBanner", ImVec2(-1.0f, 32.0f), ImGuiChildFlags_Border)) {
+                    ImGui::TextColored(pal.warning, "%s", i18n_->tr("telestration.dynamic_long_clip_tip").c_str());
+                    ImGui::SameLine(ImGui::GetContentRegionAvail().x - 24.0f);
+                    if (ImGui::SmallButton("X##DismissTip")) {
+                        drawing_toolbar_.dismissLongClipBanner();
+                    }
+                }
+                ImGui::EndChild();
+                ImGui::PopStyleColor();
+            }
+
+            TelestrationOverlayState tele;
+            tele.scene_graph = &editor_scene_graph_;
+            tele.active_tool = active_tool_;
+            tele.selected_object_id = &selected_editor_obj_id_;
+            tele.unit_system = settings_mgr_->settings().unitSystemEnum();
+            tele.is_calibrating = &is_calibrating_pitch_;
+            tele.pitch_model = &editor_pitch_model_;
+            tele.calib_points = &calib_points_;
+            tele.has_homography = &has_editor_homography_;
+            tele.H_img_to_pitch = &editor_H_img_to_pitch_;
+            tele.H_pitch_to_img = &editor_H_pitch_to_img_;
+            tele.entity_foot_resolver = [this](const std::string& ent_id) -> std::optional<Vec2> {
+                const auto it = entity_tracks_.find(ent_id);
+                if (it == entity_tracks_.end() || it->second.isDetached()) {
+                    return std::nullopt;
+                }
+                const int64_t f_idx = static_cast<int64_t>(
+                    (static_cast<double>(viewport_.currentTimeMs()) * std::max(1.0, viewport_.videoFps())) / 1000.0
+                );
+                return it->second.sampleEntityPosition(f_idx);
+            };
+            tele.on_create_object = [this](telestration::GraphicObjectType t, Vec2 s_px, Vec2 e_px) {
+                createEditorObjectCommand(t, s_px, e_px);
+            };
+            tele.on_move_object_delta = [this](const std::string& id, Vec2 delta) {
+                if (auto* obj = editor_scene_graph_.findObject(id)) {
+                    obj->offsetPosition(delta);
+                }
+            };
+            tele.on_scene_committed = [this]() { persistEditorScene(); };
+            tele.on_duplicate_object = [this](const std::string& id) { duplicateEditorObjectCommand(id); };
+            tele.on_delete_object = [this](const std::string& id) { deleteEditorObjectCommand(id); };
+            tele.on_correct_position = [this](const std::string& id) {
+                if (auto* obj = editor_scene_graph_.findObject(id)) {
+                    const int64_t f_idx = static_cast<int64_t>(
+                        (static_cast<double>(viewport_.currentTimeMs()) * std::max(1.0, viewport_.videoFps())) / 1000.0
+                    );
+                    if (!obj->linked_entity_id.empty()) {
+                        auto& ed = entity_tracks_[obj->linked_entity_id];
+                        const auto cur = ed.sampleEntityPosition(f_idx).value_or(Vec2{640.0f, 360.0f});
+                        ed.correctPosition(f_idx, cur, std::nullopt, viewport_.currentTimeMs());
+                    }
+                    showToast(i18n_->tr("telestration.correct_position"));
+                }
+            };
+            tele.on_toggle_manual_mode = [this](const std::string& id, bool enabled) {
+                if (auto* obj = editor_scene_graph_.findObject(id)) {
+                    if (enabled) {
+                        if (!obj->linked_entity_id.empty()) {
+                            entity_tracks_[obj->linked_entity_id].forgetPlayer();
+                        }
+                        obj->linked_entity_id.clear();
+                    }
+                    persistEditorScene();
+                }
+            };
+            tele.on_save_as_state = [this](const std::string& id) {
+                if (const auto* obj = editor_scene_graph_.findObject(id)) {
+                    const std::string t_str = telestration::objectTypeToString(obj->object_type);
+                    GraphicStatePreset p;
+                    p.preset_id = t_str + "_quick_" + id;
+                    p.name = "Saved " + t_str;
+                    p.object_type = t_str;
+                    p.style = obj->style.toJson();
+                    (void)state_store_.saveState(p);
+                    showToast(i18n_->tr("telestration.save_as_state"));
+                }
+            };
+            tele.on_auto_detect_pitch = [this]() { autoDetectEditorPitch(); };
+            tele.on_calibration_changed = [this]() { recomputeEditorHomography(); };
+            tele.on_switch_pitch_blueprint = [this](const std::string& bp_id) { switchEditorPitchBlueprint(bp_id); };
+
+            viewport_.render(
+                theme_,
+                *i18n_,
+                [this]() { promptOpenVideoDialog(); },
+                nullptr,
+                &tele
+            );
         }
         ImGui::EndChild();
         ImGui::PopStyleColor();
@@ -870,26 +982,64 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
         // Right 290 px Object Inspector & Saved States
         ImGui::BeginChild("##EditorInspector", ImVec2(insp_w, top_h), ImGuiChildFlags_Border);
         {
-            ImGui::PushFont(theme_.fontBold());
-            ImGui::TextUnformatted("Object Inspector & Saved States");
-            ImGui::PopFont();
-            ImGui::Separator();
-            ImGui::TextColored(pal.muted, "Reusable Drawing States:");
-
-            static constexpr std::array<const char*, 6> kStateKeys = {
-                "player_ring", "spotlight", "arrow_path",
-                "zone_polygon", "ruler_measure", "offside_line"
+            InspectorCallbacks insp_cb;
+            insp_cb.on_scene_modified = [this]() { persistEditorScene(); };
+            insp_cb.on_duplicate_object = [this](const std::string& id) { duplicateEditorObjectCommand(id); };
+            insp_cb.on_delete_object = [this](const std::string& id) { deleteEditorObjectCommand(id); };
+            insp_cb.on_start_player_tracking = [this](const std::string& id) {
+                if (auto* obj = editor_scene_graph_.findObject(id)) {
+                    if (obj->linked_entity_id.empty()) {
+                        obj->linked_entity_id = "ent_" + obj->id;
+                    }
+                    tracking_ui_state_.is_tracking_async = false;
+                    tracking_ui_state_.progress = 1.0f;
+                    tracking_ui_state_.status_text = "0 MB VRAM Classical KCF Ready";
+                    showToast(i18n_->tr("telestration.track_player"));
+                    persistEditorScene();
+                }
             };
-            for (const char* key : kStateKeys) {
-                auto def = state_store_.getDefaultState(key);
-                ImGui::BulletText("%s (%s)", key, def.ok() ? "ready" : "default");
-            }
+            insp_cb.on_cancel_player_tracking = [this]() {
+                tracking_ui_state_.is_tracking_async = false;
+                tracking_ui_state_.progress = 0.0f;
+            };
+            insp_cb.on_correct_player_position = [this](const std::string& id) {
+                if (auto* obj = editor_scene_graph_.findObject(id)) {
+                    const int64_t f_idx = static_cast<int64_t>(
+                        (static_cast<double>(viewport_.currentTimeMs()) * std::max(1.0, viewport_.videoFps())) / 1000.0
+                    );
+                    if (!obj->linked_entity_id.empty()) {
+                        auto& ed = entity_tracks_[obj->linked_entity_id];
+                        const auto cur = ed.sampleEntityPosition(f_idx).value_or(Vec2{640.0f, 360.0f});
+                        ed.correctPosition(f_idx, cur, std::nullopt, viewport_.currentTimeMs());
+                    }
+                    showToast(i18n_->tr("telestration.correct_position"));
+                }
+            };
+            insp_cb.on_toggle_manual_mode = [this](const std::string& id, bool enabled) {
+                if (auto* obj = editor_scene_graph_.findObject(id)) {
+                    if (enabled && !obj->linked_entity_id.empty()) {
+                        entity_tracks_[obj->linked_entity_id].forgetPlayer();
+                    }
+                    persistEditorScene();
+                }
+            };
+            insp_cb.on_auto_sample_grass = [this]() { autoSampleEditorTurf(); };
+
+            inspector_panel_.render(
+                theme_,
+                *i18n_,
+                editor_scene_graph_,
+                state_store_,
+                selected_editor_obj_id_,
+                tracking_ui_state_,
+                insp_cb
+            );
         }
         ImGui::EndChild();
 
         ImGui::Spacing();
 
-        // Bottom resizable 210 px Multi-Track Timeline strip
+        // Bottom Multi-Track Timeline strip
         ImGui::BeginChild("##EditorTimeline", ImVec2(w - pad * 2.0f, timeline_height_), ImGuiChildFlags_Border);
         {
             ImGui::PushFont(theme_.fontBold());
@@ -904,7 +1054,7 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
             const char* tracks[] = {"V1  Match Video", "G1  Telestration & Stop-Frames", "B1  2D Board Clips"};
             for (const char* tr : tracks) {
                 ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.card);
-                ImGui::BeginChild(tr, ImVec2(0.0f, 42.0f), ImGuiChildFlags_Border);
+                ImGui::BeginChild(tr, ImVec2(0.0f, 36.0f), ImGuiChildFlags_Border);
                 ImGui::TextColored(pal.muted, "%s", tr);
                 ImGui::EndChild();
                 ImGui::PopStyleColor();
@@ -1614,6 +1764,307 @@ void AppShell::promptExportInterchange(bool is_xml, bool selected_only) {
     } else {
         showToast(res.error().message, false);
     }
+}
+
+namespace {
+
+class AddGraphicObjectCommand final : public ICommand {
+public:
+    AddGraphicObjectCommand(
+        telestration::SceneGraph& sg,
+        std::string& selected_id,
+        nlohmann::json obj_json
+    ) : sg_(sg), selected_id_(selected_id), obj_json_(std::move(obj_json)) {}
+
+    void execute() override {
+        if (auto obj = telestration::GraphicObject::fromJson(obj_json_)) {
+            const std::string id = obj->id;
+            sg_.addObject(std::move(obj));
+            selected_id_ = id;
+        }
+    }
+
+    void undo() override {
+        const std::string id = obj_json_.value("id", std::string{});
+        (void)sg_.removeObject(id);
+        if (selected_id_ == id) {
+            selected_id_.clear();
+        }
+    }
+
+    std::string label() const override { return "Add Graphic Object"; }
+
+private:
+    telestration::SceneGraph& sg_;
+    std::string& selected_id_;
+    nlohmann::json obj_json_;
+};
+
+class DeleteGraphicObjectCommand final : public ICommand {
+public:
+    DeleteGraphicObjectCommand(
+        telestration::SceneGraph& sg,
+        std::string& selected_id,
+        nlohmann::json obj_json
+    ) : sg_(sg), selected_id_(selected_id), obj_json_(std::move(obj_json)) {}
+
+    void execute() override {
+        const std::string id = obj_json_.value("id", std::string{});
+        (void)sg_.removeObject(id);
+        if (selected_id_ == id) {
+            selected_id_.clear();
+        }
+    }
+
+    void undo() override {
+        if (auto obj = telestration::GraphicObject::fromJson(obj_json_)) {
+            const std::string id = obj->id;
+            sg_.addObject(std::move(obj));
+            selected_id_ = id;
+        }
+    }
+
+    std::string label() const override { return "Delete Graphic Object"; }
+
+private:
+    telestration::SceneGraph& sg_;
+    std::string& selected_id_;
+    nlohmann::json obj_json_;
+};
+
+} // namespace
+
+void AppShell::createEditorObjectCommand(
+    telestration::GraphicObjectType type,
+    Vec2 start_px,
+    Vec2 end_px
+) {
+    const bool use_3d = (editor_scene_graph_.scene().mode != telestration::DrawMode::Static) &&
+                        has_editor_homography_;
+    auto toCoord = [&](Vec2 px) -> Vec2 {
+        if (use_3d) {
+            const auto p = vision::HomographySolver::imageToPitch(editor_H_img_to_pitch_, px);
+            if (p.has_value()) {
+                return *p;
+            }
+        }
+        return px;
+    };
+
+    const Vec2 a = toCoord(start_px);
+    const Vec2 b = toCoord(end_px);
+    const std::string new_id = "gobj_" + std::to_string(next_editor_obj_counter_++);
+    const int64_t t_ms = std::max<int64_t>(0, viewport_.currentTimeMs());
+
+    std::unique_ptr<telestration::GraphicObject> obj;
+    switch (type) {
+        case telestration::GraphicObjectType::PlayerRing: {
+            auto r = std::make_unique<telestration::PlayerRingObject>();
+            r->center = a;
+            obj = std::move(r);
+            break;
+        }
+        case telestration::GraphicObjectType::Spotlight: {
+            auto s = std::make_unique<telestration::SpotlightObject>();
+            s->center = a;
+            obj = std::move(s);
+            break;
+        }
+        case telestration::GraphicObjectType::ArrowPath: {
+            auto ar = std::make_unique<telestration::ArrowPathObject>();
+            ar->start_pt = a;
+            ar->end_pt = (std::hypot(b.x - a.x, b.y - a.y) > 0.5f) ? b : Vec2{a.x + (use_3d ? 10.0f : 90.0f), a.y};
+            obj = std::move(ar);
+            break;
+        }
+        case telestration::GraphicObjectType::ZonePolygon: {
+            auto z = std::make_unique<telestration::ZonePolygonObject>();
+            const float dx = std::max(use_3d ? 6.0f : 60.0f, std::abs(b.x - a.x));
+            const float dy = std::max(use_3d ? 4.0f : 40.0f, std::abs(b.y - a.y));
+            z->points = {
+                a,
+                Vec2{a.x + dx, a.y},
+                Vec2{a.x + dx, a.y + dy},
+                Vec2{a.x, a.y + dy}
+            };
+            obj = std::move(z);
+            break;
+        }
+        case telestration::GraphicObjectType::RulerMeasure: {
+            auto rl = std::make_unique<telestration::RulerMeasureObject>();
+            rl->point_a = a;
+            rl->point_b = (std::hypot(b.x - a.x, b.y - a.y) > 0.5f) ? b : Vec2{a.x + (use_3d ? 12.0f : 110.0f), a.y};
+            obj = std::move(rl);
+            break;
+        }
+        case telestration::GraphicObjectType::OffsideLine: {
+            auto of = std::make_unique<telestration::OffsideLineObject>();
+            of->defender_x_m = a.x;
+            of->manual_mode = true;
+            obj = std::move(of);
+            break;
+        }
+        case telestration::GraphicObjectType::ConnectedLine: {
+            auto cl = std::make_unique<telestration::ConnectedLineObject>();
+            const float step = use_3d ? 8.0f : 70.0f;
+            cl->nodes = {
+                {a, ""},
+                {Vec2{a.x, a.y + step}, ""},
+                {Vec2{a.x, a.y + step * 2.0f}, ""}
+            };
+            obj = std::move(cl);
+            break;
+        }
+        case telestration::GraphicObjectType::TextCallout: {
+            auto tc = std::make_unique<telestration::TextCalloutObject>();
+            tc->position_px = start_px;
+            obj = std::move(tc);
+            break;
+        }
+    }
+
+    if (!obj) {
+        return;
+    }
+    obj->id = new_id;
+    obj->start_offset_ms = t_ms;
+    obj->duration_ms = 4000;
+    obj->z_order = static_cast<int>(editor_scene_graph_.objects().size());
+
+    const std::string t_str = telestration::objectTypeToString(type);
+    if (StatePresetStore::isValidObjectType(t_str)) {
+        const auto def_st = state_store_.getDefaultState(t_str);
+        if (def_st.ok()) {
+            obj->applyStyleJson(def_st.value());
+        }
+    }
+
+    command_stack_.pushAndExecute(
+        std::make_unique<AddGraphicObjectCommand>(editor_scene_graph_, selected_editor_obj_id_, obj->toJson())
+    );
+    active_tool_ = DrawingTool::Select;
+    persistEditorScene();
+}
+
+void AppShell::deleteEditorObjectCommand(const std::string& obj_id) {
+    const auto* existing = editor_scene_graph_.findObject(obj_id);
+    if (existing == nullptr) {
+        return;
+    }
+    command_stack_.pushAndExecute(
+        std::make_unique<DeleteGraphicObjectCommand>(editor_scene_graph_, selected_editor_obj_id_, existing->toJson())
+    );
+    persistEditorScene();
+}
+
+void AppShell::duplicateEditorObjectCommand(const std::string& obj_id) {
+    const auto* src = editor_scene_graph_.findObject(obj_id);
+    if (src == nullptr) {
+        return;
+    }
+    const std::string dup_id = "gobj_" + std::to_string(next_editor_obj_counter_++);
+    auto copy = src->clone(dup_id);
+    if (!copy) {
+        return;
+    }
+    const bool use_3d = (editor_scene_graph_.scene().mode != telestration::DrawMode::Static) &&
+                        has_editor_homography_;
+    copy->offsetPosition(use_3d ? Vec2{2.0f, 2.0f} : Vec2{24.0f, 24.0f});
+    copy->z_order = src->z_order + 1;
+
+    command_stack_.pushAndExecute(
+        std::make_unique<AddGraphicObjectCommand>(editor_scene_graph_, selected_editor_obj_id_, copy->toJson())
+    );
+    persistEditorScene();
+}
+
+void AppShell::recomputeEditorHomography() {
+    if (calib_points_.size() < 4) {
+        has_editor_homography_ = false;
+        return;
+    }
+    const auto res = vision::HomographySolver::solve(calib_points_, 3.0);
+    if (res.ok()) {
+        editor_H_img_to_pitch_ = res.value().image_to_pitch;
+        editor_H_pitch_to_img_ = res.value().pitch_to_image;
+        has_editor_homography_ = true;
+        persistEditorScene();
+    } else {
+        has_editor_homography_ = false;
+    }
+}
+
+void AppShell::autoDetectEditorPitch() {
+    std::vector<uint8_t> rgba;
+    int fw = 0, fh = 0;
+    const auto cap = viewport_.captureCurrentFrameRgba(rgba, fw, fh);
+    if (!cap.ok() || !cap.value() || fw <= 0 || fh <= 0) {
+        showToast(i18n_->tr("tagging.lineup_no_video_frame"));
+        return;
+    }
+
+    cv::Mat mat_rgba(fh, fw, CV_8UC4, rgba.data());
+    cv::Mat mat_bgr;
+    cv::cvtColor(mat_rgba, mat_bgr, cv::COLOR_RGBA2BGR);
+
+    const auto prop = pitch_auto_detector_.detect(mat_bgr, editor_pitch_model_);
+    if (prop.has_value()) {
+        calib_points_ = prop->correspondences;
+        editor_H_img_to_pitch_ = prop->homography.image_to_pitch;
+        editor_H_pitch_to_img_ = prop->homography.pitch_to_image;
+        has_editor_homography_ = true;
+        showToast(i18n_->tr("telestration.calibrated_badge"));
+        persistEditorScene();
+    } else {
+        showToast(i18n_->tr("telestration.click_4_points"));
+    }
+}
+
+void AppShell::autoSampleEditorTurf() {
+    std::vector<uint8_t> rgba;
+    int fw = 0, fh = 0;
+    const auto cap = viewport_.captureCurrentFrameRgba(rgba, fw, fh);
+    if (!cap.ok() || !cap.value() || fw <= 0 || fh <= 0) {
+        return;
+    }
+
+    cv::Mat mat_rgba(fh, fw, CV_8UC4, rgba.data());
+    cv::Mat mat_bgr;
+    cv::cvtColor(mat_rgba, mat_bgr, cv::COLOR_RGBA2BGR);
+
+    if (has_editor_homography_) {
+        editor_scene_graph_.scene().turf_params = vision::TurfSegmentation::estimateFromPitchInterior(
+            mat_bgr,
+            editor_H_pitch_to_img_,
+            editor_pitch_model_
+        );
+    } else {
+        editor_scene_graph_.scene().turf_params = vision::TurfSegmentation::estimateFromFrame(mat_bgr);
+    }
+    persistEditorScene();
+}
+
+void AppShell::switchEditorPitchBlueprint(const std::string& blueprint_id) {
+    if (blueprint_id == "futsal_40x20") {
+        editor_pitch_model_ = vision::PitchModel::createFutsal40x20();
+    } else {
+        editor_pitch_model_ = vision::PitchModel::createFifa105x68();
+    }
+    calib_points_.clear();
+    has_editor_homography_ = false;
+}
+
+void AppShell::persistEditorScene() {
+    if (!project_db_.isOpen()) {
+        return;
+    }
+    if (editor_scene_graph_.scene().id.empty()) {
+        editor_scene_graph_.scene().id = "editor_scene_default";
+    }
+    if (editor_scene_graph_.scene().media_id.empty()) {
+        editor_scene_graph_.scene().media_id = active_project_media_id_;
+    }
+    (void)editor_scene_graph_.saveToDatabase(project_db_);
 }
 
 } // namespace replaylark

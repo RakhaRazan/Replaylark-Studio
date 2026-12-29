@@ -16,11 +16,19 @@
 #include "tagging/HotkeyRouter.hpp"
 #include "ui/ClipListPanel.hpp"
 #include "ui/CodingBoardPanel.hpp"
+#include "ui/DrawingToolbar.hpp"
 #include "ui/HardwareStatusBar.hpp"
+#include "ui/InspectorPanel.hpp"
 #include "ui/LineupOverlayPanel.hpp"
 #include "ui/StudioSettingsModal.hpp"
 #include "ui/ThemeManager.hpp"
 #include "ui/ViewportCanvas.hpp"
+#include "telestration/SceneGraph.hpp"
+#include "vision/HomographySolver.hpp"
+#include "vision/PitchAutoDetector.hpp"
+#include "vision/PitchModel.hpp"
+#include "vision/TrackKeyframeEditor.hpp"
+#include "vision/TurfSegmentation.hpp"
 
 #include <filesystem>
 #include <future>
@@ -74,6 +82,15 @@ public:
     ThemeManager& theme() noexcept { return theme_; }
     GlContextManager& glContext() noexcept { return gl_ctx_; }
     const ViewportCanvas& viewport() const noexcept { return viewport_; }
+    telestration::SceneGraph& editorSceneGraph() noexcept { return editor_scene_graph_; }
+    void setEditorDrawMode(telestration::DrawMode mode) noexcept {
+        editor_scene_graph_.scene().mode = mode;
+        draw_mode_idx_ = static_cast<int>(mode);
+    }
+    void setEditorTurfKeying(bool enabled) noexcept {
+        editor_scene_graph_.scene().turf_key_enabled = enabled;
+    }
+    void selectEditorObject(const std::string& id) { selected_editor_obj_id_ = id; }
 
     void openVideoFile(const std::filesystem::path& path);
     void promptOpenVideoDialog();
@@ -97,6 +114,18 @@ private:
     void promptOpenProjectDialog();
     void promptImportSportscodeXml();
     void promptExportInterchange(bool is_xml, bool selected_only);
+    void createEditorObjectCommand(
+        telestration::GraphicObjectType type,
+        Vec2 start_px,
+        Vec2 end_px
+    );
+    void deleteEditorObjectCommand(const std::string& obj_id);
+    void duplicateEditorObjectCommand(const std::string& obj_id);
+    void recomputeEditorHomography();
+    void autoDetectEditorPitch();
+    void autoSampleEditorTurf();
+    void persistEditorScene();
+    void switchEditorPitchBlueprint(const std::string& blueprint_id);
 
     const PortablePaths* paths_ = nullptr;
     const HardwareCapabilities* hw_ = nullptr;
@@ -157,10 +186,25 @@ private:
     bool toast_show_undo_ = false;
     double toast_expire_time_sec_ = 0.0;
 
-    // Workspace 2 state
+    // Workspace 2 state (Telestration, Pitch Calibration, & 0-VRAM Tracking)
     int draw_mode_idx_ = 1; // 0 = Static, 1 = Hybrid 3D, 2 = Dynamic 3D
-    int active_tool_idx_ = 0;
-    float timeline_height_ = 210.0f;
+    DrawingTool active_tool_ = DrawingTool::Select;
+    DrawingToolbar drawing_toolbar_;
+    InspectorPanel inspector_panel_;
+    telestration::SceneGraph editor_scene_graph_;
+    std::string selected_editor_obj_id_;
+    int next_editor_obj_counter_ = 1;
+
+    vision::PitchModel editor_pitch_model_;
+    vision::PitchAutoDetector pitch_auto_detector_;
+    bool is_calibrating_pitch_ = false;
+    std::vector<vision::PointCorrespondence> calib_points_;
+    bool has_editor_homography_ = false;
+    Mat3x3 editor_H_img_to_pitch_ = Mat3x3::identity();
+    Mat3x3 editor_H_pitch_to_img_ = Mat3x3::identity();
+    std::map<std::string, vision::TrackKeyframeEditor> entity_tracks_;
+    PlayerTrackingUiState tracking_ui_state_;
+    float timeline_height_ = 180.0f;
 
     // Workspace 3 state
     int pitch_preset_idx_ = 0; // 0 = FIFA 105x68m, 1 = Futsal 40x20m

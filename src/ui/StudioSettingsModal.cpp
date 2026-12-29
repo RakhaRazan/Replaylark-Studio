@@ -109,6 +109,9 @@ void StudioSettingsModal::resetCurrentTab(
             break;
         case 3:
             s.default_backend = def.default_backend;
+            s.default_tracker_algo = def.default_tracker_algo;
+            s.default_pitch_blueprint = def.default_pitch_blueprint;
+            s.default_turf_keying = def.default_turf_keying;
             s.enable_directml_onnx = def.enable_directml_onnx;
             break;
         case 4:
@@ -467,18 +470,87 @@ void StudioSettingsModal::renderTab03Hardware(
     }
 }
 
-void StudioSettingsModal::renderTab04Vision(const ThemeManager& theme, StudioSettings& s) {
+void StudioSettingsModal::renderTab04Vision(
+    const ThemeManager& theme,
+    StudioSettings& s,
+    const LocalizationManager& i18n,
+    const HardwareCapabilities& hw
+) {
     const ThemePalette& pal = theme.palette();
 
     ImGui::PushFont(theme.fontBold());
-    ImGui::TextUnformatted("Player Tracking & Optional AI");
+    ImGui::TextUnformatted(i18n.tr("settings.tracking.title").c_str());
     ImGui::PopFont();
     ImGui::Spacing();
 
-    ImGui::TextColored(pal.muted, "Default Engine: Classical OpenCV Optical Flow (0 MB VRAM)");
+    // 1. Default Player Tracker
+    const std::string lbl_csrt = i18n.tr("settings.tracking.tracker_csrt");
+    const std::string lbl_kcf = i18n.tr("settings.tracking.tracker_kcf");
+    const std::string lbl_onnx = i18n.tr("settings.tracking.tracker_onnx_phase7");
+    const char* tracker_labels[3] = {lbl_csrt.c_str(), lbl_kcf.c_str(), lbl_onnx.c_str()};
+    static constexpr const char* kTrackerVals[3] = {"classical_csrt", "classical_kcf", "directml_onnx"};
+
+    int tracker_idx = 1;
+    for (int i = 0; i < 3; ++i) {
+        if (s.default_tracker_algo == kTrackerVals[i]) {
+            tracker_idx = i;
+        }
+    }
+    ImGui::SetNextItemWidth(320.0f);
+    if (ImGui::Combo(
+            (i18n.tr("settings.tracking.default_tracker") + "##DefTracker").c_str(),
+            &tracker_idx,
+            tracker_labels,
+            3)) {
+        s.default_tracker_algo = kTrackerVals[tracker_idx];
+        s.default_backend = (tracker_idx == 2) ? "directml_onnx" : "classical_opencv";
+        s.enable_directml_onnx = (tracker_idx == 2);
+    }
+
+    if (tracker_idx == 2) {
+        ImGui::TextColored(pal.warning, "Phase 7 Optional Plugin - falls back cleanly to Classical KCF (0 VRAM) when ./models/*.onnx is absent.");
+    } else {
+        ImGui::TextColored(pal.positive, "Active: 0 MB VRAM Classical OpenCV CPU path (safe for 2015 hardware).");
+    }
+
     ImGui::Spacing();
-    ImGui::Checkbox("Enable Optional DirectML ONNX Detector (requires ./models/*.onnx)##dml", &s.enable_directml_onnx);
-    ImGui::TextColored(pal.muted, "Models Directory: %s", s.models_dir_rel.c_str());
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    // 2. Default Pitch Blueprint
+    const std::string lbl_fifa = i18n.tr("telestration.pitch_fifa");
+    const std::string lbl_futsal = i18n.tr("telestration.pitch_futsal");
+    const char* pitch_labels[2] = {lbl_fifa.c_str(), lbl_futsal.c_str()};
+    static constexpr const char* kPitchVals[2] = {"fifa_105x68", "futsal_40x20"};
+
+    int pitch_idx = (s.default_pitch_blueprint == "futsal_40x20") ? 1 : 0;
+    ImGui::SetNextItemWidth(260.0f);
+    if (ImGui::Combo(
+            (i18n.tr("settings.tracking.default_pitch_blueprint") + "##DefPitch").c_str(),
+            &pitch_idx,
+            pitch_labels,
+            2)) {
+        s.default_pitch_blueprint = kPitchVals[pitch_idx];
+    }
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    // 3. Default Turf Keying toggle (ON for Tier 1/2, OFF recommended for Tier 0 legacy iGPU)
+    ImGui::Checkbox(
+        (i18n.tr("settings.tracking.default_turf_keying") + "##DefTurfKey").c_str(),
+        &s.default_turf_keying
+    );
+    ImGui::TextColored(
+        (hw.tier == HardwareTier::Tier0_LegacyCpu && s.default_turf_keying) ? pal.warning : pal.muted,
+        "%s (Detected Tier %d)",
+        i18n.tr("settings.tracking.turf_tier0_note").c_str(),
+        static_cast<int>(hw.tier)
+    );
+
+    ImGui::Spacing();
+    ImGui::TextColored(pal.muted, "%s: %s", i18n.tr("settings.tracking.models_path").c_str(), s.models_dir_rel.c_str());
 }
 
 void StudioSettingsModal::renderTab05Shortcuts(
@@ -886,7 +958,7 @@ void StudioSettingsModal::render(
                 case 0: renderTab01Appearance(theme, s, i18n); break;
                 case 1: renderTab02Language(theme, s, i18n); break;
                 case 2: renderTab03Hardware(theme, s, hw, on_hardware_settings_changed); break;
-                case 3: renderTab04Vision(theme, s); break;
+                case 3: renderTab04Vision(theme, s, i18n, hw); break;
                 case 4:
                     renderTab05Shortcuts(
                         theme,
