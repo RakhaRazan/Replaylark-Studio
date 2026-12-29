@@ -20,6 +20,23 @@
     "sqlite3",
     "nlohmann-json",
     "spdlog",
-    "gtest"
+    "gtest",
+    {
+      "name": "ffmpeg",
+      "default-features": false,
+      "features": [
+        "avcodec",
+        "avformat",
+        "avfilter",
+        "swscale",
+        "swresample",
+        "nvcodec",
+        "amf",
+        "qsv",
+        "dav1d",
+        "openh264"
+      ]
+    },
+    "miniaudio"
   ]
 }

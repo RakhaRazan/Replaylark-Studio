@@ -19,6 +19,7 @@ find_package(glfw3 CONFIG REQUIRED)
 find_package(glad CONFIG REQUIRED)
 find_package(imgui CONFIG REQUIRED)
 find_package(Freetype REQUIRED)
+find_package(FFMPEG REQUIRED)
 
 function(replaylark_apply_common_options target_name)
     target_compile_definitions(${target_name} PRIVATE
@@ -61,6 +62,11 @@ add_library(ReplaylarkCoreLib STATIC
     src/data/CodingBoardSerializer.cpp
     src/data/StatePresetStore.cpp
     src/data/XmlInterchange.cpp
+    src/media/MediaProbe.cpp
+    src/media/PacketIndex.cpp
+    src/media/HwAccelContext.cpp
+    src/media/FrameRingBuffer.cpp
+    src/media/VideoDecoder.cpp
 )
 
 replaylark_apply_common_options(ReplaylarkCoreLib)
@@ -69,10 +75,15 @@ target_include_directories(ReplaylarkCoreLib PUBLIC
     "${CMAKE_SOURCE_DIR}/src"
 )
 
+target_include_directories(ReplaylarkCoreLib SYSTEM PUBLIC
+    ${FFMPEG_INCLUDE_DIRS}
+)
+
 target_link_libraries(ReplaylarkCoreLib PUBLIC
     nlohmann_json::nlohmann_json
     spdlog::spdlog
     unofficial::sqlite3::sqlite3
+    ${FFMPEG_LIBRARIES}
     dxgi
     dwmapi
     shell32
@@ -139,6 +150,35 @@ set_target_properties(ReplaylarkCore PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_SOURCE_DIR}/runtime"
 )
 
+# Copy FFmpeg and LGPL codec runtime DLLs into ./runtime/ on build.
+if(DEFINED _VCPKG_INSTALLED_DIR)
+    set(_REPLAYLARK_VCPKG_BIN "${_VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin")
+elseif(DEFINED VCPKG_INSTALLED_DIR)
+    set(_REPLAYLARK_VCPKG_BIN "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin")
+endif()
+
+if(DEFINED _REPLAYLARK_VCPKG_BIN AND EXISTS "${_REPLAYLARK_VCPKG_BIN}")
+    file(GLOB _REPLAYLARK_FFMPEG_DLLS
+        "${_REPLAYLARK_VCPKG_BIN}/avcodec*.dll"
+        "${_REPLAYLARK_VCPKG_BIN}/avformat*.dll"
+        "${_REPLAYLARK_VCPKG_BIN}/avutil*.dll"
+        "${_REPLAYLARK_VCPKG_BIN}/avfilter*.dll"
+        "${_REPLAYLARK_VCPKG_BIN}/swscale*.dll"
+        "${_REPLAYLARK_VCPKG_BIN}/swresample*.dll"
+        "${_REPLAYLARK_VCPKG_BIN}/openh264*.dll"
+        "${_REPLAYLARK_VCPKG_BIN}/dav1d*.dll"
+    )
+    if(_REPLAYLARK_FFMPEG_DLLS)
+        add_custom_command(TARGET ReplaylarkCore POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_SOURCE_DIR}/runtime"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                ${_REPLAYLARK_FFMPEG_DLLS}
+                "${CMAKE_SOURCE_DIR}/runtime"
+            COMMENT "Copying FFmpeg LGPL shared DLLs to ./runtime/"
+        )
+    endif()
+endif()
+
 # ---------------------------------------------------------------------------
 # Unit Tests (CTest / GoogleTest)
 # ---------------------------------------------------------------------------
@@ -159,4 +199,25 @@ add_test(
     NAME test_coding_board_xml
     COMMAND test_coding_board_xml
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+)
+
+add_executable(test_packet_index_vfr
+    tests/test_packet_index_vfr.cpp
+)
+
+replaylark_apply_common_options(test_packet_index_vfr)
+
+target_link_libraries(test_packet_index_vfr PRIVATE
+    ReplaylarkCoreLib
+    GTest::gtest_main
+)
+
+add_test(
+    NAME test_packet_index_vfr
+    COMMAND test_packet_index_vfr
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+)
+
+set_tests_properties(test_coding_board_xml test_packet_index_vfr PROPERTIES
+    ENVIRONMENT "PATH=${CMAKE_SOURCE_DIR}/runtime;$ENV{PATH}"
 )

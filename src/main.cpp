@@ -15,6 +15,11 @@
 #include "data/ProjectMigrator.hpp"
 #include "data/StatePresetStore.hpp"
 #include "data/XmlInterchange.hpp"
+#include "media/FfmpegRaii.hpp"
+#include "media/FrameRingBuffer.hpp"
+#include "media/MediaProbe.hpp"
+#include "media/PacketIndex.hpp"
+#include "media/VideoDecoder.hpp"
 #include "ui/AppShell.hpp"
 
 #include <windows.h>
@@ -591,6 +596,433 @@ int runSelfTestDb(const PortablePaths& paths) {
     return all_ok ? 0 : 1;
 }
 
+Result<void> synthesizeVfrTestMp4(const std::filesystem::path& output_path) {
+    using namespace replaylark::media;
+
+    const std::string utf8_path = pathToFfmpegUtf8(output_path);
+    AVFormatContext* raw_fmt = nullptr;
+    int err = avformat_alloc_output_context2(&raw_fmt, nullptr, "mp4", utf8_path.c_str());
+    if (err < 0 || raw_fmt == nullptr) {
+        return Result<void>::failure(
+            ErrorCode::InternalError,
+            "avformat_alloc_output_context2 failed: " + ffmpegErrorToString(err)
+        );
+    }
+    AvOutputFormatPtr fmt(raw_fmt);
+
+    const AVCodec* encoder = avcodec_find_encoder_by_name("libopenh264");
+    if (encoder == nullptr) {
+        encoder = avcodec_find_encoder(AV_CODEC_ID_MPEG4);
+    }
+    if (encoder == nullptr) {
+        return Result<void>::failure(
+            ErrorCode::InternalError,
+            "No LGPL video encoder (libopenh264 or mpeg4) available for synthetic media test"
+        );
+    }
+
+    AVStream* stream = avformat_new_stream(fmt.get(), nullptr);
+    if (stream == nullptr) {
+        return Result<void>::failure(ErrorCode::InternalError, "avformat_new_stream failed");
+    }
+
+    AvCodecCtxPtr enc_ctx(avcodec_alloc_context3(encoder));
+    if (!enc_ctx) {
+        return Result<void>::failure(ErrorCode::InternalError, "avcodec_alloc_context3 failed");
+    }
+
+    constexpr int kWidth = 640;
+    constexpr int kHeight = 360;
+    enc_ctx->width = kWidth;
+    enc_ctx->height = kHeight;
+    enc_ctx->pix_fmt = AV_PIX_FMT_YUV420P;
+    enc_ctx->time_base = AVRational{1, 1000};
+    enc_ctx->framerate = AVRational{25, 1};
+    enc_ctx->bit_rate = 800000;
+    enc_ctx->gop_size = 12;
+    enc_ctx->max_b_frames = 0;
+    enc_ctx->colorspace = AVCOL_SPC_BT709;
+    if ((fmt->oformat->flags & AVFMT_GLOBALHEADER) != 0) {
+        enc_ctx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+    }
+
+    err = avcodec_open2(enc_ctx.get(), encoder, nullptr);
+    if (err < 0) {
+        return Result<void>::failure(
+            ErrorCode::InternalError,
+            "avcodec_open2 failed: " + ffmpegErrorToString(err)
+        );
+    }
+
+    err = avcodec_parameters_from_context(stream->codecpar, enc_ctx.get());
+    if (err < 0) {
+        return Result<void>::failure(
+            ErrorCode::InternalError,
+            "avcodec_parameters_from_context failed: " + ffmpegErrorToString(err)
+        );
+    }
+    stream->time_base = enc_ctx->time_base;
+
+    if ((fmt->oformat->flags & AVFMT_NOFILE) == 0) {
+        err = avio_open(&fmt->pb, utf8_path.c_str(), AVIO_FLAG_WRITE);
+        if (err < 0) {
+            return Result<void>::failure(
+                ErrorCode::IoError,
+                "avio_open failed: " + ffmpegErrorToString(err)
+            );
+        }
+    }
+
+    err = avformat_write_header(fmt.get(), nullptr);
+    if (err < 0) {
+        return Result<void>::failure(
+            ErrorCode::IoError,
+            "avformat_write_header failed: " + ffmpegErrorToString(err)
+        );
+    }
+
+    AvFramePtr frame = makeAvFrame();
+    AvPacketPtr pkt = makeAvPacket();
+    if (!frame || !pkt) {
+        return Result<void>::failure(ErrorCode::InternalError, "Failed to allocate AVFrame/AVPacket");
+    }
+
+    frame->format = enc_ctx->pix_fmt;
+    frame->width = kWidth;
+    frame->height = kHeight;
+    err = av_frame_get_buffer(frame.get(), 32);
+    if (err < 0) {
+        return Result<void>::failure(
+            ErrorCode::InternalError,
+            "av_frame_get_buffer failed: " + ffmpegErrorToString(err)
+        );
+    }
+
+    auto drainPackets = [&]() -> Result<void> {
+        while (true) {
+            const int r = avcodec_receive_packet(enc_ctx.get(), pkt.get());
+            if (r == AVERROR(EAGAIN) || r == AVERROR_EOF) {
+                break;
+            }
+            if (r < 0) {
+                return Result<void>::failure(
+                    ErrorCode::InternalError,
+                    "avcodec_receive_packet failed: " + ffmpegErrorToString(r)
+                );
+            }
+            if (pkt->duration <= 0) {
+                pkt->duration = 42;
+            }
+            av_packet_rescale_ts(pkt.get(), enc_ctx->time_base, stream->time_base);
+            pkt->stream_index = stream->index;
+            const int w = av_interleaved_write_frame(fmt.get(), pkt.get());
+            av_packet_unref(pkt.get());
+            if (w < 0) {
+                return Result<void>::failure(
+                    ErrorCode::IoError,
+                    "av_interleaved_write_frame failed: " + ffmpegErrorToString(w)
+                );
+            }
+        }
+        return Result<void>::success();
+    };
+
+    // Intentional non-uniform VFR intervals (~2.0 seconds total over 48 frames).
+    constexpr int64_t kVfrIntervalsMs[4] = {25, 40, 60, 42};
+    int64_t pts_ms = 0;
+    for (int i = 0; i < 48; ++i) {
+        err = av_frame_make_writable(frame.get());
+        if (err < 0) {
+            return Result<void>::failure(
+                ErrorCode::InternalError,
+                "av_frame_make_writable failed: " + ffmpegErrorToString(err)
+            );
+        }
+
+        const uint8_t luma_base = static_cast<uint8_t>(20 + (i * 4) % 200);
+        for (int y = 0; y < kHeight; ++y) {
+            std::memset(
+                frame->data[0] + static_cast<ptrdiff_t>(y) * frame->linesize[0],
+                static_cast<int>(luma_base),
+                static_cast<size_t>(kWidth)
+            );
+        }
+        for (int y = 0; y < kHeight / 2; ++y) {
+            std::memset(
+                frame->data[1] + static_cast<ptrdiff_t>(y) * frame->linesize[1],
+                110,
+                static_cast<size_t>(kWidth / 2)
+            );
+            std::memset(
+                frame->data[2] + static_cast<ptrdiff_t>(y) * frame->linesize[2],
+                140,
+                static_cast<size_t>(kWidth / 2)
+            );
+        }
+
+        frame->pts = pts_ms;
+        frame->duration = kVfrIntervalsMs[i % 4];
+        pts_ms += kVfrIntervalsMs[i % 4];
+
+        err = avcodec_send_frame(enc_ctx.get(), frame.get());
+        if (err < 0) {
+            return Result<void>::failure(
+                ErrorCode::InternalError,
+                "avcodec_send_frame failed: " + ffmpegErrorToString(err)
+            );
+        }
+        auto drain_res = drainPackets();
+        if (!drain_res.ok()) {
+            return drain_res;
+        }
+    }
+
+    (void)avcodec_send_frame(enc_ctx.get(), nullptr);
+    auto flush_res = drainPackets();
+    if (!flush_res.ok()) {
+        return flush_res;
+    }
+
+    err = av_write_trailer(fmt.get());
+    if (err < 0) {
+        return Result<void>::failure(
+            ErrorCode::IoError,
+            "av_write_trailer failed: " + ffmpegErrorToString(err)
+        );
+    }
+
+    return Result<void>::success();
+}
+
+int runSelfTestMedia(
+    const PortablePaths& paths,
+    const std::filesystem::path& optional_video_path
+) {
+    using namespace replaylark::media;
+
+    HeadlessConsole console;
+    const auto t0 = std::chrono::steady_clock::now();
+
+    bool all_ok = true;
+    auto reportCheck = [&](const std::string& name, bool ok, const std::string& detail) {
+        if (!ok) {
+            all_ok = false;
+        }
+        const std::string line =
+            std::string("[self-test-media] ") + name + ": " +
+            (ok ? "PASS" : "FAIL") + " (" + detail + ")";
+        console.writeLine(line);
+        Logger::info("{}", line);
+    };
+
+    const std::filesystem::path temp_dir =
+        paths.cacheDir() / (L"self_test_media_" + std::to_wstring(::GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(temp_dir, ec);
+    std::filesystem::create_directories(temp_dir, ec);
+
+    std::filesystem::path target_video = optional_video_path;
+    const bool synthesized = target_video.empty();
+    if (synthesized) {
+        target_video = temp_dir / L"synth_vfr_test.mp4";
+        const auto synth_res = synthesizeVfrTestMp4(target_video);
+        reportCheck(
+            "synthesize_vfr_mp4",
+            synth_res.ok(),
+            synth_res.ok() ? "640x360 48-frame VFR mp4 generated" : synth_res.error().message
+        );
+    }
+
+    const HardwareCapabilities hw = HardwareProbe::detect();
+    std::string active_decoder_label = "SW";
+    size_t peak_buf_frames = 0;
+    size_t peak_buf_bytes = 0;
+    int64_t total_frames = 0;
+
+    // 1. MediaProbe verification.
+    const auto probe_res = MediaProbe::probe(target_video);
+    const bool probe_ok = probe_res.ok() &&
+                          probe_res.value().width > 0 &&
+                          probe_res.value().height > 0 &&
+                          !probe_res.value().video_codec.empty();
+    reportCheck(
+        "media_probe",
+        probe_ok,
+        probe_ok
+            ? (probe_res.value().container_format + " " + probe_res.value().video_codec + " " +
+               std::to_string(probe_res.value().width) + "x" +
+               std::to_string(probe_res.value().height) +
+               " dur=" + std::to_string(probe_res.value().duration_ms) + "ms")
+            : probe_res.error().message
+    );
+
+    // 2. PacketIndex VFR indexing & SQLite roundtrip.
+    const auto idx_res = PacketIndex::buildFromFile(target_video);
+    bool idx_ok = idx_res.ok() && !idx_res.value().empty();
+    if (idx_ok) {
+        const PacketIndex& idx = idx_res.value();
+        total_frames = static_cast<int64_t>(idx.size());
+        const bool vfr_check = !synthesized || idx.isVfr();
+        const int64_t mid = total_frames / 2;
+        const TimecodeMs mid_ms = idx.timeMsForFrame(mid);
+        const int64_t mapped = idx.frameForTimeMs(mid_ms);
+        const int64_t kf = idx.nearestKeyframeBefore(mid);
+
+        ProjectDatabase db;
+        bool db_roundtrip = false;
+        if (db.open(temp_dir).ok() && db.createProject("media_test", "Media Test").ok()) {
+            MediaAssetRow row;
+            row.id = "m1";
+            row.display_name = "Test";
+            row.relative_path = "./test.mp4";
+            row.container_format = probe_ok ? probe_res.value().container_format : "mp4";
+            row.video_codec = probe_ok ? probe_res.value().video_codec : "h264";
+            row.width = probe_ok ? probe_res.value().width : 640;
+            row.height = probe_ok ? probe_res.value().height : 360;
+            row.duration_ms = idx.durationMs();
+            row.file_size_bytes = probe_ok ? probe_res.value().file_size_bytes : 1;
+            if (db.insertMediaAsset(row).ok() && idx.saveToDatabase(db, row.id).ok()) {
+                auto reloaded = PacketIndex::loadFromDatabase(db, row.id, idx.streamIndex());
+                db_roundtrip = reloaded.ok() && reloaded.value().size() == idx.size();
+            }
+            db.close();
+        }
+
+        idx_ok = vfr_check && (mapped == mid) && (kf >= 0 && kf <= mid) && db_roundtrip;
+        reportCheck(
+            "packet_index_vfr",
+            idx_ok,
+            "frames=" + std::to_string(total_frames) +
+                " vfr=" + (idx.isVfr() ? "true" : "false") +
+                " mid_kf=" + std::to_string(kf) + " db_roundtrip=ok"
+        );
+    } else {
+        reportCheck("packet_index_vfr", false, idx_res.error().message);
+    }
+
+    // 3. VideoDecoder forward/backward stepping, random seeks & bounded FrameRingBuffer check.
+    {
+        VideoDecoder decoder;
+        const auto open_res = decoder.open(target_video, hw, "auto", 16);
+        bool decode_ok = open_res.ok() && decoder.isOpen();
+        std::string fail_detail;
+        if (decode_ok) {
+            active_decoder_label = decoder.activeDecoderLabel();
+            auto trackMem = [&]() {
+                peak_buf_frames = std::max(peak_buf_frames, decoder.bufferedFrameCount());
+                peak_buf_bytes = std::max(peak_buf_bytes, decoder.bufferMemoryBytes());
+            };
+            trackMem();
+
+            const int64_t step_count = std::min<int64_t>(20, std::max<int64_t>(1, decoder.totalFrames() - 1));
+            // Forward stepping (+1).
+            for (int64_t s = 1; s <= step_count && decode_ok; ++s) {
+                auto f = decoder.stepFrame(1);
+                if (!f.ok() || !f.value() || f.value()->frame_index != s ||
+                    f.value()->plane_y.empty()) {
+                    decode_ok = false;
+                    fail_detail = "fwd s=" + std::to_string(s) + " " +
+                        (!f.ok() ? f.error().message : ("got=" + std::to_string(f.value()->frame_index)));
+                }
+                trackMem();
+            }
+
+            // Backward stepping (-1).
+            const int64_t back_steps = std::min<int64_t>(10, step_count);
+            for (int64_t b = 1; b <= back_steps && decode_ok; ++b) {
+                const int64_t expected = step_count - b;
+                auto f = decoder.stepFrame(-1);
+                if (!f.ok() || !f.value() || f.value()->frame_index != expected) {
+                    decode_ok = false;
+                    fail_detail = "back b=" + std::to_string(b) + " exp=" + std::to_string(expected) + " " +
+                        (!f.ok() ? f.error().message : ("got=" + std::to_string(f.value()->frame_index)));
+                }
+                trackMem();
+            }
+
+            // Random seeks (end, middle, start).
+            if (decode_ok && decoder.totalFrames() >= 4) {
+                const int64_t targets[3] = {
+                    decoder.totalFrames() - 1,
+                    decoder.totalFrames() / 2,
+                    0
+                };
+                for (int64_t tgt : targets) {
+                    const TimecodeMs tgt_ms = decoder.packetIndex().timeMsForFrame(tgt);
+                    auto f = decoder.seekToTimeMs(tgt_ms);
+                    if (!f.ok() || !f.value() || f.value()->frame_index != tgt) {
+                        decode_ok = false;
+                        fail_detail = "seek tgt=" + std::to_string(tgt) + " " +
+                            (!f.ok() ? f.error().message : ("got=" + std::to_string(f.value()->frame_index)));
+                        break;
+                    }
+                    trackMem();
+                }
+            }
+
+            const bool cap_ok =
+                (peak_buf_frames <= decoder.ringBufferCapacity()) &&
+                (peak_buf_bytes <= FrameRingBuffer::kHardMaxBytes);
+            decoder.close();
+
+            reportCheck(
+                "video_decoder_step_seek",
+                decode_ok,
+                "backend=" + active_decoder_label +
+                    " fwd=" + std::to_string(step_count) +
+                    " back=" + std::to_string(back_steps) +
+                    (fail_detail.empty() ? "" : (" err=" + fail_detail))
+            );
+            reportCheck(
+                "ring_buffer_bounds",
+                cap_ok,
+                "peak_frames=" + std::to_string(peak_buf_frames) + "/16" +
+                    " peak_bytes=" + std::to_string(peak_buf_bytes) +
+                    " max_bytes=" + std::to_string(FrameRingBuffer::kHardMaxBytes)
+            );
+        } else {
+            reportCheck("video_decoder_step_seek", false, open_res.error().message);
+        }
+    }
+
+    // 4. Corrupt / 0-byte file graceful failure (Audit Gate A5).
+    const std::filesystem::path zero_file = temp_dir / L"corrupt_zero.mp4";
+    {
+        std::ofstream zf(zero_file, std::ios::binary);
+    }
+    const auto zero_probe = MediaProbe::probe(zero_file);
+    const auto zero_idx = PacketIndex::buildFromFile(zero_file);
+    VideoDecoder corrupt_dec;
+    const auto zero_dec = corrupt_dec.open(zero_file, hw, "auto", 16);
+    const bool corrupt_ok = !zero_probe.ok() && !zero_idx.ok() && !zero_dec.ok();
+    reportCheck("corrupt_0byte_resilience", corrupt_ok, "graceful typed error on 0-byte file");
+
+    // 5. Temp artifact teardown.
+    std::filesystem::remove_all(temp_dir, ec);
+    const bool cleanup_ok = !std::filesystem::exists(temp_dir, ec);
+    reportCheck("temp_teardown", cleanup_ok, "zero temporary artifacts remaining");
+
+    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0
+    ).count();
+
+    nlohmann::json summary = {
+        {"test", "self-test-media"},
+        {"status", all_ok ? "pass" : "fail"},
+        {"tier", static_cast<int>(hw.tier)},
+        {"duration_ms", elapsed_ms},
+        {"details", {
+            {"decoder_backend", active_decoder_label},
+            {"total_frames", total_frames},
+            {"peak_ring_buffer_frames", peak_buf_frames},
+            {"peak_ring_buffer_bytes", peak_buf_bytes}
+        }}
+    };
+    console.writeLine(summary.dump());
+
+    return all_ok ? 0 : 1;
+}
+
 int runSmokeUi(
     const PortablePaths& paths,
     const std::chrono::steady_clock::time_point& process_start
@@ -705,18 +1137,26 @@ int WINAPI wWinMain(
     const auto args = parseCommandLineArgs();
     bool self_test_hw = false;
     bool self_test_db = false;
+    bool self_test_media = false;
     bool smoke_ui = false;
-    for (const auto& arg : args) {
+    std::filesystem::path self_test_media_path;
+    for (size_t i = 0; i < args.size(); ++i) {
+        const auto& arg = args[i];
         if (arg == L"--self-test-hw") {
             self_test_hw = true;
         } else if (arg == L"--self-test-db") {
             self_test_db = true;
+        } else if (arg == L"--self-test-media") {
+            self_test_media = true;
+            if (i + 1 < args.size() && args[i + 1].rfind(L"--", 0) != 0) {
+                self_test_media_path = std::filesystem::path(args[i + 1]);
+            }
         } else if (arg == L"--smoke-ui") {
             smoke_ui = true;
         }
     }
 
-    const bool headless = self_test_hw || self_test_db || smoke_ui;
+    const bool headless = self_test_hw || self_test_db || self_test_media || smoke_ui;
 
     // Single-instance guard (Audit Gate A1: RAII UniqueHandle).
     UniqueHandle instance_mutex(::CreateMutexW(
@@ -748,6 +1188,8 @@ int WINAPI wWinMain(
         exit_code = runSelfTestHw(paths);
     } else if (self_test_db) {
         exit_code = runSelfTestDb(paths);
+    } else if (self_test_media) {
+        exit_code = runSelfTestMedia(paths, self_test_media_path);
     } else if (smoke_ui) {
         exit_code = runSmokeUi(paths, process_start);
     } else {
