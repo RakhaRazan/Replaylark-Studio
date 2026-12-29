@@ -39,8 +39,17 @@
 #include "telestration/objects/OffsideLineObject.hpp"
 #include "telestration/objects/PlayerRingObject.hpp"
 #include "telestration/objects/SpotlightObject.hpp"
+#include "render/DualScreenPresenter.hpp"
+#include "render/ExportJobQueue.hpp"
 #include "render/FrameCompositor.hpp"
+#include "render/GlContextManager.hpp"
+#include "render/OffscreenRenderer.hpp"
 #include "render/ShaderLibrary.hpp"
+#include "render/VideoEncoder.hpp"
+#include "timeline/SequenceModel.hpp"
+#include "timeline/TimeRemapper.hpp"
+#include "timeline/TimelineOperations.hpp"
+#include "timeline/TitleCardBuilder.hpp"
 #include "ui/AppShell.hpp"
 
 #include <opencv2/imgproc.hpp>
@@ -1658,6 +1667,280 @@ int runSelfTestVision(const PortablePaths& paths) {
     return all_ok ? 0 : 1;
 }
 
+int runSelfTestRender(const PortablePaths& paths) {
+    HeadlessConsole console;
+    const auto t0 = std::chrono::steady_clock::now();
+
+    bool all_ok = true;
+    auto reportCheck = [&](const std::string& name, bool ok, const std::string& detail) {
+        if (!ok) {
+            all_ok = false;
+        }
+        const std::string line =
+            std::string("[self-test-render] ") + name + ": " +
+            (ok ? "PASS" : "FAIL") + " (" + detail + ")";
+        console.writeLine(line);
+        Logger::info("{}", line);
+    };
+
+    const HardwareCapabilities hw = HardwareProbe::detect();
+
+    const std::filesystem::path temp_dir =
+        paths.cacheDir() / (L"self_test_render_" + std::to_wstring(::GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(temp_dir, ec);
+    std::filesystem::create_directories(temp_dir, ec);
+
+    const std::filesystem::path mp4_path = temp_dir / L"montage_720p.mp4";
+    const std::filesystem::path png_path = temp_dir / L"snapshot_720p.png";
+
+    std::string active_encoder = "none";
+    int64_t render_ms = 0;
+
+    {
+        GlContextManager gl_ctx;
+        WindowRect hidden_rect{0, 0, 320, 180, false};
+        const auto gl_res = gl_ctx.initialize(hidden_rect, "Replaylark Render Self-Test", true);
+        reportCheck(
+            "headless_opengl33_context",
+            gl_res.ok(),
+            gl_res.ok() ? "OpenGL 3.3 Core ready" : gl_res.error().message
+        );
+
+        if (gl_res.ok()) {
+            ShaderLibrary shaders;
+            shaders.initialize(paths.assetsDir() / L"shaders");
+
+            // 1. Build 3-second 1280x720 sequence:
+            //    [0..1000)   TitleCard (ColorMatte + bold text)
+            //    [1000..3000) Synthetic pitch video clip (1500 ms source + 500 ms stop_frame)
+            //                 + Hybrid 3D telestration scene
+            timeline::SequenceModel seq;
+            seq.metadata().id = "seq_self_test_render";
+            seq.metadata().name = "Self-Test Render Montage";
+            seq.metadata().width = 1280;
+            seq.metadata().height = 720;
+            seq.metadata().fps_num = 30;
+            seq.metadata().fps_den = 1;
+
+            CommandStack cmd_stack;
+            timeline::TimelineOperations ops(seq, cmd_stack);
+
+            timeline::TimelineStrip vid;
+            vid.id = "synth_pitch_clip";
+            vid.sequence_id = seq.metadata().id;
+            vid.type = timeline::StripType::Video;
+            vid.track_index = timeline::kTrackVideo;
+            vid.timeline_start_ms = 0;
+            vid.source_in_ms = 0;
+            vid.source_out_ms = 1500;
+            vid.media_duration_ms = 5000;
+            vid.playback_rate = 1.0;
+            vid.drawing_scene_id = "scene_hybrid_1";
+            vid.timeline_duration_ms = timeline::TimeRemapper::effectiveDurationMs(vid);
+            seq.addStrip(std::move(vid));
+
+            // Add 500 ms stop-frame at 600 ms into the video clip -> video duration becomes 2000 ms.
+            const auto sf_res = ops.addStopFrame("synth_pitch_clip", 600, 500);
+
+            // Insert 1000 ms intro title card at t=0 -> shifts video to [1000..3000) (total 3000 ms).
+            timeline::TitleCardSpec card_spec;
+            card_spec.duration_ms = 1000;
+            card_spec.background_color_hex = timeline::kMatteReplaylarkIndigo;
+            card_spec.title_text = "REPLAYLARK RENDER TEST";
+            card_spec.subtitle_text = "1280x720 Hybrid 3D + Stop-Frame";
+            const auto tc_res = timeline::TitleCardBuilder::insertIntroTitleCard(seq, cmd_stack, card_spec);
+
+            reportCheck(
+                "sequence_assembly",
+                sf_res.ok() && tc_res.ok() && seq.totalDurationMs() == 3000,
+                "total_ms=" + std::to_string(seq.totalDurationMs())
+            );
+
+            // Prepare Hybrid 3D telestration scene + calibrated homography.
+            const vision::PitchModel pitch = vision::PitchModel::createFifa105x68();
+            const Mat3x3 H_p2i_edit = makeVisionSelfTestHomography(1280, 720, 0.0);
+            const auto H_i2p_edit = vision::HomographySolver::invert(H_p2i_edit);
+
+            telestration::SceneGraph sg;
+            sg.scene().id = "scene_hybrid_1";
+            sg.scene().mode = telestration::DrawMode::Hybrid3D;
+            sg.scene().turf_key_enabled = true;
+
+            auto ring = std::make_unique<telestration::PlayerRingObject>();
+            ring->id = "st_ring";
+            sg.addObject(std::move(ring));
+
+            auto arrow = std::make_unique<telestration::ArrowPathObject>();
+            arrow->id = "st_arrow";
+            sg.addObject(std::move(arrow));
+
+            render::OffscreenRenderContext rctx;
+            rctx.scenes_by_id["scene_hybrid_1"] = &sg;
+            if (H_i2p_edit.has_value()) {
+                rctx.homography_img_to_pitch["scene_hybrid_1"] = *H_i2p_edit;
+            }
+            rctx.homography_edit_width = 1280;
+            rctx.homography_edit_height = 720;
+            rctx.pitch_model = &pitch;
+            rctx.assets_dir = paths.assetsDir();
+            rctx.hw_caps = hw;
+            rctx.show_burnout_timecode = true;
+            rctx.burnout_label = "Replaylark";
+            rctx.synthetic_video_provider = [](
+                const timeline::TimelineStrip&,
+                TimecodeMs source_ms,
+                int w,
+                int h,
+                cv::Mat& out_rgba
+            ) -> bool {
+                // Synthetic green football pitch with moving white player marker.
+                out_rgba.create(h, w, CV_8UC4);
+                out_rgba.setTo(cv::Scalar(34, 132, 58, 255));
+                cv::line(out_rgba, cv::Point(w / 2, 40), cv::Point(w / 2, h - 40),
+                         cv::Scalar(240, 240, 240, 255), 3);
+                cv::circle(out_rgba, cv::Point(w / 2, h / 2), 90,
+                           cv::Scalar(240, 240, 240, 255), 3);
+                const int px = 220 + static_cast<int>((source_ms * 400) / 1500);
+                cv::circle(out_rgba, cv::Point(px, h / 2), 20,
+                           cv::Scalar(248, 180, 203, 255), -1);
+                return true;
+            };
+
+            // 2. Export Full Montage MP4 (video + 440 Hz stereo AAC audio).
+            render::ExportJobRequest mp4_job;
+            mp4_job.job_id = "self_test_mp4";
+            mp4_job.type = render::ExportJobType::FullMontage;
+            mp4_job.sequence = seq;
+            mp4_job.render_ctx = rctx;
+            mp4_job.output_path = mp4_path;
+            mp4_job.encoder_config.width = 1280;
+            mp4_job.encoder_config.height = 720;
+            mp4_job.encoder_config.fps_num = 30;
+            mp4_job.encoder_config.fps_den = 1;
+            mp4_job.encoder_config.video_bitrate_bps = 4000000;
+            mp4_job.encoder_config.include_audio = true;
+            mp4_job.encoder_config.hw_caps = hw;
+            mp4_job.play_completion_chime = false;
+
+            double phase = 0.0;
+            mp4_job.synthetic_audio_provider = [&phase](
+                TimecodeMs,
+                size_t frame_count,
+                std::vector<float>& out_stereo
+            ) {
+                out_stereo.resize(frame_count * 2u);
+                constexpr double kTwoPi = 6.283185307179586;
+                const double step = kTwoPi * 440.0 / 48000.0;
+                for (size_t i = 0; i < frame_count; ++i) {
+                    const float s = static_cast<float>(0.18 * std::sin(phase));
+                    out_stereo[i * 2u] = s;
+                    out_stereo[i * 2u + 1u] = s;
+                    phase += step;
+                }
+            };
+
+            const auto render_t0 = std::chrono::steady_clock::now();
+            const auto mp4_res = render::ExportJobQueue::executeJobOnCurrentContext(
+                mp4_job,
+                shaders
+            );
+            render_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - render_t0
+            ).count();
+
+            if (mp4_res.ok()) {
+                active_encoder = mp4_res.value().active_encoder;
+            }
+            reportCheck(
+                "full_montage_mp4_export",
+                mp4_res.ok() && mp4_res.value().status == render::ExportJobStatus::Completed,
+                mp4_res.ok()
+                    ? ("encoder=" + active_encoder + " render_ms=" + std::to_string(render_ms))
+                    : mp4_res.error().message
+            );
+
+            // 3. Export Static PNG Snapshot at t = 1800 ms (inside stop-frame + Hybrid 3D overlay).
+            render::ExportJobRequest png_job;
+            png_job.job_id = "self_test_png";
+            png_job.type = render::ExportJobType::StaticFrame;
+            png_job.sequence = seq;
+            png_job.render_ctx = rctx;
+            png_job.output_path = png_path;
+            png_job.static_frame_time_ms = 1800;
+            png_job.encoder_config.width = 1280;
+            png_job.encoder_config.height = 720;
+            png_job.play_completion_chime = false;
+
+            const auto png_res = render::ExportJobQueue::executeJobOnCurrentContext(
+                png_job,
+                shaders
+            );
+            const uintmax_t png_size = std::filesystem::exists(png_path, ec)
+                ? std::filesystem::file_size(png_path, ec)
+                : 0;
+            reportCheck(
+                "static_png_snapshot",
+                png_res.ok() && png_size > 1024,
+                png_res.ok()
+                    ? ("bytes=" + std::to_string(png_size))
+                    : png_res.error().message
+            );
+
+            // 4. Validate rendered MP4 via MediaProbe.
+            const auto probe_res = media::MediaProbe::probe(mp4_path);
+            const bool probe_ok =
+                probe_res.ok() &&
+                probe_res.value().width == 1280 &&
+                probe_res.value().height == 720 &&
+                probe_res.value().duration_ms >= 2800 &&
+                probe_res.value().has_audio &&
+                probe_res.value().file_size_bytes > 1024;
+            reportCheck(
+                "media_probe_mp4_validation",
+                probe_ok,
+                probe_res.ok()
+                    ? ("w=" + std::to_string(probe_res.value().width) +
+                       " h=" + std::to_string(probe_res.value().height) +
+                       " dur_ms=" + std::to_string(probe_res.value().duration_ms) +
+                       " vcodec=" + probe_res.value().video_codec +
+                       " acodec=" + probe_res.value().audio_codec +
+                       " bytes=" + std::to_string(probe_res.value().file_size_bytes))
+                    : probe_res.error().message
+            );
+
+            shaders.clear();
+        }
+
+        gl_ctx.shutdown();
+    }
+
+    // 5. Clean up all temporary files.
+    std::filesystem::remove_all(temp_dir, ec);
+    const bool cleanup_ok = !std::filesystem::exists(temp_dir, ec);
+    reportCheck("temp_cleanup", cleanup_ok, "zero temporary artifacts remaining");
+
+    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0
+    ).count();
+
+    nlohmann::json summary = {
+        {"test", "self-test-render"},
+        {"status", all_ok ? "pass" : "fail"},
+        {"tier", static_cast<int>(hw.tier)},
+        {"duration_ms", elapsed_ms},
+        {"details", {
+            {"active_encoder", active_encoder},
+            {"render_ms", render_ms},
+            {"width", 1280},
+            {"height", 720}
+        }}
+    };
+    console.writeLine(summary.dump());
+
+    return all_ok ? 0 : 1;
+}
+
 int runSmokeUi(
     const PortablePaths& paths,
     const std::chrono::steady_clock::time_point& process_start
@@ -1957,6 +2240,7 @@ int WINAPI wWinMain(
     bool self_test_media = false;
     bool self_test_tagging = false;
     bool self_test_vision = false;
+    bool self_test_render = false;
     bool smoke_ui = false;
     std::filesystem::path self_test_media_path;
     for (size_t i = 0; i < args.size(); ++i) {
@@ -1974,12 +2258,14 @@ int WINAPI wWinMain(
             self_test_tagging = true;
         } else if (arg == L"--self-test-vision") {
             self_test_vision = true;
+        } else if (arg == L"--self-test-render") {
+            self_test_render = true;
         } else if (arg == L"--smoke-ui") {
             smoke_ui = true;
         }
     }
 
-    const bool headless = self_test_hw || self_test_db || self_test_media || self_test_tagging || self_test_vision || smoke_ui;
+    const bool headless = self_test_hw || self_test_db || self_test_media || self_test_tagging || self_test_vision || self_test_render || smoke_ui;
 
     // Single-instance guard (Audit Gate A1: RAII UniqueHandle).
     UniqueHandle instance_mutex(::CreateMutexW(
@@ -2017,6 +2303,8 @@ int WINAPI wWinMain(
         exit_code = runSelfTestTagging(paths);
     } else if (self_test_vision) {
         exit_code = runSelfTestVision(paths);
+    } else if (self_test_render) {
+        exit_code = runSelfTestRender(paths);
     } else if (smoke_ui) {
         exit_code = runSmokeUi(paths, process_start);
     } else {

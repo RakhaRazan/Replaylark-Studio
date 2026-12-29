@@ -160,6 +160,10 @@ add_executable(ReplaylarkCore WIN32
     src/render/GlContextManager.cpp
     src/render/ShaderLibrary.cpp
     src/render/FrameCompositor.cpp
+    src/render/OffscreenRenderer.cpp
+    src/render/VideoEncoder.cpp
+    src/render/ExportJobQueue.cpp
+    src/render/DualScreenPresenter.cpp
     src/ui/ThemeManager.cpp
     src/ui/HardwareStatusBar.cpp
     src/ui/StudioSettingsModal.cpp
