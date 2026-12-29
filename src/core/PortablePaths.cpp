@@ -172,21 +172,25 @@ bool PortablePaths::probeDirectoryWritable(const std::filesystem::path& dir) {
     return ok == TRUE && written == 1;
 }
 
-Result<void> PortablePaths::initialize() {
+Result<void> PortablePaths::initialize(const std::filesystem::path& master_root_override) {
     auto exe_res = resolveExecutablePath();
     if (!exe_res.ok()) {
         return Result<void>::failure(exe_res.error().code, exe_res.error().message);
     }
 
     exe_path_ = exe_res.value();
-    std::filesystem::path exe_dir = exe_path_.parent_path();
-
-    // If running from <master_root>/runtime/ReplaylarkCore.exe, walk up one level.
-    const std::wstring parent_name = exe_dir.filename().wstring();
-    if (equalsIgnoreCaseAscii(parent_name, L"runtime")) {
-        master_root_ = exe_dir.parent_path();
+    if (!master_root_override.empty()) {
+        master_root_ = master_root_override;
     } else {
-        master_root_ = exe_dir;
+        std::filesystem::path exe_dir = exe_path_.parent_path();
+
+        // If running from <master_root>/runtime/ReplaylarkCore.exe, walk up one level.
+        const std::wstring parent_name = exe_dir.filename().wstring();
+        if (equalsIgnoreCaseAscii(parent_name, L"runtime")) {
+            master_root_ = exe_dir.parent_path();
+        } else {
+            master_root_ = exe_dir;
+        }
     }
 
     runtime_dir_ = master_root_ / L"runtime";

@@ -459,6 +459,31 @@ add_test(
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 )
 
-set_tests_properties(test_coding_board_xml test_packet_index_vfr test_tagging_engine test_homography_accuracy test_telestration_scene test_time_remapper_stopframe test_board2d_and_report test_onnx_bytetrack test_i18n_parity PROPERTIES
+add_executable(test_hw_fallback_probe
+    tests/test_hw_fallback_probe.cpp
+)
+
+replaylark_apply_common_options(test_hw_fallback_probe)
+
+target_link_libraries(test_hw_fallback_probe PRIVATE
+    ReplaylarkCoreLib
+    GTest::gtest_main
+)
+
+add_custom_command(TARGET test_hw_fallback_probe POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${REPLAYLARK_ORT_DLL}"
+        "${REPLAYLARK_DML_DLL}"
+        "$<TARGET_FILE_DIR:test_hw_fallback_probe>"
+    COMMENT "Copying ONNX Runtime and DirectML DLLs next to test_hw_fallback_probe"
+)
+
+add_test(
+    NAME test_hw_fallback_probe
+    COMMAND test_hw_fallback_probe
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+)
+
+set_tests_properties(test_coding_board_xml test_packet_index_vfr test_tagging_engine test_homography_accuracy test_telestration_scene test_time_remapper_stopframe test_board2d_and_report test_onnx_bytetrack test_i18n_parity test_hw_fallback_probe PROPERTIES
     ENVIRONMENT "PATH=${CMAKE_SOURCE_DIR}/runtime;$ENV{PATH}"
 )

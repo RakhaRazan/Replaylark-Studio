@@ -19,10 +19,15 @@ namespace replaylark {
 class RenderExportDialog {
 public:
     RenderExportDialog() = default;
-    ~RenderExportDialog() noexcept { job_queue_.shutdown(); }
+    ~RenderExportDialog() noexcept { shutdown(); }
 
     RenderExportDialog(const RenderExportDialog&) = delete;
     RenderExportDialog& operator=(const RenderExportDialog&) = delete;
+
+    void shutdown() noexcept {
+        job_queue_.shutdown();
+        is_open_ = false;
+    }
 
     void openForMontage(const std::filesystem::path& default_dir);
     void openForSingleClip(

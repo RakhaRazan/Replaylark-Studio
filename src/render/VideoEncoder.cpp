@@ -95,7 +95,7 @@ std::vector<std::string> VideoEncoder::buildCandidateEncoderList(
     const std::string pref = toLowerAscii(config.preferred_encoder);
     const bool want_hevc = (config.codec_pref == VideoCodecPreference::H265);
 
-    if (pref == "libopenh264" || pref == "sw") {
+    if (pref == "libopenh264" || pref == "openh264" || pref == "sw" || pref == "software") {
         appendUnique(candidates, "libopenh264");
         return candidates;
     }

@@ -342,6 +342,7 @@ void AppShell::promptOpenVideoDialog() {
 }
 
 void AppShell::shutdown() noexcept {
+    // 1. Stop all background workers before releasing OpenGL or SQLite resources (Audit Gate A1).
     cancelAutoTrackAllPlayers();
     if (ai_thread_pool_) {
         ai_thread_pool_->shutdown();
@@ -349,19 +350,27 @@ void AppShell::shutdown() noexcept {
     }
     onnx_tracker_.unloadModel();
     pitch_auto_detector_.unloadOnnxKeypointsModel();
+    render_export_dialog_.shutdown();
+    timeline_panel_.shutdown();
     dual_screen_presenter_.close();
     dual_screen_active_ = false;
     if (gl_ctx_.window() != nullptr) {
         glfwSetDropCallback(gl_ctx_.window(), nullptr);
         glfwSetWindowUserPointer(gl_ctx_.window(), nullptr);
     }
-    closeProject();
+
+    // 2. Stop media workers (ProxyGenerator, ThumbnailStripGen, VideoDecoder) and release GL textures
+    //    while the OpenGL context is still active.
     clip_list_panel_.shutdown();
     lineup_overlay_panel_.shutdown();
     pdf_report_panel_.shutdown();
     viewport_.shutdown();
     shader_lib_.clear();
 
+    // 3. Flush SQLite WAL checkpoint and close project database cleanly.
+    closeProject();
+
+    // 4. Persist window bounds and tear down ImGui + OpenGL context last.
     if (imgui_initialized_) {
         if (settings_mgr_ != nullptr && paths_ != nullptr && gl_ctx_.window() != nullptr) {
             hotkey_router_.saveOverridesToSettings(*settings_mgr_);

@@ -60,6 +60,7 @@
 #include <opencv2/imgproc.hpp>
 
 #include <windows.h>
+#include <psapi.h>
 #include <shellapi.h>
 
 #include <nlohmann/json.hpp>
@@ -114,7 +115,14 @@ public:
             return;
         }
 
+        if (s_attach_refcount_ > 0) {
+            ++s_attach_refcount_;
+            attached_ = true;
+            return;
+        }
+
         if (::AttachConsole(ATTACH_PARENT_PROCESS)) {
+            s_attach_refcount_ = 1;
             attached_ = true;
             ::SetConsoleOutputCP(CP_UTF8);
             FILE* dummy = nullptr;
@@ -127,7 +135,10 @@ public:
         if (attached_) {
             std::fflush(stdout);
             std::fflush(stderr);
-            ::FreeConsole();
+            if (--s_attach_refcount_ <= 0) {
+                s_attach_refcount_ = 0;
+                ::FreeConsole();
+            }
         }
     }
 
@@ -149,9 +160,36 @@ public:
     }
 
 private:
+    static inline int s_attach_refcount_ = 0;
     HANDLE pipe_out_ = nullptr;
     bool attached_ = false;
 };
+
+HardwareCapabilities detectHardwareForRun(bool force_cpu) {
+    HardwareCapabilities hw = HardwareProbe::detect();
+    if (force_cpu) {
+        hw.tier = HardwareTier::Tier0_LegacyCpu;
+        hw.selected_gpu.name = "Forced Tier 0 CPU-Only Mode";
+        hw.selected_gpu.vendor = GpuVendor::Microsoft;
+        hw.selected_gpu.is_software = true;
+        hw.selected_gpu.dedicated_vram_mb = 0;
+        hw.defaults = HardwareProbe::buildDefaults(HardwareTier::Tier0_LegacyCpu, GpuVendor::Microsoft);
+        hw.defaults.decoder_mode = "sw";
+        hw.defaults.encoder_mode = "libopenh264";
+        hw.defaults.ring_buffer_frames = 16;
+        hw.defaults.default_tracker = "classical_kcf";
+    }
+    return hw;
+}
+
+double queryPeakWorkingSetMb() noexcept {
+    PROCESS_MEMORY_COUNTERS pmc{};
+    pmc.cb = sizeof(pmc);
+    if (::GetProcessMemoryInfo(::GetCurrentProcess(), &pmc, sizeof(pmc))) {
+        return static_cast<double>(pmc.PeakWorkingSetSize) / (1024.0 * 1024.0);
+    }
+    return 0.0;
+}
 
 class CounterCommand final : public ICommand {
 public:
@@ -168,7 +206,7 @@ private:
     std::string label_;
 };
 
-int runSelfTestHw(const PortablePaths& paths) {
+int runSelfTestHw(const PortablePaths& paths, bool force_cpu = false) {
     HeadlessConsole console;
     const auto t0 = std::chrono::steady_clock::now();
 
@@ -185,7 +223,7 @@ int runSelfTestHw(const PortablePaths& paths) {
     };
 
     // 1. DXGI GPU Detection & 2015-Baseline Tier Classification.
-    const HardwareCapabilities hw = HardwareProbe::detect();
+    const HardwareCapabilities hw = detectHardwareForRun(force_cpu);
     const bool gpu_ok = !hw.selected_gpu.name.empty() &&
                         hw.cpu_logical_cores >= 1 &&
                         hw.cpu_physical_cores >= 1 &&
@@ -833,7 +871,8 @@ Result<void> synthesizeVfrTestMp4(const std::filesystem::path& output_path) {
 
 int runSelfTestMedia(
     const PortablePaths& paths,
-    const std::filesystem::path& optional_video_path
+    const std::filesystem::path& optional_video_path,
+    bool force_cpu = false
 ) {
     using namespace replaylark::media;
 
@@ -870,7 +909,7 @@ int runSelfTestMedia(
         );
     }
 
-    const HardwareCapabilities hw = HardwareProbe::detect();
+    const HardwareCapabilities hw = detectHardwareForRun(force_cpu);
     std::string active_decoder_label = "SW";
     size_t peak_buf_frames = 0;
     size_t peak_buf_bytes = 0;
@@ -940,7 +979,7 @@ int runSelfTestMedia(
     // 3. VideoDecoder forward/backward stepping, random seeks & bounded FrameRingBuffer check.
     {
         VideoDecoder decoder;
-        const auto open_res = decoder.open(target_video, hw, "auto", 16);
+        const auto open_res = decoder.open(target_video, hw, force_cpu ? "software" : "auto", 16);
         bool decode_ok = open_res.ok() && decoder.isOpen();
         std::string fail_detail;
         if (decode_ok) {
@@ -1448,12 +1487,12 @@ cv::Mat renderVisionSelfTestPlayerFrame(int width, int height, float cx_f, float
     return frame;
 }
 
-int runSelfTestVision(const PortablePaths& paths) {
+int runSelfTestVision(const PortablePaths& paths, bool force_cpu = false) {
     using namespace replaylark::vision;
 
     HeadlessConsole console;
     const auto t0 = std::chrono::steady_clock::now();
-    const HardwareCapabilities hw = HardwareProbe::detect();
+    const HardwareCapabilities hw = detectHardwareForRun(force_cpu);
 
     bool all_ok = true;
     auto reportCheck = [&](const std::string& name, bool ok, const std::string& detail) {
@@ -1682,7 +1721,7 @@ int runSelfTestVision(const PortablePaths& paths) {
     );
 
     const ActiveExecutionProvider onnx_ep = OnnxRuntimeSupport::probeAvailableProvider(
-        ExecutionProviderPreference::AutoDirectML,
+        force_cpu ? ExecutionProviderPreference::CpuOnly : ExecutionProviderPreference::AutoDirectML,
         hw.cpu_physical_cores,
         0
     );
@@ -1728,7 +1767,7 @@ int runSelfTestVision(const PortablePaths& paths) {
     return all_ok ? 0 : 1;
 }
 
-int runSelfTestRender(const PortablePaths& paths) {
+int runSelfTestRender(const PortablePaths& paths, bool force_cpu = false) {
     HeadlessConsole console;
     const auto t0 = std::chrono::steady_clock::now();
 
@@ -1744,7 +1783,7 @@ int runSelfTestRender(const PortablePaths& paths) {
         Logger::info("{}", line);
     };
 
-    const HardwareCapabilities hw = HardwareProbe::detect();
+    const HardwareCapabilities hw = detectHardwareForRun(force_cpu);
 
     const std::filesystem::path temp_dir =
         paths.cacheDir() / (L"self_test_render_" + std::to_wstring(::GetCurrentProcessId()));
@@ -1881,6 +1920,7 @@ int runSelfTestRender(const PortablePaths& paths) {
             mp4_job.encoder_config.fps_den = 1;
             mp4_job.encoder_config.video_bitrate_bps = 4000000;
             mp4_job.encoder_config.include_audio = true;
+            mp4_job.encoder_config.preferred_encoder = force_cpu ? "libopenh264" : "auto";
             mp4_job.encoder_config.hw_caps = hw;
             mp4_job.play_completion_chime = false;
 
@@ -2098,13 +2138,22 @@ int runSelfTestRender(const PortablePaths& paths) {
 
 int runSmokeUi(
     const PortablePaths& paths,
-    const std::chrono::steady_clock::time_point& process_start
+    const std::chrono::steady_clock::time_point& process_start,
+    bool force_cpu = false
 ) {
     HeadlessConsole console;
 
-    const HardwareCapabilities hw = HardwareProbe::detect();
+    const HardwareCapabilities hw = detectHardwareForRun(force_cpu);
     SettingsManager settings_mgr;
     settings_mgr.resetToDefaults();
+    if (force_cpu) {
+        settings_mgr.mutableSettings().tier_override = "tier0";
+        settings_mgr.mutableSettings().decode_backend = "sw";
+        settings_mgr.mutableSettings().encode_backend = "libx264";
+        settings_mgr.mutableSettings().ring_buffer_frames = 16;
+        settings_mgr.mutableSettings().enable_directml_onnx = false;
+        settings_mgr.mutableSettings().onnx_execution_provider = "cpu_only";
+    }
 
     LocalizationManager i18n;
     (void)i18n.initialize(paths.localesDir(), "id");
@@ -2224,10 +2273,10 @@ int runSmokeUi(
     int64_t startup_ms = 0;
 
     static constexpr const char* kLiveSwitchLangs[] = {
-        "en", "id", "de", "ru", "vi", "ja", "ko", "zh"
+        "id", "en", "es", "fr", "de", "it", "pt", "nl", "ru", "vi", "ja", "ko", "zh"
     };
 
-    for (int frame = 0; frame < 44; ++frame) {
+    for (int frame = 0; frame < 49; ++frame) {
         if (frame == 0) {
             shell.setActiveWorkspace(WorkspaceTab::Tagging);
         } else if (frame == 6) {
@@ -2266,14 +2315,14 @@ int runSmokeUi(
         } else if (frame == 16) {
             shell.setActiveWorkspace(WorkspaceTab::PdfReport);
         } else if (frame == 20) {
-            // Dark -> Light, id -> en, Settings Tab 04 (Vision & Tracking) + Tab 05
+            // Dark -> Light, Settings Tabs 01-06
             shell.setActiveWorkspace(WorkspaceTab::VideoEditor);
             shell.theme().setThemeMode("light");
             (void)i18n.setLanguage("en");
             shell.theme().setLanguage("en");
-            shell.openSettingsTab(3);
-        } else if (frame == 24) {
-            shell.openSettingsTab(5);
+            shell.openSettingsTab(0);
+        } else if (frame >= 21 && frame <= 25) {
+            shell.openSettingsTab(frame - 20);
         } else if (frame == 28) {
             // Close modal, test DualScreenPresenter safe open/present/close lifecycle, switch back to Dark/id
             shell.closeSettingsModal();
@@ -2286,8 +2335,8 @@ int runSmokeUi(
             (void)i18n.setLanguage("id");
             shell.theme().setLanguage("id");
             shell.setActiveWorkspace(WorkspaceTab::Tagging);
-        } else if (frame >= 36 && frame < 44) {
-            // Live multi-script language cycling (en, id, de, ru, vi, ja, ko, zh) with FreeType font merging
+        } else if (frame >= 36 && frame < 49) {
+            // Live 13-language cycling with Windows System Font Merging
             const char* lang = kLiveSwitchLangs[frame - 36];
             if (!i18n.setLanguage(lang).ok()) {
                 all_ok = false;
@@ -2438,6 +2487,136 @@ int runSmokeUi(
     return all_ok ? 0 : 1;
 }
 
+int runSelfTestAll(
+    const PortablePaths& paths,
+    bool force_cpu,
+    const std::chrono::steady_clock::time_point& process_start
+) {
+    HeadlessConsole console;
+    const auto suite_start = std::chrono::steady_clock::now();
+
+    struct GateResult {
+        std::string name;
+        bool passed = false;
+        int64_t elapsed_ms = 0;
+        double peak_ram_mb = 0.0;
+    };
+
+    std::vector<GateResult> results;
+    results.reserve(7);
+
+    auto runGate = [&](const std::string& label, auto&& fn) {
+        const auto g0 = std::chrono::steady_clock::now();
+        const int rc = fn();
+        const auto g_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - g0
+        ).count();
+        const double peak_mb = queryPeakWorkingSetMb();
+        results.push_back(GateResult{label, rc == 0, g_ms, peak_mb});
+    };
+
+    runGate("1. --self-test-hw", [&]() { return runSelfTestHw(paths, force_cpu); });
+    runGate("2. --self-test-db", [&]() { return runSelfTestDb(paths); });
+    runGate("3. --self-test-media", [&]() { return runSelfTestMedia(paths, {}, force_cpu); });
+    runGate("4. --self-test-tagging", [&]() { return runSelfTestTagging(paths); });
+    runGate("5. --self-test-vision", [&]() { return runSelfTestVision(paths, force_cpu); });
+    runGate("6. --self-test-render", [&]() { return runSelfTestRender(paths, force_cpu); });
+    runGate("7. --smoke-ui", [&]() { return runSmokeUi(paths, process_start, force_cpu); });
+
+    // Verify zero leftover self-test temp files remain in cacheDir().
+    int leftover_temp_entries = 0;
+    std::error_code ec;
+    if (std::filesystem::exists(paths.cacheDir(), ec)) {
+        for (const auto& entry : std::filesystem::directory_iterator(paths.cacheDir(), ec)) {
+            if (ec) {
+                break;
+            }
+            const std::string fname = PortablePaths::wideToUtf8(entry.path().filename().wstring());
+            if (fname.rfind("self_test_", 0) == 0 || fname.rfind("smoke_ui_", 0) == 0) {
+                ++leftover_temp_entries;
+                std::filesystem::remove_all(entry.path(), ec);
+            }
+        }
+    }
+
+    const auto total_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - suite_start
+    ).count();
+    const double final_peak_mb = queryPeakWorkingSetMb();
+
+    bool all_passed = (leftover_temp_entries == 0) && (final_peak_mb < 850.0);
+    for (const auto& r : results) {
+        if (!r.passed) {
+            all_passed = false;
+        }
+    }
+
+    console.writeLine("");
+    console.writeLine("========================================================================");
+    console.writeLine(
+        std::string("Replaylark v1.0.0 Unified Self-Test Scorecard (mode=") +
+        (force_cpu ? "force-cpu" : "auto") + ")"
+    );
+    console.writeLine("------------------------------------------------------------------------");
+    console.writeLine("Gate                      Status   Elapsed (ms)   Peak RAM (MB)");
+    console.writeLine("------------------------------------------------------------------------");
+    for (const auto& r : results) {
+        char row[160] = {};
+        std::snprintf(
+            row,
+            sizeof(row),
+            "%-25s %-8s %9lld ms   %9.1f MB",
+            r.name.c_str(),
+            r.passed ? "[PASS]" : "[FAIL]",
+            static_cast<long long>(r.elapsed_ms),
+            r.peak_ram_mb
+        );
+        console.writeLine(row);
+    }
+    console.writeLine("------------------------------------------------------------------------");
+    {
+        char total_row[160] = {};
+        std::snprintf(
+            total_row,
+            sizeof(total_row),
+            "%-25s %-8s %9lld ms   %9.1f MB (budget < 850 MB)",
+            "TOTAL",
+            all_passed ? "[PASS]" : "[FAIL]",
+            static_cast<long long>(total_ms),
+            final_peak_mb
+        );
+        console.writeLine(total_row);
+    }
+    console.writeLine(
+        "Temp cleanup check: " +
+        std::string(leftover_temp_entries == 0 ? "PASS (0 leftover files)" : "FAIL")
+    );
+    console.writeLine("========================================================================");
+
+    nlohmann::json gates_json = nlohmann::json::array();
+    for (const auto& r : results) {
+        gates_json.push_back({
+            {"gate", r.name},
+            {"status", r.passed ? "pass" : "fail"},
+            {"duration_ms", r.elapsed_ms},
+            {"peak_ram_mb", r.peak_ram_mb}
+        });
+    }
+    nlohmann::json summary = {
+        {"test", "self-test-all"},
+        {"mode", force_cpu ? "force-cpu" : "auto"},
+        {"status", all_passed ? "pass" : "fail"},
+        {"duration_ms", total_ms},
+        {"peak_ram_mb", final_peak_mb},
+        {"ram_budget_mb", 850.0},
+        {"leftover_temp_entries", leftover_temp_entries},
+        {"gates", gates_json}
+    };
+    console.writeLine(summary.dump());
+
+    return all_passed ? 0 : 1;
+}
+
 } // namespace
 
 int WINAPI wWinMain(
@@ -2452,6 +2631,7 @@ int WINAPI wWinMain(
     ::SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
     const auto args = parseCommandLineArgs();
+    bool self_test_all = false;
     bool self_test_hw = false;
     bool self_test_db = false;
     bool self_test_media = false;
@@ -2459,10 +2639,13 @@ int WINAPI wWinMain(
     bool self_test_vision = false;
     bool self_test_render = false;
     bool smoke_ui = false;
+    bool force_cpu = false;
     std::filesystem::path self_test_media_path;
     for (size_t i = 0; i < args.size(); ++i) {
         const auto& arg = args[i];
-        if (arg == L"--self-test-hw") {
+        if (arg == L"--self-test-all") {
+            self_test_all = true;
+        } else if (arg == L"--self-test-hw") {
             self_test_hw = true;
         } else if (arg == L"--self-test-db") {
             self_test_db = true;
@@ -2479,10 +2662,13 @@ int WINAPI wWinMain(
             self_test_render = true;
         } else if (arg == L"--smoke-ui") {
             smoke_ui = true;
+        } else if (arg == L"--force-cpu") {
+            force_cpu = true;
         }
     }
 
-    const bool headless = self_test_hw || self_test_db || self_test_media || self_test_tagging || self_test_vision || self_test_render || smoke_ui;
+    const bool headless = self_test_all || self_test_hw || self_test_db || self_test_media ||
+                          self_test_tagging || self_test_vision || self_test_render || smoke_ui;
 
     // Single-instance guard (Audit Gate A1: RAII UniqueHandle).
     UniqueHandle instance_mutex(::CreateMutexW(
@@ -2505,25 +2691,28 @@ int WINAPI wWinMain(
 
     (void)Logger::initialize(paths.logsDir());
     Logger::info(
-        "ReplaylarkCore starting (storage_mode={})",
-        paths.isPortable() ? "portable" : "localappdata_fallback"
+        "ReplaylarkCore starting (storage_mode={} force_cpu={})",
+        paths.isPortable() ? "portable" : "localappdata_fallback",
+        force_cpu ? "true" : "false"
     );
 
     int exit_code = 0;
-    if (self_test_hw) {
-        exit_code = runSelfTestHw(paths);
+    if (self_test_all) {
+        exit_code = runSelfTestAll(paths, force_cpu, process_start);
+    } else if (self_test_hw) {
+        exit_code = runSelfTestHw(paths, force_cpu);
     } else if (self_test_db) {
         exit_code = runSelfTestDb(paths);
     } else if (self_test_media) {
-        exit_code = runSelfTestMedia(paths, self_test_media_path);
+        exit_code = runSelfTestMedia(paths, self_test_media_path, force_cpu);
     } else if (self_test_tagging) {
         exit_code = runSelfTestTagging(paths);
     } else if (self_test_vision) {
-        exit_code = runSelfTestVision(paths);
+        exit_code = runSelfTestVision(paths, force_cpu);
     } else if (self_test_render) {
-        exit_code = runSelfTestRender(paths);
+        exit_code = runSelfTestRender(paths, force_cpu);
     } else if (smoke_ui) {
-        exit_code = runSmokeUi(paths, process_start);
+        exit_code = runSmokeUi(paths, process_start, force_cpu);
     } else {
         SettingsManager settings_mgr;
         (void)settings_mgr.load(paths.settingsPath());
@@ -2531,7 +2720,7 @@ int WINAPI wWinMain(
         LocalizationManager i18n;
         (void)i18n.initialize(paths.localesDir(), settings_mgr.settings().ui_language);
 
-        const HardwareCapabilities hw = HardwareProbe::detect();
+        const HardwareCapabilities hw = detectHardwareForRun(force_cpu);
 
         AppShell shell;
         auto init_res = shell.initialize(paths, hw, settings_mgr, i18n, false);

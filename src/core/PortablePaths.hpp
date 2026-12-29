@@ -15,7 +15,7 @@ enum class StorageMode {
 
 class PortablePaths {
 public:
-    Result<void> initialize();
+    Result<void> initialize(const std::filesystem::path& master_root_override = {});
 
     const std::filesystem::path& executablePath() const noexcept { return exe_path_; }
     const std::filesystem::path& masterRoot() const noexcept { return master_root_; }

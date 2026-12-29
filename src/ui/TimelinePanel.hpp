@@ -29,10 +29,17 @@ public:
     static constexpr float kDefaultHeightPx = 210.0f;
 
     TimelinePanel() = default;
-    ~TimelinePanel() = default;
+    ~TimelinePanel() noexcept { shutdown(); }
 
     TimelinePanel(const TimelinePanel&) = delete;
     TimelinePanel& operator=(const TimelinePanel&) = delete;
+
+    void shutdown() noexcept {
+        if (vo_recorder_.isRecording()) {
+            (void)vo_recorder_.stopRecording();
+        }
+        tc_modal_open_ = false;
+    }
 
     void render(
         timeline::SequenceModel& sequence,
