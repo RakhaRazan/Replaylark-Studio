@@ -37,6 +37,15 @@
         "openh264"
       ]
     },
-    "miniaudio"
+    "miniaudio",
+    {
+      "name": "opencv4",
+      "default-features": false,
+      "features": [
+        "contrib",
+        "jpeg",
+        "png"
+      ]
+    }
   ]
 }

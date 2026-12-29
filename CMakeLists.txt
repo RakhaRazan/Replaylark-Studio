@@ -20,6 +20,7 @@ find_package(glad CONFIG REQUIRED)
 find_package(imgui CONFIG REQUIRED)
 find_package(Freetype REQUIRED)
 find_package(FFMPEG REQUIRED)
+find_package(OpenCV CONFIG REQUIRED)
 
 function(replaylark_apply_common_options target_name)
     target_compile_definitions(${target_name} PRIVATE
@@ -76,6 +77,13 @@ add_library(ReplaylarkCoreLib STATIC
     src/media/AudioEngine.cpp
     src/media/ProxyGenerator.cpp
     src/media/ThumbnailStripGen.cpp
+    src/vision/PitchModel.cpp
+    src/vision/HomographySolver.cpp
+    src/vision/PitchAutoDetector.cpp
+    src/vision/CameraMotionTracker.cpp
+    src/vision/TurfSegmentation.cpp
+    src/vision/ClassicalTracker.cpp
+    src/vision/TrackKeyframeEditor.cpp
 )
 
 replaylark_apply_common_options(ReplaylarkCoreLib)
@@ -86,6 +94,7 @@ target_include_directories(ReplaylarkCoreLib PUBLIC
 
 target_include_directories(ReplaylarkCoreLib SYSTEM PUBLIC
     ${FFMPEG_INCLUDE_DIRS}
+    ${OpenCV_INCLUDE_DIRS}
 )
 
 target_link_libraries(ReplaylarkCoreLib PUBLIC
@@ -93,6 +102,7 @@ target_link_libraries(ReplaylarkCoreLib PUBLIC
     spdlog::spdlog
     unofficial::sqlite3::sqlite3
     ${FFMPEG_LIBRARIES}
+    ${OpenCV_LIBS}
     dxgi
     dwmapi
     shell32
@@ -182,6 +192,12 @@ if(DEFINED _REPLAYLARK_VCPKG_BIN AND EXISTS "${_REPLAYLARK_VCPKG_BIN}")
         "${_REPLAYLARK_VCPKG_BIN}/swresample*.dll"
         "${_REPLAYLARK_VCPKG_BIN}/openh264*.dll"
         "${_REPLAYLARK_VCPKG_BIN}/dav1d*.dll"
+        "${_REPLAYLARK_VCPKG_BIN}/opencv_*.dll"
+        "${_REPLAYLARK_VCPKG_BIN}/zlib*.dll"
+        "${_REPLAYLARK_VCPKG_BIN}/jpeg*.dll"
+        "${_REPLAYLARK_VCPKG_BIN}/libpng*.dll"
+        "${_REPLAYLARK_VCPKG_BIN}/libprotobuf*.dll"
+        "${_REPLAYLARK_VCPKG_BIN}/abseil_dll.dll"
     )
     if(_REPLAYLARK_FFMPEG_DLLS)
         add_custom_command(TARGET ReplaylarkCore POST_BUILD
@@ -189,7 +205,7 @@ if(DEFINED _REPLAYLARK_VCPKG_BIN AND EXISTS "${_REPLAYLARK_VCPKG_BIN}")
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 ${_REPLAYLARK_FFMPEG_DLLS}
                 "${CMAKE_SOURCE_DIR}/runtime"
-            COMMENT "Copying FFmpeg LGPL shared DLLs to ./runtime/"
+            COMMENT "Copying FFmpeg and OpenCV runtime DLLs to ./runtime/"
         )
     endif()
 endif()
@@ -250,6 +266,23 @@ add_test(
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 )
 
-set_tests_properties(test_coding_board_xml test_packet_index_vfr test_tagging_engine PROPERTIES
+add_executable(test_homography_accuracy
+    tests/test_homography_accuracy.cpp
+)
+
+replaylark_apply_common_options(test_homography_accuracy)
+
+target_link_libraries(test_homography_accuracy PRIVATE
+    ReplaylarkCoreLib
+    GTest::gtest_main
+)
+
+add_test(
+    NAME test_homography_accuracy
+    COMMAND test_homography_accuracy
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+)
+
+set_tests_properties(test_coding_board_xml test_packet_index_vfr test_tagging_engine test_homography_accuracy PROPERTIES
     ENVIRONMENT "PATH=${CMAKE_SOURCE_DIR}/runtime;$ENV{PATH}"
 )

@@ -27,7 +27,16 @@
 #include "media/ProxyGenerator.hpp"
 #include "media/ThumbnailStripGen.hpp"
 #include "media/VideoDecoder.hpp"
+#include "vision/CameraMotionTracker.hpp"
+#include "vision/ClassicalTracker.hpp"
+#include "vision/HomographySolver.hpp"
+#include "vision/PitchAutoDetector.hpp"
+#include "vision/PitchModel.hpp"
+#include "vision/TrackKeyframeEditor.hpp"
+#include "vision/TurfSegmentation.hpp"
 #include "ui/AppShell.hpp"
+
+#include <opencv2/imgproc.hpp>
 
 #include <windows.h>
 #include <shellapi.h>
@@ -1301,6 +1310,347 @@ int runSelfTestTagging(const PortablePaths& paths) {
     return all_ok ? 0 : 1;
 }
 
+Mat3x3 makeVisionSelfTestHomography(int width, int height, double pan_x_m) {
+    const double cx_cam = 52.5 + pan_x_m;
+    const double cy_cam = 95.0;
+    const double cz_cam = 26.0;
+    const double tx = 52.5 + pan_x_m;
+    const double ty = 34.0;
+    const double tz = 0.0;
+
+    double fx = tx - cx_cam;
+    double fy = ty - cy_cam;
+    double fz = tz - cz_cam;
+    const double flen = std::sqrt(fx * fx + fy * fy + fz * fz);
+    fx /= flen; fy /= flen; fz /= flen;
+
+    double rx = fy;
+    double ry = -fx;
+    double rz = 0.0;
+    const double rlen = std::sqrt(rx * rx + ry * ry);
+    rx /= rlen; ry /= rlen;
+
+    const double dx = fy * rz - fz * ry;
+    const double dy = fz * rx - fx * rz;
+    const double dz = fx * ry - fy * rx;
+
+    const double focal = static_cast<double>(width) * 0.92;
+    const double pp_x = static_cast<double>(width) * 0.5;
+    const double pp_y = static_cast<double>(height) * 0.52;
+
+    const double r_dot_c = rx * cx_cam + ry * cy_cam + rz * cz_cam;
+    const double d_dot_c = dx * cx_cam + dy * cy_cam + dz * cz_cam;
+    const double f_dot_c = fx * cx_cam + fy * cy_cam + fz * cz_cam;
+
+    double h[9] = {
+        focal * rx + pp_x * fx, focal * ry + pp_x * fy, -focal * r_dot_c - pp_x * f_dot_c,
+        focal * dx + pp_y * fx, focal * dy + pp_y * fy, -focal * d_dot_c - pp_y * f_dot_c,
+        fx,                     fy,                     -f_dot_c
+    };
+    const double norm = (std::abs(h[8]) > 1e-9) ? h[8] : 1.0;
+    Mat3x3 out;
+    for (int i = 0; i < 9; ++i) {
+        out.m[static_cast<size_t>(i)] = static_cast<float>(h[i] / norm);
+    }
+    return out;
+}
+
+cv::Mat renderVisionSelfTestPitchFrame(
+    int width,
+    int height,
+    const Mat3x3& H_pitch_to_img,
+    const vision::PitchModel& pitch
+) {
+    cv::Mat frame(height, width, CV_8UC3, cv::Scalar(22, 26, 28));
+    auto proj = [&](float mx, float my) -> cv::Point {
+        const auto p = vision::HomographySolver::pitchToImage(H_pitch_to_img, Vec2{mx, my});
+        if (!p.has_value()) {
+            return cv::Point(0, 0);
+        }
+        return cv::Point(static_cast<int>(std::lround(p->x)), static_cast<int>(std::lround(p->y)));
+    };
+
+    const float L = pitch.lengthMeters();
+    const float W = pitch.widthMeters();
+    constexpr int kStripes = 18;
+    const float stripe_w = L / static_cast<float>(kStripes);
+    for (int i = 0; i < kStripes; ++i) {
+        const float x0 = static_cast<float>(i) * stripe_w;
+        const float x1 = x0 + stripe_w;
+        const std::vector<cv::Point> poly = {
+            proj(x0, 0.0f), proj(x1, 0.0f), proj(x1, W), proj(x0, W)
+        };
+        const cv::Scalar col = (i % 2 == 0) ? cv::Scalar(48, 128, 52) : cv::Scalar(42, 114, 46);
+        cv::fillConvexPoly(frame, poly, col, cv::LINE_AA);
+    }
+    for (int gx = 3; gx < static_cast<int>(L); gx += 4) {
+        for (int gy = 3; gy < static_cast<int>(W); gy += 4) {
+            const cv::Point p = proj(static_cast<float>(gx), static_cast<float>(gy));
+            if (p.x >= 4 && p.x < width - 4 && p.y >= 4 && p.y < height - 4) {
+                const int shade = ((gx * 13 + gy * 7) % 2 == 0) ? 18 : -16;
+                cv::circle(
+                    frame,
+                    p,
+                    2,
+                    cv::Scalar(45 + shade, 122 + shade, 48 + shade),
+                    -1,
+                    cv::LINE_AA
+                );
+            }
+        }
+    }
+    const cv::Scalar white(242, 245, 242);
+    auto drawLineM = [&](float x0, float y0, float x1, float y1) {
+        cv::line(frame, proj(x0, y0), proj(x1, y1), white, 2, cv::LINE_AA);
+    };
+    drawLineM(0.0f, 0.0f, L, 0.0f);
+    drawLineM(L, 0.0f, L, W);
+    drawLineM(L, W, 0.0f, W);
+    drawLineM(0.0f, W, 0.0f, 0.0f);
+    drawLineM(L * 0.5f, 0.0f, L * 0.5f, W);
+    return frame;
+}
+
+cv::Mat renderVisionSelfTestPlayerFrame(int width, int height, float cx_f, float cy_f) {
+    cv::Mat frame(height, width, CV_8UC3, cv::Scalar(44, 122, 48));
+    for (int x = 0; x < width; x += 64) {
+        cv::rectangle(frame, cv::Rect(x, 0, 32, height), cv::Scalar(40, 114, 44), -1);
+    }
+    const int cx = static_cast<int>(std::lround(cx_f));
+    const int cy = static_cast<int>(std::lround(cy_f));
+    cv::rectangle(frame, cv::Rect(cx - 12, cy - 28, 24, 24), cv::Scalar(160, 40, 55), -1);
+    cv::rectangle(frame, cv::Rect(cx - 10, cy - 4, 20, 14), cv::Scalar(235, 235, 240), -1);
+    cv::circle(frame, cv::Point(cx, cy - 34), 7, cv::Scalar(170, 195, 225), -1);
+    cv::rectangle(frame, cv::Rect(cx - 9, cy + 10, 7, 16), cv::Scalar(35, 35, 45), -1);
+    cv::rectangle(frame, cv::Rect(cx + 2, cy + 10, 7, 16), cv::Scalar(35, 35, 45), -1);
+    cv::line(frame, cv::Point(cx - 6, cy - 22), cv::Point(cx + 6, cy - 10), cv::Scalar(240, 210, 90), 2);
+    return frame;
+}
+
+int runSelfTestVision(const PortablePaths& paths) {
+    using namespace replaylark::vision;
+
+    HeadlessConsole console;
+    const auto t0 = std::chrono::steady_clock::now();
+    const HardwareCapabilities hw = HardwareProbe::detect();
+
+    bool all_ok = true;
+    auto reportCheck = [&](const std::string& name, bool ok, const std::string& detail) {
+        if (!ok) {
+            all_ok = false;
+        }
+        const std::string line =
+            std::string("[self-test-vision] ") + name + ": " +
+            (ok ? "PASS" : "FAIL") + " (" + detail + ")";
+        console.writeLine(line);
+        Logger::info("{}", line);
+    };
+
+    // 1. PitchModel JSON loading.
+    const auto fifa_res = PitchModel::loadFromFile(
+        paths.assetsDir() / L"templates" / L"pitch_blueprints" / L"FIFA_105x68.json"
+    );
+    const auto futsal_res = PitchModel::loadFromFile(
+        paths.assetsDir() / L"templates" / L"pitch_blueprints" / L"Futsal_40x20.json"
+    );
+    const PitchModel pitch = fifa_res.ok() ? fifa_res.value() : PitchModel::createFifa105x68();
+    reportCheck(
+        "pitch_blueprints",
+        fifa_res.ok() && futsal_res.ok(),
+        "fifa=105x68m futsal=40x20m landmarks=" + std::to_string(pitch.landmarks().size())
+    );
+
+    // 2. HomographySolver accuracy, Ruler 18.0m distance, and 720p->1080p scaling.
+    const Mat3x3 gt_720 = makeVisionSelfTestHomography(1280, 720, 0.0);
+    const std::vector<std::string> keys = {
+        "halfway_top", "halfway_bottom",
+        "penalty_box_left_top_inner", "penalty_box_left_bottom_inner",
+        "penalty_box_right_top_inner", "penalty_box_right_bottom_inner"
+    };
+    std::vector<PointCorrespondence> corrs_720;
+    for (const auto& k : keys) {
+        const auto m_opt = pitch.landmark(k);
+        const auto px_opt = m_opt ? HomographySolver::pitchToImage(gt_720, *m_opt) : std::nullopt;
+        if (m_opt && px_opt) {
+            corrs_720.push_back(PointCorrespondence{*px_opt, *m_opt});
+        }
+    }
+
+    const auto solved = HomographySolver::solve(corrs_720, 3.0);
+    double reproj_err_px = 999.0;
+    float ruler_m = 0.0f;
+    double scaled_err_px = 999.0;
+    bool homography_ok = false;
+
+    if (solved.ok()) {
+        reproj_err_px = solved.value().reprojection_error_px;
+        const auto p1_px = HomographySolver::pitchToImage(gt_720, Vec2{43.5f, 29.0f});
+        const auto p2_px = HomographySolver::pitchToImage(gt_720, Vec2{61.5f, 29.0f});
+        const auto p1_m = p1_px ? HomographySolver::imageToPitch(solved.value().image_to_pitch, *p1_px) : std::nullopt;
+        const auto p2_m = p2_px ? HomographySolver::imageToPitch(solved.value().image_to_pitch, *p2_px) : std::nullopt;
+        if (p1_m && p2_m) {
+            ruler_m = PitchModel::distanceMeters(*p1_m, *p2_m);
+        }
+
+        const Mat3x3 H_1080_i2p = HomographySolver::scaleHomographyForResolution(
+            solved.value().image_to_pitch, 1280, 720, 1920, 1080
+        );
+        const auto H_1080_p2i = HomographySolver::invert(H_1080_i2p);
+        if (H_1080_p2i.has_value()) {
+            const Mat3x3 gt_1080 = makeVisionSelfTestHomography(1920, 1080, 0.0);
+            std::vector<PointCorrespondence> corrs_1080;
+            for (const auto& k : keys) {
+                const auto m_opt = pitch.landmark(k);
+                const auto px_opt = m_opt ? HomographySolver::pitchToImage(gt_1080, *m_opt) : std::nullopt;
+                if (m_opt && px_opt) {
+                    corrs_1080.push_back(PointCorrespondence{*px_opt, *m_opt});
+                }
+            }
+            scaled_err_px = HomographySolver::computeReprojectionErrorPx(*H_1080_p2i, corrs_1080);
+        }
+
+        homography_ok = (reproj_err_px < 1.0) &&
+                        (ruler_m >= 17.64f && ruler_m <= 18.36f) &&
+                        (scaled_err_px < 0.5);
+    }
+
+    reportCheck(
+        "homography_ruler_scale",
+        homography_ok,
+        "reproj_px=" + std::to_string(reproj_err_px) +
+            " ruler_18m=" + std::to_string(ruler_m) + "m" +
+            " scale_720_to_1080_px=" + std::to_string(scaled_err_px)
+    );
+
+    // 3. CameraMotionTracker synthetic pan drift (< 2.0 px).
+    double max_pan_drift_px = 999.0;
+    bool pan_ok = false;
+    {
+        const Mat3x3 H0_p2i = makeVisionSelfTestHomography(960, 540, 0.0);
+        const auto H0_i2p = HomographySolver::invert(H0_p2i);
+        if (H0_i2p.has_value()) {
+            const cv::Mat f0 = renderVisionSelfTestPitchFrame(960, 540, H0_p2i, pitch);
+            CameraMotionTracker cam_tracker;
+            cam_tracker.reset(f0, *H0_i2p, 0, 0);
+            max_pan_drift_px = 0.0;
+            pan_ok = true;
+            for (int f = 1; f <= 10; ++f) {
+                const Mat3x3 gt_p2i = makeVisionSelfTestHomography(960, 540, static_cast<double>(f) * 0.6);
+                const cv::Mat frame = renderVisionSelfTestPitchFrame(960, 540, gt_p2i, pitch);
+                const auto tr = cam_tracker.trackNextFrame(frame, f, f * 33);
+                const auto gt_px = HomographySolver::pitchToImage(gt_p2i, Vec2{52.5f, 34.0f});
+                const auto est_px = HomographySolver::pitchToImage(tr.pitch_to_image, Vec2{52.5f, 34.0f});
+                if (tr.drift_flagged || !gt_px || !est_px) {
+                    pan_ok = false;
+                    break;
+                }
+                const double err = std::hypot(
+                    static_cast<double>(gt_px->x - est_px->x),
+                    static_cast<double>(gt_px->y - est_px->y)
+                );
+                max_pan_drift_px = std::max(max_pan_drift_px, err);
+            }
+            pan_ok = pan_ok && (max_pan_drift_px < 2.0);
+        }
+    }
+    reportCheck(
+        "camera_motion_tracker",
+        pan_ok,
+        "max_pan_drift_px=" + std::to_string(max_pan_drift_px)
+    );
+
+    // 4. ClassicalTracker (0 MB VRAM) + TrackKeyframeEditor::correctPosition.
+    double max_player_err_px = 0.0;
+    bool tracker_ok = false;
+    std::string tracker_backend = "none";
+    uint32_t tracker_vram_mb = 999;
+    {
+        ClassicalTracker tracker(ClassicalTrackerAlgorithm::KCF);
+        tracker_vram_mb = tracker.vramEstimateMb();
+        std::vector<cv::Mat> frames;
+        frames.reserve(21);
+        for (int f = 0; f <= 20; ++f) {
+            frames.push_back(renderVisionSelfTestPlayerFrame(
+                640, 360, 180.0f + static_cast<float>(f) * 5.0f, 180.0f + static_cast<float>(f) * 1.5f
+            ));
+        }
+
+        const RectF init_roi{164.0f, 136.0f, 32.0f, 74.0f};
+        tracker_ok = tracker.init(frames[0], init_roi).ok() && (tracker_vram_mb == 0u);
+        tracker_backend = tracker.backendName();
+
+        TrackKeyframeEditor editor;
+        editor.upsertKeyframe(TrackKeyframe{
+            0, 0, TrackKeyframeEditor::footFromRoi(init_roi), init_roi, 1.0f, true
+        });
+
+        for (int f = 1; f <= 20 && tracker_ok; ++f) {
+            RectF out_roi;
+            float out_conf = 0.0f;
+            if (!tracker.update(frames[static_cast<size_t>(f)], out_roi, out_conf)) {
+                tracker_ok = false;
+                break;
+            }
+            const Vec2 foot = TrackKeyframeEditor::footFromRoi(out_roi);
+            editor.upsertKeyframe(TrackKeyframe{f, f * 33, foot, out_roi, out_conf, false});
+            const double err = std::hypot(
+                static_cast<double>(foot.x - (180.0f + static_cast<float>(f) * 5.0f)),
+                static_cast<double>(foot.y - (180.0f + static_cast<float>(f) * 1.5f + 30.0f))
+            );
+            max_player_err_px = std::max(max_player_err_px, err);
+        }
+
+        if (tracker_ok) {
+            const Vec2 corr_foot{180.0f + 50.0f, 180.0f + 15.0f + 30.0f};
+            editor.correctPosition(10, corr_foot, TrackKeyframeEditor::roiFromFoot(corr_foot, 32.0f, 74.0f), 330);
+            const int retracked = editor.retrackForwardFromAnchor(
+                10,
+                20,
+                tracker,
+                [&](int64_t idx, cv::Mat& out_f, TimecodeMs& out_ms) {
+                    if (idx < 0 || idx >= static_cast<int64_t>(frames.size())) {
+                        return false;
+                    }
+                    out_f = frames[static_cast<size_t>(idx)];
+                    out_ms = idx * 33;
+                    return true;
+                }
+            );
+            tracker_ok = (retracked == 10) && (max_player_err_px < 12.0);
+        }
+    }
+    reportCheck(
+        "classical_player_tracker",
+        tracker_ok,
+        "backend=" + tracker_backend +
+            " vram_mb=" + std::to_string(tracker_vram_mb) +
+            " max_err_px=" + std::to_string(max_player_err_px)
+    );
+
+    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0
+    ).count();
+
+    nlohmann::json summary = {
+        {"test", "self-test-vision"},
+        {"status", all_ok ? "pass" : "fail"},
+        {"tier", static_cast<int>(hw.tier)},
+        {"duration_ms", elapsed_ms},
+        {"details", {
+            {"reprojection_error_px", reproj_err_px},
+            {"ruler_18m_measured_m", ruler_m},
+            {"scaled_720p_to_1080p_error_px", scaled_err_px},
+            {"camera_pan_max_drift_px", max_pan_drift_px},
+            {"player_tracker_backend", tracker_backend},
+            {"player_tracker_vram_mb", tracker_vram_mb},
+            {"player_tracker_max_err_px", max_player_err_px}
+        }}
+    };
+    console.writeLine(summary.dump());
+
+    return all_ok ? 0 : 1;
+}
+
 int runSmokeUi(
     const PortablePaths& paths,
     const std::chrono::steady_clock::time_point& process_start
@@ -1494,6 +1844,7 @@ int WINAPI wWinMain(
     bool self_test_db = false;
     bool self_test_media = false;
     bool self_test_tagging = false;
+    bool self_test_vision = false;
     bool smoke_ui = false;
     std::filesystem::path self_test_media_path;
     for (size_t i = 0; i < args.size(); ++i) {
@@ -1509,12 +1860,14 @@ int WINAPI wWinMain(
             }
         } else if (arg == L"--self-test-tagging") {
             self_test_tagging = true;
+        } else if (arg == L"--self-test-vision") {
+            self_test_vision = true;
         } else if (arg == L"--smoke-ui") {
             smoke_ui = true;
         }
     }
 
-    const bool headless = self_test_hw || self_test_db || self_test_media || self_test_tagging || smoke_ui;
+    const bool headless = self_test_hw || self_test_db || self_test_media || self_test_tagging || self_test_vision || smoke_ui;
 
     // Single-instance guard (Audit Gate A1: RAII UniqueHandle).
     UniqueHandle instance_mutex(::CreateMutexW(
@@ -1550,6 +1903,8 @@ int WINAPI wWinMain(
         exit_code = runSelfTestMedia(paths, self_test_media_path);
     } else if (self_test_tagging) {
         exit_code = runSelfTestTagging(paths);
+    } else if (self_test_vision) {
+        exit_code = runSelfTestVision(paths);
     } else if (smoke_ui) {
         exit_code = runSmokeUi(paths, process_start);
     } else {
