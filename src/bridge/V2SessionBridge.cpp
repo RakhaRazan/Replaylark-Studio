@@ -3,7 +3,11 @@
 #include "data/ProjectSession.hpp"
 #include "data/XmlInterchange.hpp"
 #include "media/MediaProbe.hpp"
+#include "media/VideoDecoder.hpp"
 #include "media/WaveformExtractor.hpp"
+#include "vision/ClassicalTracker.hpp"
+
+#include <opencv2/imgproc.hpp>
 
 #include <psapi.h>
 #include <shellapi.h>
@@ -138,6 +142,10 @@ V2SessionBridge::~V2SessionBridge() {
     scan_cancel_flag_.store(true);
     if (scan_thread_.joinable()) {
         scan_thread_.join();
+    }
+    track_cancel_.store(true);
+    if (track_thread_.joinable()) {
+        track_thread_.join();
     }
     thumb_gen_.cancel();
     project_db_.close();
@@ -1874,6 +1882,847 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
             {"count", static_cast<int>(rows.size())}
         });
     });
+
+    // -----------------------------------------------------------------------
+    // telestration.* (Phase 3B: All 9 tools, Handles, Bezier, Multi-Select, Dimming)
+    // -----------------------------------------------------------------------
+    dispatcher.registerMethod("telestration.getFrameScene", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const int64_t t_ms = params.contains("timeMs")
+            ? params.value("timeMs", int64_t{0})
+            : (host_cb_.get_playhead_ms ? host_cb_.get_playhead_ms() : 0);
+        return RpcResult::success(frameSceneToJsonLocked(t_ms));
+    });
+
+    dispatcher.registerMethod("telestration.createObject", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string type_str = params.value("type", std::string{});
+        const auto opt_type = telestration::objectTypeFromString(type_str);
+        if (!opt_type.has_value()) {
+            return RpcResult::failure("INVALID_PARAMS", "Unknown telestration object type: " + type_str);
+        }
+
+        int vw = 1280, vh = 720;
+        activeVideoDimensionsLocked(vw, vh);
+        const int64_t t_ms = params.contains("timeMs")
+            ? params.value("timeMs", int64_t{0})
+            : (host_cb_.get_playhead_ms ? host_cb_.get_playhead_ms() : 0);
+        const auto ctx = makeEvalContextLocked(vw, vh, t_ms);
+
+        auto normToCoord = [&](double nx, double ny) -> Vec2 {
+            Vec2 px{static_cast<float>(nx * vw), static_cast<float>(ny * vh)};
+            if (ctx.has3DHomography()) {
+                if (auto pm = ctx.screenToPitch(px); pm.has_value()) {
+                    return *pm;
+                }
+            }
+            return px;
+        };
+
+        const nlohmann::json coords = params.contains("coords") ? params["coords"] : nlohmann::json::object();
+        const nlohmann::json style_in = params.contains("style") && params["style"].is_object()
+            ? params["style"]
+            : nlohmann::json::object();
+
+        nlohmann::json geom = nlohmann::json::object();
+        switch (*opt_type) {
+            case telestration::GraphicObjectType::PlayerRing:
+            case telestration::GraphicObjectType::Spotlight: {
+                const double nx = coords.value("x", 0.5);
+                const double ny = coords.value("y", 0.5);
+                const Vec2 c = normToCoord(nx, ny);
+                geom = {{"center", {c.x, c.y}}};
+                break;
+            }
+            case telestration::GraphicObjectType::ArrowPath: {
+                const Vec2 p1 = normToCoord(coords.value("x1", 0.35), coords.value("y1", 0.5));
+                const Vec2 p2 = normToCoord(coords.value("x2", 0.65), coords.value("y2", 0.5));
+                geom = {
+                    {"start_pt", {p1.x, p1.y}},
+                    {"end_pt", {p2.x, p2.y}}
+                };
+                if (coords.contains("cx") && coords.contains("cy")) {
+                    const Vec2 cp = normToCoord(coords.value("cx", 0.5), coords.value("cy", 0.4));
+                    geom["control_pt"] = {cp.x, cp.y};
+                }
+                break;
+            }
+            case telestration::GraphicObjectType::RulerMeasure: {
+                const Vec2 p1 = normToCoord(coords.value("x1", 0.35), coords.value("y1", 0.5));
+                const Vec2 p2 = normToCoord(coords.value("x2", 0.65), coords.value("y2", 0.5));
+                geom = {
+                    {"point_a", {p1.x, p1.y}},
+                    {"point_b", {p2.x, p2.y}}
+                };
+                break;
+            }
+            case telestration::GraphicObjectType::OffsideLine: {
+                const Vec2 p = normToCoord(coords.value("x", 0.55), coords.value("y", 0.5));
+                geom = {
+                    {"defender_x_m", p.x},
+                    {"manual_mode", !ctx.has3DHomography()}
+                };
+                break;
+            }
+            case telestration::GraphicObjectType::ZonePolygon: {
+                nlohmann::json pts = nlohmann::json::array();
+                if (coords.contains("points") && coords["points"].is_array()) {
+                    for (const auto& pt : coords["points"]) {
+                        if (pt.is_object()) {
+                            const Vec2 c = normToCoord(pt.value("x", 0.5), pt.value("y", 0.5));
+                            pts.push_back({c.x, c.y});
+                        } else if (pt.is_array() && pt.size() >= 2) {
+                            const Vec2 c = normToCoord(pt[0].get<double>(), pt[1].get<double>());
+                            pts.push_back({c.x, c.y});
+                        }
+                    }
+                }
+                if (pts.size() < 3) {
+                    const Vec2 c1 = normToCoord(0.4, 0.4);
+                    const Vec2 c2 = normToCoord(0.6, 0.4);
+                    const Vec2 c3 = normToCoord(0.5, 0.6);
+                    pts = nlohmann::json::array({{c1.x, c1.y}, {c2.x, c2.y}, {c3.x, c3.y}});
+                }
+                geom = {{"points", std::move(pts)}};
+                break;
+            }
+            case telestration::GraphicObjectType::ConnectedLine: {
+                nlohmann::json nodes = nlohmann::json::array();
+                if (coords.contains("points") && coords["points"].is_array()) {
+                    for (const auto& pt : coords["points"]) {
+                        if (pt.is_object()) {
+                            const Vec2 c = normToCoord(pt.value("x", 0.5), pt.value("y", 0.5));
+                            nodes.push_back({c.x, c.y});
+                        } else if (pt.is_array() && pt.size() >= 2) {
+                            const Vec2 c = normToCoord(pt[0].get<double>(), pt[1].get<double>());
+                            nodes.push_back({c.x, c.y});
+                        }
+                    }
+                }
+                if (nodes.size() < 2) {
+                    const Vec2 c1 = normToCoord(0.35, 0.5);
+                    const Vec2 c2 = normToCoord(0.65, 0.5);
+                    nodes = nlohmann::json::array({{c1.x, c1.y}, {c2.x, c2.y}});
+                }
+                geom = {{"nodes", std::move(nodes)}};
+                break;
+            }
+            case telestration::GraphicObjectType::TextCallout: {
+                const float px = static_cast<float>(coords.value("x", 0.5) * vw);
+                const float py = static_cast<float>(coords.value("y", 0.5) * vh);
+                geom = {
+                    {"position_px", {px, py}},
+                    {"box_size_px", {coords.value("w", 180.0), coords.value("h", 40.0)}},
+                    {"text", coords.value("text", params.value("text", std::string{"Note"}))}
+                };
+                break;
+            }
+            case telestration::GraphicObjectType::Magnifier: {
+                const float sx = std::clamp(coords.value("x", coords.value("sourceX", 0.5f)), 0.02f, 0.98f);
+                const float sy = std::clamp(coords.value("y", coords.value("sourceY", 0.5f)), 0.02f, 0.98f);
+                const float dx = std::clamp(coords.value("displayX", sx), 0.02f, 0.98f);
+                const float dy = std::clamp(coords.value("displayY", sy), 0.02f, 0.98f);
+                geom = {
+                    {"source_pos", {sx, sy}},
+                    {"display_pos", {dx, dy}},
+                    {"radius_norm", coords.value("radiusNorm", 0.09f)},
+                    {"zoom_factor", coords.value("zoomFactor", 2.2f)},
+                    {"border_color", style_in.value("primary_color", std::string{"#FFFFFF"})},
+                    {"border_width", coords.value("borderWidth", 3.0f)},
+                    {"show_crosshair", coords.value("showCrosshair", true)}
+                };
+                break;
+            }
+        }
+
+        const std::string new_id = "obj_" + std::to_string(next_graphic_id_++);
+        nlohmann::json obj_json = {
+            {"id", new_id},
+            {"object_type", type_str},
+            {"start_offset_ms", std::max<int64_t>(0, t_ms - 500)},
+            {"duration_ms", params.value("durationMs", int64_t{6000})},
+            {"anim_in_ms", 200},
+            {"anim_out_ms", 200},
+            {"z_order", static_cast<int>(scene_graph_.objects().size())},
+            {"is_visible", true},
+            {"style", style_in},
+            {"geometry", geom}
+        };
+
+        auto obj = telestration::GraphicObject::fromJson(obj_json);
+        if (!obj) {
+            return RpcResult::failure("CREATE_FAILED", "Failed to construct GraphicObject");
+        }
+        pushSceneUndoSnapshotLocked();
+        auto* added = scene_graph_.addObject(std::move(obj));
+        nlohmann::json added_j = added ? serializeGraphicObjectLocked(*added, ctx, t_ms) : nlohmann::json(nullptr);
+        return RpcResult::success({
+            {"object", std::move(added_j)},
+            {"scene", frameSceneToJsonLocked(t_ms)}
+        });
+    });
+
+    dispatcher.registerMethod("telestration.updateObjects", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!params.contains("ids") || !params["ids"].is_array()) {
+            return RpcResult::failure("INVALID_PARAMS", "telestration.updateObjects requires 'ids' array");
+        }
+        const std::string coalesce_key = params.value("coalesceKey", std::string{});
+        const nlohmann::json patch = params.contains("patch") && params["patch"].is_object()
+            ? params["patch"]
+            : nlohmann::json::object();
+
+        int vw = 1280, vh = 720;
+        activeVideoDimensionsLocked(vw, vh);
+        const int64_t t_ms = params.contains("timeMs")
+            ? params.value("timeMs", int64_t{0})
+            : (host_cb_.get_playhead_ms ? host_cb_.get_playhead_ms() : 0);
+        const auto ctx = makeEvalContextLocked(vw, vh, t_ms);
+
+        pushSceneUndoSnapshotLocked(coalesce_key);
+
+        for (const auto& id_val : params["ids"]) {
+            if (!id_val.is_string()) continue;
+            auto* obj = scene_graph_.findObject(id_val.get<std::string>());
+            if (!obj) continue;
+
+            if (patch.contains("style") && patch["style"].is_object()) {
+                obj->applyStyleJson(patch["style"]);
+            }
+            if (patch.contains("primary_color") || patch.contains("opacity") ||
+                patch.contains("dashed") || patch.contains("diameter_m") ||
+                patch.contains("stroke_width_m") || patch.contains("fill_color") ||
+                patch.contains("fill_enabled") || patch.contains("turf_keying")) {
+                obj->applyStyleJson(patch);
+            }
+            if (patch.contains("is_visible") && patch["is_visible"].is_boolean()) {
+                obj->is_visible = patch["is_visible"].get<bool>();
+            }
+            if (patch.contains("start_offset_ms") && patch["start_offset_ms"].is_number()) {
+                obj->start_offset_ms = std::max<int64_t>(0, patch["start_offset_ms"].get<int64_t>());
+            }
+            if (patch.contains("duration_ms") && patch["duration_ms"].is_number()) {
+                obj->duration_ms = std::max<int64_t>(250, patch["duration_ms"].get<int64_t>());
+            }
+            if (patch.contains("geometry") && patch["geometry"].is_object()) {
+                nlohmann::json merged = obj->serializeGeometry();
+                for (auto it = patch["geometry"].begin(); it != patch["geometry"].end(); ++it) {
+                    merged[it.key()] = it.value();
+                }
+                (void)obj->deserializeGeometry(merged);
+            }
+            if (patch.contains("text") && patch["text"].is_string() &&
+                obj->object_type == telestration::GraphicObjectType::TextCallout) {
+                nlohmann::json g = obj->serializeGeometry();
+                g["text"] = patch["text"].get<std::string>();
+                (void)obj->deserializeGeometry(g);
+            }
+            if (obj->object_type == telestration::GraphicObjectType::Magnifier) {
+                auto* mag = static_cast<telestration::MagnifierObject*>(obj);
+                if (patch.contains("zoom_factor") && patch["zoom_factor"].is_number()) {
+                    mag->zoom_factor = patch["zoom_factor"].get<float>();
+                }
+                if (patch.contains("radius_norm") && patch["radius_norm"].is_number()) {
+                    mag->radius_norm = patch["radius_norm"].get<float>();
+                }
+                if (patch.contains("border_width") && patch["border_width"].is_number()) {
+                    mag->border_width = patch["border_width"].get<float>();
+                }
+                if (patch.contains("border_color") && patch["border_color"].is_string()) {
+                    mag->border_color = patch["border_color"].get<std::string>();
+                }
+                if (patch.contains("show_crosshair") && patch["show_crosshair"].is_boolean()) {
+                    mag->show_crosshair = patch["show_crosshair"].get<bool>();
+                }
+                if (patch.contains("primary_color") && patch["primary_color"].is_string()) {
+                    mag->border_color = patch["primary_color"].get<std::string>();
+                }
+                mag->clampProperties();
+            }
+            if (patch.contains("deltaNorm") && patch["deltaNorm"].is_object()) {
+                const float dnx = patch["deltaNorm"].value("dx", 0.0f);
+                const float dny = patch["deltaNorm"].value("dy", 0.0f);
+                if (obj->object_type == telestration::GraphicObjectType::Magnifier) {
+                    obj->offsetPosition(Vec2{dnx, dny});
+                } else if (obj->object_type == telestration::GraphicObjectType::TextCallout || !ctx.has3DHomography()) {
+                    obj->offsetPosition(Vec2{dnx * static_cast<float>(vw), dny * static_cast<float>(vh)});
+                } else {
+                    const Vec2 p0 = ctx.screenToPitch(Vec2{vw * 0.5f, vh * 0.5f}).value_or(Vec2{0, 0});
+                    const Vec2 p1 = ctx.screenToPitch(Vec2{(0.5f + dnx) * vw, (0.5f + dny) * vh}).value_or(p0);
+                    obj->offsetPosition(Vec2{p1.x - p0.x, p1.y - p0.y});
+                }
+            }
+        }
+
+        return RpcResult::success({{"scene", frameSceneToJsonLocked(t_ms)}});
+    });
+
+    dispatcher.registerMethod("telestration.setControlHandle", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string id = params.value("id", std::string{});
+        const int handle_idx = params.value("handleIndex", 0);
+        const double nx = params.value("x", 0.5);
+        const double ny = params.value("y", 0.5);
+        const bool commit = params.value("commit", false);
+        auto* obj = scene_graph_.findObject(id);
+        if (!obj) {
+            return RpcResult::failure("NOT_FOUND", "GraphicObject not found: " + id);
+        }
+
+        int vw = 1280, vh = 720;
+        activeVideoDimensionsLocked(vw, vh);
+        const int64_t t_ms = host_cb_.get_playhead_ms ? host_cb_.get_playhead_ms() : 0;
+        const auto ctx = makeEvalContextLocked(vw, vh, t_ms);
+
+        if (commit) {
+            pushSceneUndoSnapshotLocked();
+        } else {
+            pushSceneUndoSnapshotLocked("handle_" + id + "_" + std::to_string(handle_idx));
+        }
+
+        Vec2 target_pos{static_cast<float>(nx * vw), static_cast<float>(ny * vh)};
+        if (!obj->usesScreenSpaceHandles() && ctx.has3DHomography()) {
+            if (auto pm = ctx.screenToPitch(target_pos); pm.has_value()) {
+                target_pos = *pm;
+            }
+        }
+        obj->setControlHandle(handle_idx, target_pos, ctx);
+        return RpcResult::success({{"scene", frameSceneToJsonLocked(t_ms)}});
+    });
+
+    dispatcher.registerMethod("telestration.promoteArrowMidpoint", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string id = params.value("id", std::string{});
+        const double nx = params.value("x", 0.5);
+        const double ny = params.value("y", 0.5);
+        auto* obj = scene_graph_.findObject(id);
+        if (!obj) {
+            return RpcResult::failure("NOT_FOUND", "GraphicObject not found: " + id);
+        }
+
+        int vw = 1280, vh = 720;
+        activeVideoDimensionsLocked(vw, vh);
+        const int64_t t_ms = host_cb_.get_playhead_ms ? host_cb_.get_playhead_ms() : 0;
+        const auto ctx = makeEvalContextLocked(vw, vh, t_ms);
+
+        pushSceneUndoSnapshotLocked();
+        Vec2 target_pos{static_cast<float>(nx * vw), static_cast<float>(ny * vh)};
+        if (!obj->usesScreenSpaceHandles() && ctx.has3DHomography()) {
+            if (auto pm = ctx.screenToPitch(target_pos); pm.has_value()) {
+                target_pos = *pm;
+            }
+        }
+        const int new_idx = obj->promoteMidpointHandle(target_pos, ctx);
+        return RpcResult::success({
+            {"handleIndex", new_idx},
+            {"scene", frameSceneToJsonLocked(t_ms)}
+        });
+    });
+
+    dispatcher.registerMethod("telestration.duplicateObjects", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!params.contains("ids") || !params["ids"].is_array()) {
+            return RpcResult::failure("INVALID_PARAMS", "telestration.duplicateObjects requires 'ids'");
+        }
+        int vw = 1280, vh = 720;
+        activeVideoDimensionsLocked(vw, vh);
+        const int64_t t_ms = host_cb_.get_playhead_ms ? host_cb_.get_playhead_ms() : 0;
+        const auto ctx = makeEvalContextLocked(vw, vh, t_ms);
+
+        pushSceneUndoSnapshotLocked();
+        nlohmann::json new_ids = nlohmann::json::array();
+        for (const auto& item : params["ids"]) {
+            if (!item.is_string()) continue;
+            const std::string src_id = item.get<std::string>();
+            const auto* src = scene_graph_.findObject(src_id);
+            if (!src) continue;
+            const std::string dup_id = "obj_" + std::to_string(next_graphic_id_++);
+            Vec2 off{24.0f, 24.0f};
+            if (src->object_type == telestration::GraphicObjectType::Magnifier) {
+                off = Vec2{0.03f, 0.03f};
+            } else if (ctx.has3DHomography() && !src->usesScreenSpaceHandles()) {
+                off = Vec2{2.0f, 2.0f};
+            }
+            if (scene_graph_.duplicateObject(src_id, dup_id, off)) {
+                new_ids.push_back(dup_id);
+            }
+        }
+        return RpcResult::success({
+            {"newIds", std::move(new_ids)},
+            {"scene", frameSceneToJsonLocked(t_ms)}
+        });
+    });
+
+    dispatcher.registerMethod("telestration.deleteObjects", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!params.contains("ids") || !params["ids"].is_array()) {
+            return RpcResult::failure("INVALID_PARAMS", "telestration.deleteObjects requires 'ids'");
+        }
+        const int64_t t_ms = host_cb_.get_playhead_ms ? host_cb_.get_playhead_ms() : 0;
+        pushSceneUndoSnapshotLocked();
+        int removed = 0;
+        for (const auto& item : params["ids"]) {
+            if (item.is_string() && scene_graph_.removeObject(item.get<std::string>())) {
+                ++removed;
+            }
+        }
+        return RpcResult::success({
+            {"removed", removed},
+            {"scene", frameSceneToJsonLocked(t_ms)}
+        });
+    });
+
+    dispatcher.registerMethod("telestration.toggleVisibility", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string id = params.value("id", std::string{});
+        auto* obj = scene_graph_.findObject(id);
+        if (!obj) {
+            return RpcResult::failure("NOT_FOUND", "GraphicObject not found: " + id);
+        }
+        pushSceneUndoSnapshotLocked();
+        obj->is_visible = params.contains("visible") ? params.value("visible", true) : !obj->is_visible;
+        const int64_t t_ms = host_cb_.get_playhead_ms ? host_cb_.get_playhead_ms() : 0;
+        return RpcResult::success({{"scene", frameSceneToJsonLocked(t_ms)}});
+    });
+
+    dispatcher.registerMethod("telestration.setSceneDimming", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (params.contains("enabled") && params["enabled"].is_boolean()) {
+            dimming_state_.enabled = params["enabled"].get<bool>();
+        }
+        if (params.contains("opacity") && params["opacity"].is_number()) {
+            dimming_state_.opacity = params["opacity"].get<float>();
+        }
+        if (params.contains("featherPx") && params["featherPx"].is_number()) {
+            dimming_state_.feather_px = params["featherPx"].get<float>();
+        } else if (params.contains("feather_px") && params["feather_px"].is_number()) {
+            dimming_state_.feather_px = params["feather_px"].get<float>();
+        }
+        dimming_state_.clamp();
+        scene_graph_.scene().dimming = dimming_state_;
+        persistBroadcastVisualsToDbLocked();
+        const int64_t t_ms = host_cb_.get_playhead_ms ? host_cb_.get_playhead_ms() : 0;
+        return RpcResult::success({
+            {"dimming", dimming_state_.toJson()},
+            {"scene", frameSceneToJsonLocked(t_ms)}
+        });
+    });
+
+    dispatcher.registerMethod("editor.undo", [this](const nlohmann::json&) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const int64_t t_ms = host_cb_.get_playhead_ms ? host_cb_.get_playhead_ms() : 0;
+        if (!scene_undo_stack_.empty()) {
+            scene_redo_stack_.push_back(captureSceneSnapshotLocked());
+            const nlohmann::json snap = std::move(scene_undo_stack_.back());
+            scene_undo_stack_.pop_back();
+            restoreSceneSnapshotLocked(snap);
+            last_undo_coalesce_key_.clear();
+        }
+        return RpcResult::success({
+            {"canUndo", !scene_undo_stack_.empty()},
+            {"canRedo", !scene_redo_stack_.empty()},
+            {"scene", frameSceneToJsonLocked(t_ms)}
+        });
+    });
+
+    dispatcher.registerMethod("editor.redo", [this](const nlohmann::json&) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const int64_t t_ms = host_cb_.get_playhead_ms ? host_cb_.get_playhead_ms() : 0;
+        if (!scene_redo_stack_.empty()) {
+            scene_undo_stack_.push_back(captureSceneSnapshotLocked());
+            const nlohmann::json snap = std::move(scene_redo_stack_.back());
+            scene_redo_stack_.pop_back();
+            restoreSceneSnapshotLocked(snap);
+            last_undo_coalesce_key_.clear();
+        }
+        return RpcResult::success({
+            {"canUndo", !scene_undo_stack_.empty()},
+            {"canRedo", !scene_redo_stack_.empty()},
+            {"scene", frameSceneToJsonLocked(t_ms)}
+        });
+    });
+
+    // -----------------------------------------------------------------------
+    // pitch.* & tracking.* (Phase 3B: 2D / 3D Pitch / 3D Tracked, Calibration, ClassicalTracker)
+    // -----------------------------------------------------------------------
+    dispatcher.registerMethod("pitch.setMode", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string mode = params.value("mode", std::string{"2d"});
+        if (mode == "3d_pitch") {
+            pitch_mode_ = "3d_pitch";
+            scene_graph_.scene().mode = telestration::DrawMode::Hybrid3D;
+        } else if (mode == "3d_tracked") {
+            pitch_mode_ = "3d_tracked";
+            scene_graph_.scene().mode = telestration::DrawMode::Dynamic3D;
+        } else {
+            pitch_mode_ = "2d";
+            scene_graph_.scene().mode = telestration::DrawMode::Static;
+        }
+        const int64_t t_ms = host_cb_.get_playhead_ms ? host_cb_.get_playhead_ms() : 0;
+        return RpcResult::success({{"scene", frameSceneToJsonLocked(t_ms)}});
+    });
+
+    dispatcher.registerMethod("pitch.autoCalibrate", [this](const nlohmann::json&) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        int vw = 1280, vh = 720;
+        activeVideoDimensionsLocked(vw, vh);
+
+        // Standard broadcast wide-shot trapezoid mapped to FIFA 105x68m central penalty-to-penalty box
+        const std::vector<vision::PointCorrespondence> corrs = {
+            {Vec2{vw * 0.22f, vh * 0.28f}, Vec2{16.5f, 13.84f}},
+            {Vec2{vw * 0.78f, vh * 0.28f}, Vec2{88.5f, 13.84f}},
+            {Vec2{vw * 0.90f, vh * 0.82f}, Vec2{88.5f, 54.16f}},
+            {Vec2{vw * 0.10f, vh * 0.82f}, Vec2{16.5f, 54.16f}}
+        };
+        const auto res = vision::HomographySolver::solve(corrs);
+        if (!res.ok()) {
+            return RpcResult::failure("CALIBRATION_FAILED", res.error().message);
+        }
+        homography_ = res.value();
+        pitch_calibrated_ = true;
+        manual_calib_points_ = {
+            Vec2{0.22f, 0.28f}, Vec2{0.78f, 0.28f}, Vec2{0.90f, 0.82f}, Vec2{0.10f, 0.82f}
+        };
+        const int64_t t_ms = host_cb_.get_playhead_ms ? host_cb_.get_playhead_ms() : 0;
+        return RpcResult::success({
+            {"calibrated", true},
+            {"reprojectionErrorPx", homography_.reprojection_error_px},
+            {"scene", frameSceneToJsonLocked(t_ms)}
+        });
+    });
+
+    dispatcher.registerMethod("pitch.setManualPoint", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const int index = std::clamp(params.value("index", 0), 0, 3);
+        const float nx = std::clamp(params.value("x", 0.5f), 0.0f, 1.0f);
+        const float ny = std::clamp(params.value("y", 0.5f), 0.0f, 1.0f);
+
+        if (static_cast<int>(manual_calib_points_.size()) <= index) {
+            manual_calib_points_.resize(static_cast<size_t>(index + 1));
+        }
+        manual_calib_points_[static_cast<size_t>(index)] = Vec2{nx, ny};
+
+        if (manual_calib_points_.size() >= 4) {
+            int vw = 1280, vh = 720;
+            activeVideoDimensionsLocked(vw, vh);
+            const std::vector<vision::PointCorrespondence> corrs = {
+                {Vec2{manual_calib_points_[0].x * vw, manual_calib_points_[0].y * vh}, Vec2{16.5f, 13.84f}},
+                {Vec2{manual_calib_points_[1].x * vw, manual_calib_points_[1].y * vh}, Vec2{88.5f, 13.84f}},
+                {Vec2{manual_calib_points_[2].x * vw, manual_calib_points_[2].y * vh}, Vec2{88.5f, 54.16f}},
+                {Vec2{manual_calib_points_[3].x * vw, manual_calib_points_[3].y * vh}, Vec2{16.5f, 54.16f}}
+            };
+            const auto res = vision::HomographySolver::solve(corrs);
+            if (res.ok()) {
+                homography_ = res.value();
+                pitch_calibrated_ = true;
+            }
+        }
+        const int64_t t_ms = host_cb_.get_playhead_ms ? host_cb_.get_playhead_ms() : 0;
+        return RpcResult::success({
+            {"calibrated", pitch_calibrated_},
+            {"pointCount", static_cast<int>(manual_calib_points_.size())},
+            {"scene", frameSceneToJsonLocked(t_ms)}
+        });
+    });
+
+    dispatcher.registerMethod("pitch.resetCalibration", [this](const nlohmann::json&) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        pitch_calibrated_ = false;
+        manual_calib_points_.clear();
+        homography_ = vision::HomographyResult{};
+        const int64_t t_ms = host_cb_.get_playhead_ms ? host_cb_.get_playhead_ms() : 0;
+        return RpcResult::success({{"scene", frameSceneToJsonLocked(t_ms)}});
+    });
+
+    dispatcher.registerMethod("pitch.setTurfKeying", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (params.contains("enabled") && params["enabled"].is_boolean()) {
+            scene_graph_.scene().turf_key_enabled = params["enabled"].get<bool>();
+        }
+        auto& tp = scene_graph_.scene().turf_params;
+        if (params.contains("hueMin") && params["hueMin"].is_number()) tp.h_min = params["hueMin"].get<float>();
+        if (params.contains("hueMax") && params["hueMax"].is_number()) tp.h_max = params["hueMax"].get<float>();
+        if (params.contains("satMin") && params["satMin"].is_number()) tp.s_min = params["satMin"].get<float>();
+        if (params.contains("valMin") && params["valMin"].is_number()) tp.v_min = params["valMin"].get<float>();
+        if (params.contains("softness") && params["softness"].is_number()) tp.feather = params["softness"].get<float>();
+        const int64_t t_ms = host_cb_.get_playhead_ms ? host_cb_.get_playhead_ms() : 0;
+        return RpcResult::success({{"scene", frameSceneToJsonLocked(t_ms)}});
+    });
+
+    dispatcher.registerMethod("tracking.startClassicalTrack", [this](const nlohmann::json& params) {
+        const std::string object_id = params.value("objectId", std::string{});
+        if (object_id.empty()) {
+            return RpcResult::failure("INVALID_PARAMS", "tracking.startClassicalTrack requires 'objectId'");
+        }
+
+        std::filesystem::path video_path;
+        int64_t start_ms = 0;
+        RectF init_roi{580.0f, 320.0f, 56.0f, 96.0f};
+        int vw = 1280, vh = 720;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (track_running_.load()) {
+                return RpcResult::success({{"started", true}, {"alreadyRunning", true}});
+            }
+            auto* obj = scene_graph_.findObject(object_id);
+            if (!obj) {
+                return RpcResult::failure("NOT_FOUND", "GraphicObject not found: " + object_id);
+            }
+            if (!active_project_.has_value() || active_project_->media_path.empty()) {
+                return RpcResult::failure("NO_VIDEO", "Load a match video before tracking");
+            }
+            activeVideoDimensionsLocked(vw, vh);
+            start_ms = host_cb_.get_playhead_ms ? host_cb_.get_playhead_ms() : 0;
+            const auto ctx = makeEvalContextLocked(vw, vh, start_ms);
+            const RectF b = obj->screenBounds(ctx);
+            const float cx = b.x + b.w * 0.5f;
+            const float cy = b.y + b.h * 0.5f;
+            init_roi = RectF{std::max(0.0f, cx - 28.0f), std::max(0.0f, cy - 48.0f), 56.0f, 96.0f};
+            obj->linked_entity_id = object_id;
+            video_path = std::filesystem::path(PortablePaths::utf8ToWide(active_project_->media_path));
+            track_running_.store(true);
+            track_cancel_.store(false);
+        }
+
+        if (track_thread_.joinable()) {
+            track_thread_.join();
+        }
+
+        track_thread_ = std::jthread([this, object_id, video_path, start_ms, init_roi]() {
+            media::VideoDecoder dec;
+            const auto open_res = dec.open(video_path, hw_caps_, "sw", 16);
+            if (!open_res.ok()) {
+                track_running_.store(false);
+                if (host_cb_.post_event_json) {
+                    host_cb_.post_event_json(RpcDispatcher::makePushEventJson("tracking.complete", {
+                        {"ok", false},
+                        {"objectId", object_id},
+                        {"error", open_res.error().message}
+                    }));
+                }
+                return;
+            }
+
+            auto toBgr = [](const media::DecodedVideoFrame& f) -> cv::Mat {
+                cv::Mat bgr;
+                if (f.pixel_format == media::VideoPixelFormat::NV12) {
+                    cv::Mat nv12(f.height + f.height / 2, f.width, CV_8UC1);
+                    for (int r = 0; r < f.height; ++r) {
+                        std::memcpy(nv12.ptr(r), f.plane_y.data() + static_cast<size_t>(r) * f.stride_y, f.width);
+                    }
+                    for (int r = 0; r < f.height / 2; ++r) {
+                        std::memcpy(nv12.ptr(f.height + r), f.plane_u.data() + static_cast<size_t>(r) * f.stride_u, f.width);
+                    }
+                    cv::cvtColor(nv12, bgr, cv::COLOR_YUV2BGR_NV12);
+                } else {
+                    cv::Mat i420(f.height + f.height / 2, f.width, CV_8UC1);
+                    for (int r = 0; r < f.height; ++r) {
+                        std::memcpy(i420.ptr(r), f.plane_y.data() + static_cast<size_t>(r) * f.stride_y, f.width);
+                    }
+                    const int cw = f.width / 2;
+                    const int ch = f.height / 2;
+                    uint8_t* u_dst = i420.data + static_cast<size_t>(f.height) * f.width;
+                    uint8_t* v_dst = u_dst + static_cast<size_t>(ch) * cw;
+                    for (int r = 0; r < ch; ++r) {
+                        std::memcpy(u_dst + static_cast<size_t>(r) * cw, f.plane_u.data() + static_cast<size_t>(r) * f.stride_u, cw);
+                        std::memcpy(v_dst + static_cast<size_t>(r) * cw, f.plane_v.data() + static_cast<size_t>(r) * f.stride_v, cw);
+                    }
+                    cv::cvtColor(i420, bgr, cv::COLOR_YUV2BGR_I420);
+                }
+                return bgr;
+            };
+
+            const auto f0 = dec.seekToTimeMs(start_ms);
+            if (!f0.ok() || !f0.value()) {
+                track_running_.store(false);
+                return;
+            }
+
+            vision::ClassicalTracker tracker(vision::ClassicalTrackerAlgorithm::KCF);
+            cv::Mat bgr0 = toBgr(*f0.value());
+            if (!tracker.init(bgr0, init_roi).ok()) {
+                track_running_.store(false);
+                return;
+            }
+
+            constexpr int kMaxFrames = 90;
+            std::map<int64_t, Vec2> traj;
+            traj[f0.value()->time_ms] = Vec2{init_roi.x + init_roi.w * 0.5f, init_roi.y + init_roi.h};
+
+            int tracked_count = 1;
+            for (int i = 1; i < kMaxFrames; ++i) {
+                if (track_cancel_.load()) break;
+                const auto fi = dec.stepFrame(1);
+                if (!fi.ok() || !fi.value()) break;
+                cv::Mat bgri = toBgr(*fi.value());
+                RectF out_roi;
+                float conf = 0.0f;
+                if (tracker.update(bgri, out_roi, conf)) {
+                    traj[fi.value()->time_ms] = Vec2{out_roi.x + out_roi.w * 0.5f, out_roi.y + out_roi.h};
+                    ++tracked_count;
+                }
+                if (i % 6 == 0 && host_cb_.post_event_json) {
+                    host_cb_.post_event_json(RpcDispatcher::makePushEventJson("tracking.progress", {
+                        {"objectId", object_id},
+                        {"progress", static_cast<float>(i) / static_cast<float>(kMaxFrames)},
+                        {"framesTracked", tracked_count}
+                    }));
+                }
+            }
+
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                tracked_trajectories_[object_id] = std::move(traj);
+                track_running_.store(false);
+            }
+
+            if (host_cb_.post_event_json) {
+                host_cb_.post_event_json(RpcDispatcher::makePushEventJson("tracking.complete", {
+                    {"ok", true},
+                    {"objectId", object_id},
+                    {"cancelled", track_cancel_.load()},
+                    {"framesTracked", tracked_count}
+                }));
+            }
+        });
+
+        return RpcResult::success({{"started", true}, {"objectId", object_id}});
+    });
+
+    dispatcher.registerMethod("tracking.cancelTrack", [this](const nlohmann::json&) {
+        track_cancel_.store(true);
+        return RpcResult::success({{"cancelling", true}});
+    });
+
+    dispatcher.registerMethod("tracking.reanchorPosition", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string object_id = params.value("objectId", std::string{});
+        const float nx = std::clamp(params.value("x", 0.5f), 0.0f, 1.0f);
+        const float ny = std::clamp(params.value("y", 0.5f), 0.0f, 1.0f);
+        const int64_t t_ms = params.contains("timeMs")
+            ? params.value("timeMs", int64_t{0})
+            : (host_cb_.get_playhead_ms ? host_cb_.get_playhead_ms() : 0);
+
+        auto* obj = scene_graph_.findObject(object_id);
+        if (!obj) {
+            return RpcResult::failure("NOT_FOUND", "GraphicObject not found: " + object_id);
+        }
+
+        int vw = 1280, vh = 720;
+        activeVideoDimensionsLocked(vw, vh);
+        const Vec2 foot_px{nx * static_cast<float>(vw), ny * static_cast<float>(vh)};
+        tracked_trajectories_[object_id][t_ms] = foot_px;
+        obj->linked_entity_id = object_id;
+
+        const auto ctx = makeEvalContextLocked(vw, vh, t_ms);
+        Vec2 pos = foot_px;
+        if (!obj->usesScreenSpaceHandles() && ctx.has3DHomography()) {
+            if (auto pm = ctx.screenToPitch(foot_px); pm.has_value()) {
+                pos = *pm;
+            }
+        }
+        obj->setControlHandle(0, pos, ctx);
+        return RpcResult::success({{"scene", frameSceneToJsonLocked(t_ms)}});
+    });
+
+    // -----------------------------------------------------------------------
+    // branding.* (Phase 3B: Lower-Thirds & Club Watermark)
+    // -----------------------------------------------------------------------
+    dispatcher.registerMethod("branding.getState", [this](const nlohmann::json&) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return RpcResult::success(brandingStateToJsonLocked());
+    });
+
+    dispatcher.registerMethod("branding.upsertLowerThird", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!params.is_object()) {
+            return RpcResult::failure("INVALID_PARAMS", "branding.upsertLowerThird expects an object");
+        }
+        timeline::LowerThirdSpec lt = timeline::LowerThirdSpec::fromJson(params);
+        if (lt.id.empty()) {
+            lt.id = "lt_" + std::to_string(lower_thirds_state_.size() + 1);
+        }
+        auto it = std::find_if(
+            lower_thirds_state_.begin(),
+            lower_thirds_state_.end(),
+            [&](const timeline::LowerThirdSpec& existing) { return existing.id == lt.id; }
+        );
+        if (it != lower_thirds_state_.end()) {
+            *it = lt;
+        } else {
+            lower_thirds_state_.push_back(lt);
+        }
+        persistBroadcastVisualsToDbLocked();
+        return RpcResult::success(brandingStateToJsonLocked());
+    });
+
+    dispatcher.registerMethod("branding.deleteLowerThird", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string id = params.value("id", std::string{});
+        lower_thirds_state_.erase(
+            std::remove_if(
+                lower_thirds_state_.begin(),
+                lower_thirds_state_.end(),
+                [&](const timeline::LowerThirdSpec& lt) { return lt.id == id; }
+            ),
+            lower_thirds_state_.end()
+        );
+        persistBroadcastVisualsToDbLocked();
+        return RpcResult::success(brandingStateToJsonLocked());
+    });
+
+    dispatcher.registerMethod("branding.setWatermark", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (params.is_object()) {
+            if (params.contains("enabled") && params["enabled"].is_boolean()) {
+                watermark_state_.enabled = params["enabled"].get<bool>();
+            }
+            if (params.contains("imagePath") && params["imagePath"].is_string()) {
+                watermark_state_.image_path = params["imagePath"].get<std::string>();
+            } else if (params.contains("image_path") && params["image_path"].is_string()) {
+                watermark_state_.image_path = params["image_path"].get<std::string>();
+            }
+            if (params.contains("corner") && params["corner"].is_string()) {
+                const std::string c = params["corner"].get<std::string>();
+                if (c == "top_left") watermark_state_.corner = timeline::OverlayCorner::TopLeft;
+                else if (c == "top_right") watermark_state_.corner = timeline::OverlayCorner::TopRight;
+                else if (c == "bottom_left") watermark_state_.corner = timeline::OverlayCorner::BottomLeft;
+                else if (c == "bottom_right") watermark_state_.corner = timeline::OverlayCorner::BottomRight;
+            }
+            if (params.contains("opacity") && params["opacity"].is_number()) {
+                watermark_state_.opacity = params["opacity"].get<float>();
+            }
+            if (params.contains("scalePct") && params["scalePct"].is_number()) {
+                watermark_state_.scale_pct = params["scalePct"].get<float>();
+            } else if (params.contains("scale_pct") && params["scale_pct"].is_number()) {
+                watermark_state_.scale_pct = params["scale_pct"].get<float>();
+            }
+            watermark_state_.clamp();
+            persistBroadcastVisualsToDbLocked();
+        }
+        return RpcResult::success(brandingStateToJsonLocked());
+    });
+
+    dispatcher.registerMethod("branding.pickWatermarkImageDialog", [this](const nlohmann::json&) {
+        const HWND owner = host_cb_.get_host_hwnd ? host_cb_.get_host_hwnd() : nullptr;
+        const auto picked = showWin32OpenFileDialog(
+            owner,
+            L"Select Club / Channel Watermark Image",
+            L"Images (*.png;*.jpg;*.jpeg;*.webp)",
+            L"*.png;*.jpg;*.jpeg;*.webp"
+        );
+        if (!picked.has_value()) {
+            return RpcResult::success({{"canceled", true}});
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        watermark_state_.image_path = PortablePaths::wideToUtf8(picked->wstring());
+        watermark_state_.enabled = true;
+        watermark_state_.clamp();
+        persistBroadcastVisualsToDbLocked();
+        nlohmann::json out = brandingStateToJsonLocked();
+        out["canceled"] = false;
+        return RpcResult::success(std::move(out));
+    });
 }
 
 nlohmann::json V2SessionBridge::broadcastVisualsToJson() const {
@@ -2196,6 +3045,191 @@ nlohmann::json V2SessionBridge::taggingStateToJsonLocked() {
             {"highConfidenceCount", scan_result_.pendingHighConfidenceCount(0.75f)}
         }}
     };
+}
+
+void V2SessionBridge::activeVideoDimensionsLocked(int& out_w, int& out_h) const noexcept {
+    if (active_project_.has_value() && active_project_->media_width > 0 && active_project_->media_height > 0) {
+        out_w = active_project_->media_width;
+        out_h = active_project_->media_height;
+    } else {
+        out_w = 1280;
+        out_h = 720;
+    }
+}
+
+telestration::EvaluationContext V2SessionBridge::makeEvalContextLocked(
+    int video_w,
+    int video_h,
+    int64_t time_ms
+) const {
+    telestration::EvaluationContext ctx;
+    ctx.video_width = std::max(1, video_w);
+    ctx.video_height = std::max(1, video_h);
+    ctx.scene_mode = scene_graph_.scene().mode;
+    ctx.pitch = &pitch_model_;
+    ctx.unit_system = (settings_mgr_.settings().unit_system == "imperial")
+        ? UnitSystem::Imperial
+        : UnitSystem::Metric;
+    if (pitch_calibrated_ && ctx.scene_mode != telestration::DrawMode::Static) {
+        ctx.H_img_to_pitch = &homography_.image_to_pitch;
+        ctx.H_pitch_to_img = &homography_.pitch_to_image;
+    }
+    ctx.entity_foot_resolver = [this, time_ms](const std::string& entity_id) -> std::optional<Vec2> {
+        const auto it = tracked_trajectories_.find(entity_id);
+        if (it == tracked_trajectories_.end() || it->second.empty()) {
+            return std::nullopt;
+        }
+        const auto& traj = it->second;
+        auto upper = traj.lower_bound(time_ms);
+        if (upper == traj.begin()) return upper->second;
+        if (upper == traj.end()) return std::prev(upper)->second;
+        auto lower = std::prev(upper);
+        const double span = static_cast<double>(upper->first - lower->first);
+        if (span <= 0.001) return lower->second;
+        const float alpha = static_cast<float>(std::clamp((time_ms - lower->first) / span, 0.0, 1.0));
+        return Vec2{
+            lower->second.x + (upper->second.x - lower->second.x) * alpha,
+            lower->second.y + (upper->second.y - lower->second.y) * alpha
+        };
+    };
+    return ctx;
+}
+
+nlohmann::json V2SessionBridge::serializeGraphicObjectLocked(
+    const telestration::GraphicObject& obj,
+    const telestration::EvaluationContext& ctx,
+    int64_t time_ms
+) const {
+    nlohmann::json j = obj.toJson();
+    const float inv_w = 1.0f / static_cast<float>(std::max(1, ctx.video_width));
+    const float inv_h = 1.0f / static_cast<float>(std::max(1, ctx.video_height));
+
+    nlohmann::json handles_j = nlohmann::json::array();
+    const auto raw_handles = obj.getControlHandles(ctx);
+    for (const auto& h : raw_handles) {
+        Vec2 px = obj.usesScreenSpaceHandles() ? h : ctx.toScreenPx(h);
+        handles_j.push_back({{"x", px.x * inv_w}, {"y", px.y * inv_h}});
+    }
+    j["handles"] = std::move(handles_j);
+
+    if (const auto mid = obj.getMidpointPromoHandle(ctx); mid.has_value()) {
+        Vec2 px = obj.usesScreenSpaceHandles() ? *mid : ctx.toScreenPx(*mid);
+        j["midpointHandle"] = {{"x", px.x * inv_w}, {"y", px.y * inv_h}};
+    } else {
+        j["midpointHandle"] = nullptr;
+    }
+
+    const RectF b = obj.screenBounds(ctx);
+    j["bounds"] = {
+        {"x", b.x * inv_w},
+        {"y", b.y * inv_h},
+        {"w", b.w * inv_w},
+        {"h", b.h * inv_h}
+    };
+    j["active"] = obj.evaluateAnimation(time_ms).active;
+    j["hasTrack"] = tracked_trajectories_.find(obj.id) != tracked_trajectories_.end();
+    return j;
+}
+
+nlohmann::json V2SessionBridge::frameSceneToJsonLocked(int64_t time_ms) const {
+    int vw = 1280, vh = 720;
+    activeVideoDimensionsLocked(vw, vh);
+    const auto ctx = makeEvalContextLocked(vw, vh, time_ms);
+
+    nlohmann::json objs = nlohmann::json::array();
+    for (const auto& up : scene_graph_.objects()) {
+        if (up) {
+            objs.push_back(serializeGraphicObjectLocked(*up, ctx, time_ms));
+        }
+    }
+
+    nlohmann::json mpts = nlohmann::json::array();
+    for (const auto& p : manual_calib_points_) {
+        mpts.push_back({{"x", p.x}, {"y", p.y}});
+    }
+
+    const auto& tp = scene_graph_.scene().turf_params;
+    return {
+        {"timeMs", time_ms},
+        {"videoWidth", vw},
+        {"videoHeight", vh},
+        {"pitchMode", pitch_mode_},
+        {"calibrated", pitch_calibrated_},
+        {"manualPoints", std::move(mpts)},
+        {"turfKeying", {
+            {"enabled", scene_graph_.scene().turf_key_enabled},
+            {"hueMin", tp.h_min},
+            {"hueMax", tp.h_max},
+            {"satMin", tp.s_min},
+            {"valMin", tp.v_min},
+            {"softness", tp.feather}
+        }},
+        {"dimming", dimming_state_.toJson()},
+        {"canUndo", !scene_undo_stack_.empty()},
+        {"canRedo", !scene_redo_stack_.empty()},
+        {"objects", std::move(objs)}
+    };
+}
+
+nlohmann::json V2SessionBridge::brandingStateToJsonLocked() const {
+    nlohmann::json lts = nlohmann::json::array();
+    for (const auto& lt : lower_thirds_state_) {
+        lts.push_back(lt.toJson());
+    }
+    return {
+        {"lowerThirds", std::move(lts)},
+        {"watermark", watermark_state_.toJson()}
+    };
+}
+
+nlohmann::json V2SessionBridge::captureSceneSnapshotLocked() const {
+    nlohmann::json arr = nlohmann::json::array();
+    for (const auto& up : scene_graph_.objects()) {
+        if (up) arr.push_back(up->toJson());
+    }
+    return arr;
+}
+
+void V2SessionBridge::pushSceneUndoSnapshotLocked(const std::string& coalesce_key) {
+    if (!coalesce_key.empty() && coalesce_key == last_undo_coalesce_key_) {
+        return;
+    }
+    last_undo_coalesce_key_ = coalesce_key;
+    scene_undo_stack_.push_back(captureSceneSnapshotLocked());
+    if (scene_undo_stack_.size() > 80) {
+        scene_undo_stack_.erase(scene_undo_stack_.begin());
+    }
+    scene_redo_stack_.clear();
+}
+
+void V2SessionBridge::restoreSceneSnapshotLocked(const nlohmann::json& snap) {
+    scene_graph_.clearObjects();
+    if (!snap.is_array()) return;
+    for (const auto& item : snap) {
+        if (auto obj = telestration::GraphicObject::fromJson(item)) {
+            scene_graph_.addObject(std::move(obj));
+        }
+    }
+}
+
+bool V2SessionBridge::renderSceneWithCompositor(
+    FrameCompositor& compositor,
+    const CompositorVideoInput& video_in,
+    int64_t time_ms
+) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto ctx = makeEvalContextLocked(video_in.width, video_in.height, time_ms);
+    CompositorOptions opts;
+    opts.turf_keying_enabled = scene_graph_.scene().turf_key_enabled && !scene_graph_.objects().empty();
+    opts.turf_params = scene_graph_.scene().turf_params;
+    opts.override_dimming = true;
+    opts.dimming = dimming_state_;
+    if (dimming_state_.enabled) {
+        opts.dimming_cutouts = scene_graph_.collectDimmingCutouts(time_ms, ctx, 8);
+    }
+    opts.magnifiers = scene_graph_.collectMagnifiers(time_ms, 4);
+
+    return compositor.renderFrame(video_in, &scene_graph_, time_ms, ctx, opts).ok();
 }
 
 } // namespace replaylark::bridge

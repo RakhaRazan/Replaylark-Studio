@@ -458,7 +458,10 @@
     "tracking_progress": "Tracking...",
     "draft_poly_hint": "Klicken zum Hinzufuegen - Doppelklick oder Enter zum Beenden - Esc zum Abbrechen",
     "show_layer": "Ebene anzeigen",
-    "hide_layer": "Ebene ausblenden"
+    "hide_layer": "Ebene ausblenden",
+    "layers_title": "Active Layers",
+    "no_layers": "Draw on the pitch to add tactical layers.",
+    "reanchor_prompt": "Click player feet to re-anchor position..."
   },
   "timeline": {
     "track_video": "Video",
@@ -961,7 +964,9 @@
     "duplicate_tip": "Objekt duplizieren",
     "delete_tip": "Objekt loeschen",
     "color_tip": "Farbe anwenden",
-    "apply_text": "OK"
+    "apply_text": "OK",
+    "duplicate": "Duplicate",
+    "delete": "Delete"
   },
   "pitch_mode": {
     "mode_2d": "2D-Overlay",
@@ -1029,5 +1034,28 @@
     "found_suffix": "vorgeschlagene Szenen",
     "accepted_toast": "Vorschlag uebernommen",
     "cancelled_toast": "Szenen-Scan abgebrochen"
+  },
+  "magnifier": {
+    "tool": "Magnifier Loupe",
+    "controls_title": "Magnifier Loupe",
+    "zoom": "Zoom",
+    "radius": "Radius",
+    "crosshair": "Center Crosshair"
+  },
+  "dimming": {
+    "title": "Scene Dimming",
+    "opacity": "Dim Opacity",
+    "feather": "Edge Feather"
+  },
+  "branding": {
+    "watermark_title": "Club Watermark",
+    "pick_image": "Select Logo Image...",
+    "lower_third_title": "Lower-Thirds",
+    "lt_title_placeholder": "Title (e.g. High Press)",
+    "lt_subtitle_placeholder": "Subtitle"
+  },
+  "multi_select": {
+    "selected_suffix": "objects selected",
+    "shared_color": "Shared Color"
   }
 }

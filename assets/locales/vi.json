@@ -458,7 +458,10 @@
     "tracking_progress": "Dang theo doi...",
     "draft_poly_hint": "Nhan de them diem - Nhan dup hoac Enter de hoan tat - Esc de huy",
     "show_layer": "Hiện lớp",
-    "hide_layer": "Ẩn lớp"
+    "hide_layer": "Ẩn lớp",
+    "layers_title": "Active Layers",
+    "no_layers": "Draw on the pitch to add tactical layers.",
+    "reanchor_prompt": "Click player feet to re-anchor position..."
   },
   "timeline": {
     "track_video": "Video",
@@ -961,7 +964,9 @@
     "duplicate_tip": "Nhan ban doi tuong",
     "delete_tip": "Xoa doi tuong",
     "color_tip": "Ap dung mau",
-    "apply_text": "OK"
+    "apply_text": "OK",
+    "duplicate": "Duplicate",
+    "delete": "Delete"
   },
   "pitch_mode": {
     "mode_2d": "Lop Phu 2D",
@@ -1029,5 +1034,28 @@
     "found_suffix": "tinh huong goi y",
     "accepted_toast": "Da chap nhan goi y",
     "cancelled_toast": "Da huy quet tinh huong"
+  },
+  "magnifier": {
+    "tool": "Magnifier Loupe",
+    "controls_title": "Magnifier Loupe",
+    "zoom": "Zoom",
+    "radius": "Radius",
+    "crosshair": "Center Crosshair"
+  },
+  "dimming": {
+    "title": "Scene Dimming",
+    "opacity": "Dim Opacity",
+    "feather": "Edge Feather"
+  },
+  "branding": {
+    "watermark_title": "Club Watermark",
+    "pick_image": "Select Logo Image...",
+    "lower_third_title": "Lower-Thirds",
+    "lt_title_placeholder": "Title (e.g. High Press)",
+    "lt_subtitle_placeholder": "Subtitle"
+  },
+  "multi_select": {
+    "selected_suffix": "objects selected",
+    "shared_color": "Shared Color"
   }
 }

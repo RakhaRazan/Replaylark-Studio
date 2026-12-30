@@ -149,14 +149,31 @@ int runHeadlessBridgeSelfTest(
                              std::abs(vol_resp["result"].value("volume", 0.0) - 0.5) < 0.02 &&
                              vol_resp["result"].value("muted", false) == true;
 
-    // 7. Verify METHOD_NOT_FOUND error handling
+    // 7. Verify Phase 3B telestration.createObject (including magnifier), setSceneDimming, branding.setWatermark
+    const auto create_mag_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":13,"method":"telestration.createObject","params":{"type":"magnifier","coords":{"x":0.5,"y":0.5,"zoomFactor":2.5},"timeMs":1000}})")
+    );
+    const auto dim_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":14,"method":"telestration.setSceneDimming","params":{"enabled":true,"opacity":0.5,"featherPx":40}})")
+    );
+    const auto wm_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":15,"method":"branding.setWatermark","params":{"enabled":true,"corner":"top_right","opacity":0.7,"scalePct":12}})")
+    );
+    const bool editor_ok = create_mag_resp.value("ok", false) &&
+                           create_mag_resp["result"]["object"].value("object_type", std::string{}) == "magnifier" &&
+                           dim_resp.value("ok", false) &&
+                           dim_resp["result"]["dimming"].value("enabled", false) == true &&
+                           wm_resp.value("ok", false) &&
+                           wm_resp["result"]["watermark"].value("enabled", false) == true;
+
+    // 8. Verify METHOD_NOT_FOUND error handling
     const auto err_resp = nlohmann::json::parse(
-        rpc.dispatchJson(R"({"id":13,"method":"nonexistent.method","params":{}})")
+        rpc.dispatchJson(R"({"id":16,"method":"nonexistent.method","params":{}})")
     );
     const bool err_ok = !err_resp.value("ok", true) &&
                         err_resp["error"].value("code", std::string{}) == "METHOD_NOT_FOUND";
 
-    // 8. Verify --force-child-hwnd fallback selection logic explicitly
+    // 9. Verify --force-child-hwnd fallback selection logic explicitly
     V2HostConfig fallback_cfg = config;
     fallback_cfg.force_child_hwnd = true;
     const CompositionMode fallback_mode = V2HostWindow::selectCompositionMode(hw_caps, fallback_cfg);
@@ -171,7 +188,7 @@ int runHeadlessBridgeSelfTest(
 
     const bool all_ok = wv2_present && ping_ok && boot_ok && reset_lang_ok &&
                         viewport_ok && diag_ok && qtest_ok && tagging_ok && playback_ok &&
-                        err_ok && fallback_ok;
+                        editor_ok && err_ok && fallback_ok;
     const auto total_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - t_start
     ).count();
@@ -198,6 +215,7 @@ int runHeadlessBridgeSelfTest(
                 {"quick_system_test", qtest_ok},
                 {"tagging_get_state", tagging_ok},
                 {"playback_rate_and_volume", playback_ok},
+                {"editor_telestration_magnifier_dimming_branding", editor_ok},
                 {"method_not_found", err_ok}
             }}
         }}

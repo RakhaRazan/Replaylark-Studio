@@ -8,11 +8,14 @@
 #include "core/SettingsManager.hpp"
 #include "data/ProjectDatabase.hpp"
 #include "media/ThumbnailStripGen.hpp"
+#include "render/FrameCompositor.hpp"
 #include "tagging/ClipManager.hpp"
 #include "tagging/CodingBoardModel.hpp"
 #include "telestration/SceneGraph.hpp"
 #include "telestration/objects/MagnifierObject.hpp"
 #include "timeline/SequenceModel.hpp"
+#include "vision/HomographySolver.hpp"
+#include "vision/PitchModel.hpp"
 
 #include <Windows.h>
 #include <nlohmann/json.hpp>
@@ -20,6 +23,7 @@
 #include <atomic>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -97,7 +101,27 @@ public:
     const StudioSettings& settings() const noexcept { return settings_mgr_.settings(); }
     nlohmann::json settingsToJson() const;
 
+    // Renders the active telestration SceneGraph (dimming, turf key, magnifiers, 9 tools)
+    // directly through FrameCompositor on the OpenGL render thread.
+    bool renderSceneWithCompositor(
+        FrameCompositor& compositor,
+        const CompositorVideoInput& video_in,
+        int64_t time_ms
+    );
+
 private:
+    telestration::EvaluationContext makeEvalContextLocked(int video_w, int video_h, int64_t time_ms) const;
+    nlohmann::json serializeGraphicObjectLocked(
+        const telestration::GraphicObject& obj,
+        const telestration::EvaluationContext& ctx,
+        int64_t time_ms
+    ) const;
+    nlohmann::json frameSceneToJsonLocked(int64_t time_ms) const;
+    nlohmann::json brandingStateToJsonLocked() const;
+    void pushSceneUndoSnapshotLocked(const std::string& coalesce_key = "");
+    void restoreSceneSnapshotLocked(const nlohmann::json& snap);
+    nlohmann::json captureSceneSnapshotLocked() const;
+    void activeVideoDimensionsLocked(int& out_w, int& out_h) const noexcept;
     void applySettingsFromJson(const nlohmann::json& j);
     nlohmann::json activeProjectToJson() const;
     nlohmann::json recentProjectsToJson() const;
@@ -170,6 +194,23 @@ private:
     std::unordered_map<std::string, std::vector<timeline::SpeedRampSegment>> speed_ramps_state_;
     std::vector<timeline::CameraKeyframe> camera_keyframes_state_;
     timeline::AudioDuckingConfig audio_ducking_state_;
+
+    // Phase 3B live telestration SceneGraph, pitch homography, undo stack, and classical tracking.
+    telestration::SceneGraph scene_graph_;
+    vision::PitchModel pitch_model_;
+    std::string pitch_mode_ = "2d"; // "2d" | "3d_pitch" | "3d_tracked"
+    bool pitch_calibrated_ = false;
+    vision::HomographyResult homography_;
+    std::vector<Vec2> manual_calib_points_;
+    uint64_t next_graphic_id_ = 1;
+    std::vector<nlohmann::json> scene_undo_stack_;
+    std::vector<nlohmann::json> scene_redo_stack_;
+    std::string last_undo_coalesce_key_;
+
+    std::unordered_map<std::string, std::map<int64_t, Vec2>> tracked_trajectories_;
+    std::atomic<bool> track_running_{false};
+    std::atomic<bool> track_cancel_{false};
+    std::jthread track_thread_;
 };
 
 } // namespace replaylark::bridge

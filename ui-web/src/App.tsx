@@ -5,18 +5,17 @@ import { GuidedTour } from "./components/GuidedTour";
 import { StartScreen } from "./components/StartScreen";
 import { StudioHeader } from "./components/StudioHeader";
 import { ToastStack } from "./components/ToastStack";
-import { TransportBar } from "./components/TransportBar";
 import { TaggingWorkspace } from "./features/tagging/TaggingWorkspace";
 import { I18nProvider } from "./i18n/useI18n";
 import { useAppStore } from "./stores/appStore";
 
-// Lazy-loaded heavy Settings Modal (emits as a separate chunk in ui-web/dist/assets/)
+// Lazy-loaded heavy modals & Editor workspace (code-split chunks in ui-web/dist/assets/)
 const SettingsModal = lazy(() => import("./components/SettingsModal"));
+const EditorWorkspace = lazy(() => import("./features/editor/EditorWorkspace"));
 
 export function App() {
   const store = useAppStore();
   const stageRef = useRef<HTMLDivElement | null>(null);
-  const editorStageWrapRef = useRef<HTMLDivElement | null>(null);
 
   const isVideoWorkspace =
     store.workspace === "tagging" || store.workspace === "editor";
@@ -174,57 +173,15 @@ export function App() {
             onPushToast={store.pushToast}
           />
         ) : store.workspace === "editor" ? (
-          <div className="flex min-h-0 flex-1 bg-transparent">
-            {/* Left Editor Rail */}
-            <aside className="rl-surface hidden w-60 shrink-0 flex-col border-r p-3 md:flex">
-              <div className="text-xs font-bold uppercase tracking-wider">
-                3D Telestration Tools
-              </div>
-              <p
-                className="mt-2 text-xs"
-                style={{ color: "var(--rl-text-secondary)" }}
-              >
-                Project: <strong>{store.activeProject.name}</strong>
-              </p>
-              <div
-                className="mt-3 rounded-lg p-2.5 text-[11px]"
-                style={{
-                  backgroundColor: "var(--rl-bg-elevated)",
-                  color: "var(--rl-text-muted)",
-                }}
-              >
-                Media: {store.activeProject.mediaName || "None"}
-                <br />
-                Clips: {store.activeProject.clipCount}
-              </div>
-              <button
-                type="button"
-                className="rl-btn mt-auto"
-                onClick={() =>
-                  void rpcBridge.invoke("viewport.toggleTestPattern")
-                }
-              >
-                Toggle Video / Test Pattern
-              </button>
-            </aside>
-
-            {/* Transparent Zero-Copy OpenGL 3.3 Cutout Stage + TransportBar */}
-            <main
-              ref={editorStageWrapRef}
-              className="relative flex min-w-0 flex-1 flex-col bg-transparent"
-            >
-              <div
-                ref={stageRef}
-                className="min-h-0 w-full flex-1 bg-transparent"
-                data-tour="viewport-stage"
-              />
-              <TransportBar
-                viewportMode={store.viewportMode}
-                hardwareTier={store.hardwareTier}
-                stageContainerRef={editorStageWrapRef}
-              />
-            </main>
-          </div>
+          <Suspense fallback={null}>
+            <EditorWorkspace
+              projectId={store.activeProject.id}
+              viewportMode={store.viewportMode}
+              hardwareTier={store.hardwareTier}
+              stageRef={stageRef}
+              onPushToast={store.pushToast}
+            />
+          </Suspense>
         ) : (
           /* Non-video workspaces (Tactics / Report) hide GL cutout cleanly */
           <main className="rl-canvas flex flex-1 flex-col items-center justify-center p-8 text-center">

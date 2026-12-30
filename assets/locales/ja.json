@@ -458,7 +458,10 @@
     "tracking_progress": "Tracking...",
     "draft_poly_hint": "Click to add points - Double-click or Enter to finish - Esc to cancel",
     "show_layer": "レイヤーを表示",
-    "hide_layer": "レイヤーを非表示"
+    "hide_layer": "レイヤーを非表示",
+    "layers_title": "Active Layers",
+    "no_layers": "Draw on the pitch to add tactical layers.",
+    "reanchor_prompt": "Click player feet to re-anchor position..."
   },
   "timeline": {
     "track_video": "映像",
@@ -961,7 +964,9 @@
     "duplicate_tip": "オブジェクトを複製",
     "delete_tip": "オブジェクトを削除",
     "color_tip": "色を適用",
-    "apply_text": "適用"
+    "apply_text": "適用",
+    "duplicate": "Duplicate",
+    "delete": "Delete"
   },
   "pitch_mode": {
     "mode_2d": "2Dオーバーレイ",
@@ -1029,5 +1034,28 @@
     "found_suffix": "件の注目シーン",
     "accepted_toast": "提案をクリップに追加しました",
     "cancelled_toast": "スキャンをキャンセルしました"
+  },
+  "magnifier": {
+    "tool": "Magnifier Loupe",
+    "controls_title": "Magnifier Loupe",
+    "zoom": "Zoom",
+    "radius": "Radius",
+    "crosshair": "Center Crosshair"
+  },
+  "dimming": {
+    "title": "Scene Dimming",
+    "opacity": "Dim Opacity",
+    "feather": "Edge Feather"
+  },
+  "branding": {
+    "watermark_title": "Club Watermark",
+    "pick_image": "Select Logo Image...",
+    "lower_third_title": "Lower-Thirds",
+    "lt_title_placeholder": "Title (e.g. High Press)",
+    "lt_subtitle_placeholder": "Subtitle"
+  },
+  "multi_select": {
+    "selected_suffix": "objects selected",
+    "shared_color": "Shared Color"
   }
 }

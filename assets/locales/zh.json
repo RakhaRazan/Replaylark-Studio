@@ -458,7 +458,10 @@
     "tracking_progress": "Tracking...",
     "draft_poly_hint": "Click to add points - Double-click or Enter to finish - Esc to cancel",
     "show_layer": "显示图层",
-    "hide_layer": "隐藏图层"
+    "hide_layer": "隐藏图层",
+    "layers_title": "Active Layers",
+    "no_layers": "Draw on the pitch to add tactical layers.",
+    "reanchor_prompt": "Click player feet to re-anchor position..."
   },
   "timeline": {
     "track_video": "视频",
@@ -961,7 +964,9 @@
     "duplicate_tip": "复制对象",
     "delete_tip": "删除对象",
     "color_tip": "应用颜色",
-    "apply_text": "确定"
+    "apply_text": "确定",
+    "duplicate": "Duplicate",
+    "delete": "Delete"
   },
   "pitch_mode": {
     "mode_2d": "2D 叠加",
@@ -1029,5 +1034,28 @@
     "found_suffix": "个推荐片段",
     "accepted_toast": "已采纳推荐片段",
     "cancelled_toast": "已取消片段扫描"
+  },
+  "magnifier": {
+    "tool": "Magnifier Loupe",
+    "controls_title": "Magnifier Loupe",
+    "zoom": "Zoom",
+    "radius": "Radius",
+    "crosshair": "Center Crosshair"
+  },
+  "dimming": {
+    "title": "Scene Dimming",
+    "opacity": "Dim Opacity",
+    "feather": "Edge Feather"
+  },
+  "branding": {
+    "watermark_title": "Club Watermark",
+    "pick_image": "Select Logo Image...",
+    "lower_third_title": "Lower-Thirds",
+    "lt_title_placeholder": "Title (e.g. High Press)",
+    "lt_subtitle_placeholder": "Subtitle"
+  },
+  "multi_select": {
+    "selected_suffix": "objects selected",
+    "shared_color": "Shared Color"
   }
 }

@@ -1282,13 +1282,11 @@ void V2HostWindow::renderOpenGlFrame() {
         vin.stride_u = frame_to_draw->stride_u;
         vin.stride_v = frame_to_draw->stride_v;
 
-        telestration::EvaluationContext eval_ctx;
-        eval_ctx.video_width = vin.width;
-        eval_ctx.video_height = vin.height;
-        CompositorOptions opts;
-        opts.turf_keying_enabled = false;
+        const bool rendered = session_bridge_
+            ? session_bridge_->renderSceneWithCompositor(compositor_, vin, frame_to_draw->time_ms)
+            : compositor_.renderFrame(vin, nullptr, frame_to_draw->time_ms, telestration::EvaluationContext{}, CompositorOptions{}).ok();
 
-        if (compositor_.renderFrame(vin, nullptr, frame_to_draw->time_ms, eval_ctx, opts).ok()) {
+        if (rendered) {
             renderBlitTexture(
                 compositor_.outputTextureId(),
                 vin.width,

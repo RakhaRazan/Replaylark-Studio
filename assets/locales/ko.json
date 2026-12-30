@@ -458,7 +458,10 @@
     "tracking_progress": "Tracking...",
     "draft_poly_hint": "Click to add points - Double-click or Enter to finish - Esc to cancel",
     "show_layer": "레이어 표시",
-    "hide_layer": "레이어 숨기기"
+    "hide_layer": "레이어 숨기기",
+    "layers_title": "Active Layers",
+    "no_layers": "Draw on the pitch to add tactical layers.",
+    "reanchor_prompt": "Click player feet to re-anchor position..."
   },
   "timeline": {
     "track_video": "비디오",
@@ -961,7 +964,9 @@
     "duplicate_tip": "객체 복제",
     "delete_tip": "객체 삭제",
     "color_tip": "색상 적용",
-    "apply_text": "적용"
+    "apply_text": "적용",
+    "duplicate": "Duplicate",
+    "delete": "Delete"
   },
   "pitch_mode": {
     "mode_2d": "2D 오버레이",
@@ -1029,5 +1034,28 @@
     "found_suffix": "개의 추천 장면",
     "accepted_toast": "추천 장면을 수락했습니다",
     "cancelled_toast": "장면 분석이 취소되었습니다"
+  },
+  "magnifier": {
+    "tool": "Magnifier Loupe",
+    "controls_title": "Magnifier Loupe",
+    "zoom": "Zoom",
+    "radius": "Radius",
+    "crosshair": "Center Crosshair"
+  },
+  "dimming": {
+    "title": "Scene Dimming",
+    "opacity": "Dim Opacity",
+    "feather": "Edge Feather"
+  },
+  "branding": {
+    "watermark_title": "Club Watermark",
+    "pick_image": "Select Logo Image...",
+    "lower_third_title": "Lower-Thirds",
+    "lt_title_placeholder": "Title (e.g. High Press)",
+    "lt_subtitle_placeholder": "Subtitle"
+  },
+  "multi_select": {
+    "selected_suffix": "objects selected",
+    "shared_color": "Shared Color"
   }
 }
