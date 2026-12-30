@@ -7,12 +7,126 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <string>
 #include <vector>
 
 namespace replaylark::timeline {
+
+// Rational-tick timeline clock: 90,000 ticks/sec (exact for 23.976, 24, 25, 29.97, 30, 50, 59.94, 60 fps).
+using Ticks90k = int64_t;
+inline constexpr Ticks90k kTicksPerSecond = 90000;
+inline constexpr Ticks90k kTicksPerMs = 90;
+
+enum class TickAlignMode : int {
+    Round = 0,
+    Floor = 1,
+    Ceil = 2
+};
+
+constexpr Ticks90k msToTicks90k(TimecodeMs ms) noexcept {
+    return static_cast<Ticks90k>(ms) * kTicksPerMs;
+}
+
+constexpr TimecodeMs ticks90kToMs(Ticks90k ticks) noexcept {
+    return (ticks >= 0)
+        ? static_cast<TimecodeMs>((ticks + (kTicksPerMs / 2)) / kTicksPerMs)
+        : static_cast<TimecodeMs>((ticks - (kTicksPerMs / 2)) / kTicksPerMs);
+}
+
+inline Ticks90k ticksPerFrame90k(int fps_num, int fps_den) noexcept {
+    const int64_t num = (fps_num > 0) ? static_cast<int64_t>(fps_num) : 30;
+    const int64_t den = (fps_den > 0) ? static_cast<int64_t>(fps_den) : 1;
+    const int64_t numerator = kTicksPerSecond * den;
+    return std::max<Ticks90k>(1, (numerator + num / 2) / num);
+}
+
+inline Ticks90k alignTicksToFps(
+    Ticks90k ticks,
+    int fps_num,
+    int fps_den,
+    TickAlignMode mode = TickAlignMode::Round
+) noexcept {
+    const int64_t num = (fps_num > 0) ? static_cast<int64_t>(fps_num) : 30;
+    const int64_t den = (fps_den > 0) ? static_cast<int64_t>(fps_den) : 1;
+    const int64_t denom = kTicksPerSecond * den; // e.g. 90000 or 90090000
+
+    // Frame index k such that frame k starts at (k * denom) / num ticks.
+    const bool neg = ticks < 0;
+    const int64_t abs_ticks = neg ? -ticks : ticks;
+    const int64_t scaled = abs_ticks * num;
+
+    int64_t frame_idx = 0;
+    if (mode == TickAlignMode::Floor) {
+        if (!neg) {
+            frame_idx = scaled / denom;
+        } else {
+            frame_idx = -((scaled + denom - 1) / denom);
+        }
+    } else if (mode == TickAlignMode::Ceil) {
+        if (!neg) {
+            frame_idx = (scaled + denom - 1) / denom;
+        } else {
+            frame_idx = -(scaled / denom);
+        }
+    } else {
+        const int64_t rounded = (scaled + denom / 2) / denom;
+        frame_idx = neg ? -rounded : rounded;
+    }
+
+    const int64_t tick_num = frame_idx * denom;
+    if (tick_num >= 0) {
+        return (tick_num + num / 2) / num;
+    }
+    return -(((-tick_num) + num / 2) / num);
+}
+
+struct ClipGroup {
+    std::string group_id;
+    uint32_t color_rgba = 0x5B4CE6FFu;
+    std::vector<std::string> strip_ids;
+
+    nlohmann::json toJson() const;
+    static ClipGroup fromJson(const nlohmann::json& j);
+};
+
+struct TrackState {
+    bool muted = false;
+    bool soloed = false;
+    bool locked = false;
+    bool visible = true;
+    bool collapsed = false;
+    float gain_db = 0.0f;
+
+    void clamp() noexcept;
+    nlohmann::json toJson() const;
+    static TrackState fromJson(const nlohmann::json& j);
+};
+
+struct OverlapTransition {
+    std::string id;
+    int track_index = 0;
+    std::string front_strip_id;
+    std::string rear_strip_id;
+    Ticks90k start_ticks = 0;
+    Ticks90k end_ticks = 0;
+    std::string transition_type = "crossfade"; // "crossfade" | "dip_to_black" | "equal_power"
+
+    nlohmann::json toJson() const;
+    static OverlapTransition fromJson(const nlohmann::json& j);
+};
+
+struct TimelineMarker {
+    std::string id;
+    Ticks90k ticks = 0;
+    std::string label;
+    std::string color = "#F8B4CB";
+
+    nlohmann::json toJson() const;
+    static TimelineMarker fromJson(const nlohmann::json& j);
+};
 
 // Standardized Z-order tracks (lower index renders underneath higher index).
 inline constexpr int kTrackVideo = 0;        // Match clips & board2d placeholders
@@ -220,6 +334,14 @@ struct TimelineStrip {
     TimecodeMs timeline_start_ms = 0;
     TimecodeMs timeline_duration_ms = 0;
 
+    // Canonical 90 kHz rational-tick coordinates (transparently synced with ms fields).
+    Ticks90k start_ticks = 0;
+    Ticks90k duration_ticks = 0;
+    Ticks90k source_in_ticks = 0;
+    Ticks90k source_out_ticks = 0;
+    Ticks90k media_duration_ticks = 0;
+    std::string group_id;
+
     std::string media_id;
     TimecodeMs media_duration_ms = 0;
     TimecodeMs source_in_ms = 0;
@@ -250,6 +372,64 @@ struct TimelineStrip {
 
     TimecodeMs timelineEndMs() const noexcept {
         return timeline_start_ms + timeline_duration_ms;
+    }
+
+    Ticks90k effectiveStartTicks() const noexcept {
+        if ((duration_ticks > 0 || start_ticks > 0) &&
+            ticks90kToMs(start_ticks) == timeline_start_ms) {
+            return start_ticks;
+        }
+        return msToTicks90k(timeline_start_ms);
+    }
+
+    Ticks90k effectiveDurationTicks() const noexcept {
+        if (duration_ticks > 0 &&
+            ticks90kToMs(duration_ticks) == timeline_duration_ms) {
+            return duration_ticks;
+        }
+        return msToTicks90k(timeline_duration_ms);
+    }
+
+    Ticks90k endTicks() const noexcept {
+        return effectiveStartTicks() + effectiveDurationTicks();
+    }
+
+    void syncTicksFromMs() noexcept {
+        start_ticks = msToTicks90k(timeline_start_ms);
+        duration_ticks = msToTicks90k(timeline_duration_ms);
+        source_in_ticks = msToTicks90k(source_in_ms);
+        source_out_ticks = msToTicks90k(source_out_ms);
+        media_duration_ticks = msToTicks90k(media_duration_ms);
+    }
+
+    void syncMsFromTicks() noexcept {
+        timeline_start_ms = ticks90kToMs(start_ticks);
+        timeline_duration_ms = ticks90kToMs(duration_ticks);
+        source_in_ms = ticks90kToMs(source_in_ticks);
+        source_out_ms = ticks90kToMs(source_out_ticks);
+        media_duration_ms = ticks90kToMs(media_duration_ticks);
+    }
+
+    void ensureTicksSynced() noexcept {
+        if (duration_ticks == 0 && timeline_duration_ms > 0) {
+            syncTicksFromMs();
+            return;
+        }
+        if (ticks90kToMs(start_ticks) != timeline_start_ms) {
+            start_ticks = msToTicks90k(timeline_start_ms);
+        }
+        if (ticks90kToMs(duration_ticks) != timeline_duration_ms) {
+            duration_ticks = msToTicks90k(timeline_duration_ms);
+        }
+        if (ticks90kToMs(source_in_ticks) != source_in_ms) {
+            source_in_ticks = msToTicks90k(source_in_ms);
+        }
+        if (ticks90kToMs(source_out_ticks) != source_out_ms) {
+            source_out_ticks = msToTicks90k(source_out_ms);
+        }
+        if (ticks90kToMs(media_duration_ticks) != media_duration_ms) {
+            media_duration_ticks = msToTicks90k(media_duration_ms);
+        }
     }
 
     bool containsTimelineMs(TimecodeMs ms) const noexcept {
@@ -305,6 +485,34 @@ public:
     nlohmann::json broadcastVisualsToJson() const;
     void loadBroadcastVisualsFromJson(const nlohmann::json& j);
 
+    // Phase E2: Per-track states, ClipGroups, Overlaps, In/Out range, Markers.
+    const std::array<TrackState, kTrackCount>& trackStates() const noexcept { return track_states_; }
+    std::array<TrackState, kTrackCount>& mutableTrackStates() noexcept { return track_states_; }
+    const TrackState& trackState(int track_index) const noexcept;
+    TrackState& mutableTrackState(int track_index) noexcept;
+    bool isTrackLocked(int track_index) const noexcept;
+    bool anyTrackSoloed() const noexcept;
+    bool isTrackAudible(int track_index) const noexcept;
+
+    const std::vector<ClipGroup>& clipGroups() const noexcept { return clip_groups_; }
+    std::vector<ClipGroup>& mutableClipGroups() noexcept { return clip_groups_; }
+    const ClipGroup* findGroupById(const std::string& group_id) const noexcept;
+    ClipGroup* findGroupById(const std::string& group_id) noexcept;
+    const ClipGroup* findGroupForStrip(const std::string& strip_id) const noexcept;
+
+    const std::vector<OverlapTransition>& overlaps() const noexcept { return overlaps_; }
+    std::vector<OverlapTransition>& mutableOverlaps() noexcept { return overlaps_; }
+
+    Ticks90k markInTicks() const noexcept { return mark_in_ticks_; }
+    Ticks90k markOutTicks() const noexcept { return mark_out_ticks_; }
+    void setMarkInOutTicks(Ticks90k mark_in, Ticks90k mark_out) noexcept;
+
+    const std::vector<TimelineMarker>& markers() const noexcept { return markers_; }
+    std::vector<TimelineMarker>& mutableMarkers() noexcept { return markers_; }
+
+    nlohmann::json timelineE2StateToJson() const;
+    void loadTimelineE2StateFromJson(const nlohmann::json& j);
+
     // Transactional persistence with ProjectDatabase (sequences + timeline_strips).
     Result<void> saveToDatabase(ProjectDatabase& db) const;
     Result<void> loadFromDatabase(ProjectDatabase& db, const std::string& sequence_id);
@@ -320,6 +528,12 @@ private:
     ProjectWatermark watermark_;
     std::vector<CameraKeyframe> camera_keyframes_;
     AudioDuckingConfig audio_ducking_;
+    std::array<TrackState, kTrackCount> track_states_{};
+    std::vector<ClipGroup> clip_groups_;
+    std::vector<OverlapTransition> overlaps_;
+    Ticks90k mark_in_ticks_ = -1;
+    Ticks90k mark_out_ticks_ = -1;
+    std::vector<TimelineMarker> markers_;
 };
 
 } // namespace replaylark::timeline

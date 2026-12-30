@@ -20,9 +20,11 @@
 #include "tagging/CodingBoardModel.hpp"
 #include "telestration/SceneGraph.hpp"
 #include "telestration/objects/MagnifierObject.hpp"
+#include "timeline/EditAlgebra.hpp"
 #include "timeline/SequenceModel.hpp"
 #include "timeline/TimeRemapper.hpp"
 #include "timeline/TimelineOperations.hpp"
+#include "timeline/TimelineSnapIndex.hpp"
 #include "vision/HomographySolver.hpp"
 #include "vision/PitchModel.hpp"
 

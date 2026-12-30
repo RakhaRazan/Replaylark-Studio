@@ -1299,6 +1299,157 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
         return RpcResult::success(std::move(out));
     });
 
+    dispatcher.registerMethod("media.listAssets", [this](const nlohmann::json&) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        nlohmann::json assets_j = nlohmann::json::array();
+
+        auto countInTimeline = [&](const std::string& media_id, const std::string& rel_path) -> int {
+            int cnt = 0;
+            for (const auto& s : sequence_model_.strips()) {
+                if ((!media_id.empty() && s.media_id == media_id) ||
+                    (!rel_path.empty() && s.audio_clip.relative_path == rel_path)) {
+                    ++cnt;
+                }
+            }
+            return cnt;
+        };
+
+        auto buildThumbs = [&](TimecodeMs duration_ms) -> nlohmann::json {
+            nlohmann::json urls = nlohmann::json::array();
+            if (duration_ms <= 0) return urls;
+            const int samples = 8;
+            for (int i = 0; i < samples; ++i) {
+                const TimecodeMs ts = (duration_ms * i) / samples;
+                const std::string url = thumbnailUrlForTimeMsLocked(ts);
+                if (!url.empty()) {
+                    urls.push_back(url);
+                }
+            }
+            return urls;
+        };
+
+        if (project_db_.isOpen()) {
+            const auto list_res = project_db_.listMediaAssets();
+            if (list_res.ok()) {
+                for (const auto& row : list_res.value()) {
+                    std::filesystem::path resolved(PortablePaths::utf8ToWide(row.relative_path));
+                    if (resolved.is_relative() && active_project_.has_value()) {
+                        resolved = std::filesystem::path(PortablePaths::utf8ToWide(active_project_->project_dir)) / resolved;
+                    }
+                    std::error_code ec;
+                    const bool exists = !row.relative_path.empty() && std::filesystem::exists(resolved, ec) && !ec;
+                    const std::string media_type = (row.width > 0 && row.height > 0) ? "video" : "audio";
+                    const double fps = (row.fps_den > 0)
+                        ? static_cast<double>(row.fps_num) / static_cast<double>(row.fps_den)
+                        : 30.0;
+                    const std::string proxy_status = row.proxy_relative_path.empty() ? "none" : "ready";
+                    const std::string fname = !row.display_name.empty()
+                        ? row.display_name
+                        : PortablePaths::wideToUtf8(resolved.filename().wstring());
+                    assets_j.push_back({
+                        {"id", row.id},
+                        {"path", PortablePaths::wideToUtf8(resolved.wstring())},
+                        {"filename", fname},
+                        {"mediaType", media_type},
+                        {"durationMs", row.duration_ms},
+                        {"width", row.width},
+                        {"height", row.height},
+                        {"fps", fps},
+                        {"proxyStatus", proxy_status},
+                        {"inTimelineCount", countInTimeline(row.id, row.relative_path)},
+                        {"missing", !exists},
+                        {"thumbnailUrls", buildThumbs(row.duration_ms)}
+                    });
+                }
+            }
+        }
+
+        // Fallback to active_project_ primary media if DB has no media_assets rows yet.
+        if (assets_j.empty() && active_project_.has_value() && !active_project_->media_path.empty()) {
+            const std::filesystem::path p(PortablePaths::utf8ToWide(active_project_->media_path));
+            std::error_code ec;
+            const bool exists = std::filesystem::exists(p, ec) && !ec;
+            assets_j.push_back({
+                {"id", active_media_id_.empty() ? "media_primary" : active_media_id_},
+                {"path", active_project_->media_path},
+                {"filename", active_project_->media_name},
+                {"mediaType", "video"},
+                {"durationMs", active_project_->duration_ms},
+                {"width", active_project_->media_width},
+                {"height", active_project_->media_height},
+                {"fps", active_project_->fps > 0.0 ? active_project_->fps : 30.0},
+                {"proxyStatus", "none"},
+                {"inTimelineCount", countInTimeline(active_media_id_, active_project_->media_path)},
+                {"missing", !exists},
+                {"thumbnailUrls", buildThumbs(active_project_->duration_ms)}
+            });
+        }
+
+        return RpcResult::success({{"assets", std::move(assets_j)}});
+    });
+
+    dispatcher.registerMethod("media.relocateAsset", [this](const nlohmann::json& params) {
+        const std::string asset_id = params.value("assetId", std::string{});
+        if (asset_id.empty()) {
+            return RpcResult::failure("INVALID_PARAMS", "media.relocateAsset requires 'assetId'");
+        }
+        const HWND owner = host_cb_.get_host_hwnd ? host_cb_.get_host_hwnd() : nullptr;
+        const auto picked = showWin32OpenFileDialog(
+            owner,
+            L"Relocate Missing Media",
+            L"Media Files (*.mp4;*.mkv;*.mov;*.avi;*.ts;*.m2ts;*.mxf;*.webm;*.wav;*.mp3;*.aac;*.flac)",
+            L"*.mp4;*.mkv;*.mov;*.avi;*.ts;*.m2ts;*.mxf;*.webm;*.wav;*.mp3;*.aac;*.flac"
+        );
+        if (!picked.has_value()) {
+            return RpcResult::success({{"canceled", true}});
+        }
+
+        const auto probe_res = media::MediaProbe::probe(*picked);
+        const std::string new_path_utf8 = PortablePaths::wideToUtf8(picked->wstring());
+        const std::string new_name = PortablePaths::wideToUtf8(picked->filename().wstring());
+
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (project_db_.isOpen()) {
+            const auto existing = project_db_.loadMediaAsset(asset_id);
+            MediaAssetRow row = (existing.ok() && existing.value().has_value())
+                ? *existing.value()
+                : MediaAssetRow{};
+            row.id = asset_id;
+            row.display_name = new_name;
+            row.relative_path = new_path_utf8;
+            if (probe_res.ok()) {
+                row.width = probe_res.value().width;
+                row.height = probe_res.value().height;
+                row.duration_ms = probe_res.value().duration_ms;
+                row.video_codec = probe_res.value().video_codec;
+                row.audio_codec = probe_res.value().audio_codec;
+                row.file_size_bytes = probe_res.value().file_size_bytes;
+            }
+            (void)project_db_.insertMediaAsset(row);
+        }
+
+        if (active_project_.has_value() && (asset_id == active_media_id_ || asset_id == "media_primary")) {
+            active_project_->media_path = new_path_utf8;
+            active_project_->media_name = new_name;
+            if (probe_res.ok()) {
+                active_project_->duration_ms = probe_res.value().duration_ms;
+                active_project_->media_width = probe_res.value().width;
+                active_project_->media_height = probe_res.value().height;
+            }
+            if (host_cb_.load_video) {
+                host_cb_.load_video(*picked);
+            }
+        }
+
+        return RpcResult::success({
+            {"canceled", false},
+            {"assetId", asset_id},
+            {"path", new_path_utf8},
+            {"filename", new_name},
+            {"sequence", timelineSequenceToJsonLocked()}
+        });
+    });
+
     // -----------------------------------------------------------------------
     // presenter.*
     // -----------------------------------------------------------------------
@@ -3281,8 +3432,21 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
             if (moved_lt) {
                 syncSequenceBroadcastVisualsLocked();
                 persistBroadcastVisualsToDbLocked();
-            } else if (timeline_ops_ && sequence_model_.findStripById(id)) {
-                (void)timeline_ops_->moveStrip(id, track, new_start);
+            } else if (const auto* st = sequence_model_.findStripById(id)) {
+                const bool bypass_group = params.value("bypassGroup", false);
+                const timeline::Ticks90k delta_ticks =
+                    timeline::msToTicks90k(new_start) - st->effectiveStartTicks();
+                timeline::EditAlgebra algebra(
+                    sequence_model_,
+                    timeline_cmd_stack_,
+                    project_db_.isOpen() ? &project_db_ : nullptr
+                );
+                const auto mv_res = algebra.moveStripClamped(id, track, delta_ticks, bypass_group);
+                if (!mv_res.ok()) {
+                    const std::string code = mv_res.error().message.rfind("LockedTrack", 0) == 0
+                        ? "LOCKED_TRACK" : "MOVE_FAILED";
+                    return RpcResult::failure(code, mv_res.error().message);
+                }
             }
         }
         return RpcResult::success({{"sequence", timelineSequenceToJsonLocked()}});
@@ -3316,10 +3480,454 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
                 );
                 (void)timeline_ops_->updateStopFrameDuration(id, new_hold);
             }
-        } else if (timeline_ops_ && sequence_model_.findStripById(id)) {
-            (void)timeline_ops_->trimStripEdge(id, is_left, new_ms);
+        } else if (const auto* st = sequence_model_.findStripById(id)) {
+            const bool bypass_group = params.value("bypassGroup", false);
+            const bool ripple = params.value("ripple", false);
+            const timeline::Ticks90k ref_ticks = is_left ? st->effectiveStartTicks() : st->endTicks();
+            const timeline::Ticks90k delta_ticks = timeline::msToTicks90k(new_ms) - ref_ticks;
+            timeline::EditAlgebra algebra(
+                sequence_model_,
+                timeline_cmd_stack_,
+                project_db_.isOpen() ? &project_db_ : nullptr
+            );
+            const auto tr_res = ripple
+                ? algebra.rippleTrim(id, is_left, delta_ticks)
+                : algebra.trimStripClamped(id, is_left, delta_ticks, bypass_group);
+            if (!tr_res.ok()) {
+                const std::string code = tr_res.error().message.rfind("LockedTrack", 0) == 0
+                    ? "LOCKED_TRACK" : "TRIM_FAILED";
+                return RpcResult::failure(code, tr_res.error().message);
+            }
         }
         return RpcResult::success({{"sequence", timelineSequenceToJsonLocked()}});
+    });
+
+    // -----------------------------------------------------------------------
+    // Phase E2 Pro Timeline Edit Algebra, Track States, Overlaps, Markers, LOD
+    // -----------------------------------------------------------------------
+    dispatcher.registerMethod("timeline.rippleDelete", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::vector<std::string> ids;
+        if (params.contains("stripIds") && params["stripIds"].is_array()) {
+            for (const auto& item : params["stripIds"]) {
+                if (item.is_string()) ids.push_back(item.get<std::string>());
+            }
+        }
+        if (ids.empty()) {
+            return RpcResult::failure("INVALID_PARAMS", "timeline.rippleDelete requires 'stripIds'");
+        }
+        timeline::EditAlgebra algebra(
+            sequence_model_,
+            timeline_cmd_stack_,
+            project_db_.isOpen() ? &project_db_ : nullptr
+        );
+        const auto res = algebra.rippleDelete(ids);
+        if (!res.ok()) {
+            const std::string code = res.error().message.rfind("LockedTrack", 0) == 0
+                ? "LOCKED_TRACK" : "RIPPLE_DELETE_FAILED";
+            return RpcResult::failure(code, res.error().message);
+        }
+        return RpcResult::success({
+            {"gapMs", timeline::ticks90kToMs(res.value())},
+            {"sequence", timelineSequenceToJsonLocked()}
+        });
+    });
+
+    dispatcher.registerMethod("timeline.rollingEdit", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string left_id = params.value("leftStripId", std::string{});
+        const std::string right_id = params.value("rightStripId", std::string{});
+        const TimecodeMs delta_ms = params.value("deltaMs", TimecodeMs{0});
+        if (left_id.empty() || right_id.empty()) {
+            return RpcResult::failure("INVALID_PARAMS", "timeline.rollingEdit requires 'leftStripId' and 'rightStripId'");
+        }
+        timeline::EditAlgebra algebra(
+            sequence_model_,
+            timeline_cmd_stack_,
+            project_db_.isOpen() ? &project_db_ : nullptr
+        );
+        const auto res = algebra.rollingEdit(left_id, right_id, timeline::msToTicks90k(delta_ms));
+        if (!res.ok()) {
+            const std::string code = res.error().message.rfind("LockedTrack", 0) == 0
+                ? "LOCKED_TRACK" : "ROLLING_EDIT_FAILED";
+            return RpcResult::failure(code, res.error().message);
+        }
+        return RpcResult::success({
+            {"appliedDeltaMs", timeline::ticks90kToMs(res.value())},
+            {"sequence", timelineSequenceToJsonLocked()}
+        });
+    });
+
+    dispatcher.registerMethod("timeline.slipEdit", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string strip_id = params.value("stripId", std::string{});
+        const TimecodeMs delta_ms = params.value("deltaMs", TimecodeMs{0});
+        if (strip_id.empty()) {
+            return RpcResult::failure("INVALID_PARAMS", "timeline.slipEdit requires 'stripId'");
+        }
+        timeline::EditAlgebra algebra(
+            sequence_model_,
+            timeline_cmd_stack_,
+            project_db_.isOpen() ? &project_db_ : nullptr
+        );
+        const auto res = algebra.slipEdit(strip_id, timeline::msToTicks90k(delta_ms));
+        if (!res.ok()) {
+            const std::string code = res.error().message.rfind("LockedTrack", 0) == 0
+                ? "LOCKED_TRACK" : "SLIP_EDIT_FAILED";
+            return RpcResult::failure(code, res.error().message);
+        }
+        return RpcResult::success({
+            {"appliedDeltaMs", timeline::ticks90kToMs(res.value())},
+            {"sequence", timelineSequenceToJsonLocked()}
+        });
+    });
+
+    dispatcher.registerMethod("timeline.slideEdit", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string strip_id = params.value("stripId", std::string{});
+        const TimecodeMs delta_ms = params.value("deltaMs", TimecodeMs{0});
+        if (strip_id.empty()) {
+            return RpcResult::failure("INVALID_PARAMS", "timeline.slideEdit requires 'stripId'");
+        }
+        timeline::EditAlgebra algebra(
+            sequence_model_,
+            timeline_cmd_stack_,
+            project_db_.isOpen() ? &project_db_ : nullptr
+        );
+        const auto res = algebra.slideEdit(strip_id, timeline::msToTicks90k(delta_ms));
+        if (!res.ok()) {
+            const std::string code = res.error().message.rfind("LockedTrack", 0) == 0
+                ? "LOCKED_TRACK" : "SLIDE_EDIT_FAILED";
+            return RpcResult::failure(code, res.error().message);
+        }
+        return RpcResult::success({
+            {"appliedDeltaMs", timeline::ticks90kToMs(res.value())},
+            {"sequence", timelineSequenceToJsonLocked()}
+        });
+    });
+
+    dispatcher.registerMethod("timeline.razorCut", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string strip_id = params.value("stripId", std::string{});
+        const TimecodeMs time_ms = params.value("timeMs", TimecodeMs{0});
+        if (strip_id.empty()) {
+            return RpcResult::failure("INVALID_PARAMS", "timeline.razorCut requires 'stripId'");
+        }
+        timeline::EditAlgebra algebra(
+            sequence_model_,
+            timeline_cmd_stack_,
+            project_db_.isOpen() ? &project_db_ : nullptr
+        );
+        const auto res = algebra.razorCut(strip_id, timeline::msToTicks90k(time_ms));
+        if (!res.ok()) {
+            const std::string code = res.error().message.rfind("LockedTrack", 0) == 0
+                ? "LOCKED_TRACK" : "RAZOR_CUT_FAILED";
+            return RpcResult::failure(code, res.error().message);
+        }
+        return RpcResult::success({
+            {"leftStripIds", res.value().left_strip_ids},
+            {"rightStripIds", res.value().right_strip_ids},
+            {"newRightGroupId", res.value().new_right_group_id},
+            {"sequence", timelineSequenceToJsonLocked()}
+        });
+    });
+
+    dispatcher.registerMethod("timeline.setTrackState", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const int track_idx = params.value("trackIndex", -1);
+        if (track_idx < 0 || track_idx >= timeline::kTrackCount) {
+            return RpcResult::failure("INVALID_PARAMS", "timeline.setTrackState requires valid 'trackIndex'");
+        }
+        auto& ts = sequence_model_.mutableTrackState(track_idx);
+        if (params.contains("muted") && params["muted"].is_boolean()) ts.muted = params["muted"].get<bool>();
+        if (params.contains("soloed") && params["soloed"].is_boolean()) ts.soloed = params["soloed"].get<bool>();
+        if (params.contains("locked") && params["locked"].is_boolean()) ts.locked = params["locked"].get<bool>();
+        if (params.contains("visible") && params["visible"].is_boolean()) ts.visible = params["visible"].get<bool>();
+        if (params.contains("collapsed") && params["collapsed"].is_boolean()) ts.collapsed = params["collapsed"].get<bool>();
+        if (params.contains("gainDb") && params["gainDb"].is_number()) ts.gain_db = params["gainDb"].get<float>();
+        ts.clamp();
+        if (project_db_.isOpen()) {
+            (void)sequence_model_.saveToDatabase(project_db_);
+        }
+        return RpcResult::success({{"sequence", timelineSequenceToJsonLocked()}});
+    });
+
+    dispatcher.registerMethod("timeline.setInOut", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const TimecodeMs mark_in_ms = params.value("markInMs", TimecodeMs{-1});
+        const TimecodeMs mark_out_ms = params.value("markOutMs", TimecodeMs{-1});
+        const timeline::Ticks90k in_t = (mark_in_ms >= 0) ? timeline::msToTicks90k(mark_in_ms) : -1;
+        const timeline::Ticks90k out_t = (mark_out_ms >= 0) ? timeline::msToTicks90k(mark_out_ms) : -1;
+        sequence_model_.setMarkInOutTicks(in_t, out_t);
+        if (project_db_.isOpen()) {
+            (void)sequence_model_.saveToDatabase(project_db_);
+        }
+        return RpcResult::success({{"sequence", timelineSequenceToJsonLocked()}});
+    });
+
+    dispatcher.registerMethod("timeline.addMarker", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const TimecodeMs time_ms = std::max<TimecodeMs>(0, params.value("timeMs", TimecodeMs{0}));
+        const std::string label = params.value("label", std::string{"Marker"});
+        const std::string color = params.value("color", std::string{"#F8B4CB"});
+        timeline::TimelineMarker m;
+        m.id = "mk_" + std::to_string(sequence_model_.markers().size() + 1) + "_" + std::to_string(time_ms);
+        m.ticks = timeline::msToTicks90k(time_ms);
+        m.label = label;
+        m.color = color;
+        sequence_model_.mutableMarkers().push_back(m);
+        if (project_db_.isOpen()) {
+            (void)sequence_model_.saveToDatabase(project_db_);
+        }
+        return RpcResult::success({
+            {"markerId", m.id},
+            {"sequence", timelineSequenceToJsonLocked()}
+        });
+    });
+
+    dispatcher.registerMethod("timeline.deleteMarker", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string marker_id = params.value("markerId", std::string{});
+        if (marker_id.empty()) {
+            return RpcResult::failure("INVALID_PARAMS", "timeline.deleteMarker requires 'markerId'");
+        }
+        auto& markers = sequence_model_.mutableMarkers();
+        markers.erase(
+            std::remove_if(
+                markers.begin(),
+                markers.end(),
+                [&marker_id](const timeline::TimelineMarker& m) { return m.id == marker_id; }
+            ),
+            markers.end()
+        );
+        if (project_db_.isOpen()) {
+            (void)sequence_model_.saveToDatabase(project_db_);
+        }
+        return RpcResult::success({{"sequence", timelineSequenceToJsonLocked()}});
+    });
+
+    dispatcher.registerMethod("timeline.linkClips", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::vector<std::string> ids;
+        if (params.contains("stripIds") && params["stripIds"].is_array()) {
+            for (const auto& item : params["stripIds"]) {
+                if (item.is_string()) ids.push_back(item.get<std::string>());
+            }
+        }
+        timeline::EditAlgebra algebra(
+            sequence_model_,
+            timeline_cmd_stack_,
+            project_db_.isOpen() ? &project_db_ : nullptr
+        );
+        const auto res = algebra.linkClips(ids);
+        if (!res.ok()) {
+            const std::string code = res.error().message.rfind("LockedTrack", 0) == 0
+                ? "LOCKED_TRACK" : "LINK_FAILED";
+            return RpcResult::failure(code, res.error().message);
+        }
+        return RpcResult::success({
+            {"groupId", res.value()},
+            {"sequence", timelineSequenceToJsonLocked()}
+        });
+    });
+
+    dispatcher.registerMethod("timeline.unlinkClips", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::vector<std::string> ids;
+        if (params.contains("stripIds") && params["stripIds"].is_array()) {
+            for (const auto& item : params["stripIds"]) {
+                if (item.is_string()) ids.push_back(item.get<std::string>());
+            }
+        }
+        timeline::EditAlgebra algebra(
+            sequence_model_,
+            timeline_cmd_stack_,
+            project_db_.isOpen() ? &project_db_ : nullptr
+        );
+        const auto res = algebra.unlinkClips(ids);
+        if (!res.ok()) {
+            const std::string code = res.error().message.rfind("LockedTrack", 0) == 0
+                ? "LOCKED_TRACK" : "UNLINK_FAILED";
+            return RpcResult::failure(code, res.error().message);
+        }
+        return RpcResult::success({{"sequence", timelineSequenceToJsonLocked()}});
+    });
+
+    dispatcher.registerMethod("timeline.setOverlapTransition", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string overlap_id = params.value("overlapId", std::string{});
+        const std::string transition_type = params.value("transitionType", std::string{"crossfade"});
+        if (overlap_id.empty()) {
+            return RpcResult::failure("INVALID_PARAMS", "timeline.setOverlapTransition requires 'overlapId'");
+        }
+        timeline::EditAlgebra algebra(
+            sequence_model_,
+            timeline_cmd_stack_,
+            project_db_.isOpen() ? &project_db_ : nullptr
+        );
+        const auto res = algebra.setOverlapTransition(overlap_id, transition_type);
+        if (!res.ok()) {
+            const std::string code = res.error().message.rfind("LockedTrack", 0) == 0
+                ? "LOCKED_TRACK" : "OVERLAP_UPDATE_FAILED";
+            return RpcResult::failure(code, res.error().message);
+        }
+        return RpcResult::success({{"sequence", timelineSequenceToJsonLocked()}});
+    });
+
+    dispatcher.registerMethod("timeline.getWaveformLod", [this](const nlohmann::json& params) {
+        std::filesystem::path target_path;
+        TimecodeMs start_ms = params.value("startMs", TimecodeMs{0});
+        TimecodeMs end_ms = params.value("endMs", TimecodeMs{0});
+        const int width_px = std::clamp(params.value("widthPx", 128), 8, 4096);
+        const std::string strip_id = params.value("stripId", std::string{});
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (!strip_id.empty()) {
+                if (const auto* st = sequence_model_.findStripById(strip_id)) {
+                    if (!st->audio_clip.relative_path.empty()) {
+                        target_path = std::filesystem::path(PortablePaths::utf8ToWide(st->audio_clip.relative_path));
+                    }
+                    if (end_ms <= start_ms) {
+                        start_ms = st->source_in_ms;
+                        end_ms = (st->source_out_ms > st->source_in_ms) ? st->source_out_ms : st->timeline_duration_ms;
+                    }
+                }
+            }
+            if (target_path.empty() && active_project_.has_value()) {
+                target_path = std::filesystem::path(PortablePaths::utf8ToWide(active_project_->media_path));
+            }
+        }
+        if (target_path.empty()) {
+            return RpcResult::success({{"peaks", nlohmann::json::array()}, {"widthPx", width_px}});
+        }
+        const auto wf_res = media::WaveformExtractor::extractFromFile(
+            target_path,
+            paths_.cacheDir(),
+            media::WaveformExtractor::kDefaultBucketsPerSecond
+        );
+        if (!wf_res.ok()) {
+            return RpcResult::success({{"peaks", nlohmann::json::array()}, {"widthPx", width_px}});
+        }
+        const auto& wf = wf_res.value();
+        if (end_ms <= start_ms) {
+            end_ms = wf.duration_ms > 0 ? wf.duration_ms : 1000;
+        }
+        const auto peaks = wf.queryLod(start_ms, end_ms, width_px);
+        nlohmann::json peaks_j = nlohmann::json::array();
+        for (const auto& p : peaks) {
+            peaks_j.push_back({p.min_val, p.max_val});
+        }
+        return RpcResult::success({
+            {"stripId", strip_id},
+            {"durationMs", wf.duration_ms},
+            {"widthPx", width_px},
+            {"peaks", std::move(peaks_j)}
+        });
+    });
+
+    dispatcher.registerMethod("timeline.snapPreview", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::unordered_set<std::string> excluded;
+        std::vector<timeline::Ticks90k> moving_edges;
+        const std::string mode = params.value("mode", std::string{"move"});
+        if (params.contains("stripIds") && params["stripIds"].is_array()) {
+            for (const auto& item : params["stripIds"]) {
+                if (!item.is_string()) continue;
+                const std::string sid = item.get<std::string>();
+                excluded.insert(sid);
+                if (const auto* st = sequence_model_.findStripById(sid)) {
+                    if (mode == "trim_left") {
+                        moving_edges.push_back(st->effectiveStartTicks());
+                    } else if (mode == "trim_right") {
+                        moving_edges.push_back(st->endTicks());
+                    } else {
+                        moving_edges.push_back(st->effectiveStartTicks());
+                        moving_edges.push_back(st->endTicks());
+                    }
+                }
+            }
+        }
+        const TimecodeMs raw_delta_ms = params.value("rawDeltaMs", TimecodeMs{0});
+        const double px_per_ms = std::max(1.0e-5, params.value("pxPerMs", 0.05));
+        std::optional<timeline::Ticks90k> prev_target;
+        if (params.contains("prevGuideMs") && params["prevGuideMs"].is_number()) {
+            prev_target = timeline::msToTicks90k(params["prevGuideMs"].get<TimecodeMs>());
+        }
+        const TimecodeMs playhead_ms = host_cb_.get_playhead_ms ? host_cb_.get_playhead_ms() : 0;
+
+        timeline::TimelineSnapIndex idx;
+        idx.build(sequence_model_, excluded, timeline::msToTicks90k(playhead_ms));
+        const auto snap = idx.computeMagneticSnap(
+            moving_edges,
+            timeline::msToTicks90k(raw_delta_ms),
+            px_per_ms,
+            sequence_model_.metadata().fps_num,
+            sequence_model_.metadata().fps_den,
+            prev_target
+        );
+        return RpcResult::success({
+            {"snapped", snap.snapped},
+            {"snappedDeltaMs", timeline::ticks90kToMs(snap.snapped_delta_ticks)},
+            {"guideMs", timeline::ticks90kToMs(snap.guide_ticks)},
+            {"targetKind", timeline::snapSourceToString(snap.target_kind)},
+            {"targetOwnerId", snap.target_owner_id}
+        });
+    });
+
+    dispatcher.registerMethod("timeline.insertMediaAsset", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string asset_id = params.value("assetId", std::string{});
+        const int track_index = std::clamp(params.value("trackIndex", timeline::kTrackVideo), 0, timeline::kTrackCount - 1);
+        const TimecodeMs start_ms = std::max<TimecodeMs>(0, params.value("startMs", TimecodeMs{0}));
+        if (sequence_model_.isTrackLocked(track_index)) {
+            return RpcResult::failure("LOCKED_TRACK", "LockedTrack: Track is locked");
+        }
+        if (!timeline_ops_) {
+            return RpcResult::failure("UNAVAILABLE", "Timeline operations unavailable");
+        }
+
+        timeline::TimelineStrip strip;
+        strip.sequence_id = sequence_model_.metadata().id;
+        strip.track_index = track_index;
+        strip.type = (track_index == timeline::kTrackAudio) ? timeline::StripType::Audio
+            : (track_index == timeline::kTrackVoiceOver) ? timeline::StripType::VoiceOver
+            : timeline::StripType::Video;
+        strip.timeline_start_ms = start_ms;
+        strip.media_id = asset_id;
+        strip.display_label = params.value("label", std::string{"Media Clip"});
+        strip.tag_color_hex = (track_index >= timeline::kTrackAudio) ? "#10B981" : "#5B4CE6";
+
+        TimecodeMs dur_ms = std::max<TimecodeMs>(500, params.value("durationMs", TimecodeMs{10000}));
+        if (project_db_.isOpen() && !asset_id.empty()) {
+            const auto row_res = project_db_.loadMediaAsset(asset_id);
+            if (row_res.ok() && row_res.value().has_value()) {
+                const auto& r = *row_res.value();
+                if (r.duration_ms > 0) dur_ms = r.duration_ms;
+                if (!r.display_name.empty()) strip.display_label = r.display_name;
+                if (strip.type == timeline::StripType::Audio || strip.type == timeline::StripType::VoiceOver) {
+                    strip.audio_clip.relative_path = r.relative_path;
+                }
+            }
+        }
+        strip.timeline_duration_ms = dur_ms;
+        strip.source_in_ms = 0;
+        strip.source_out_ms = dur_ms;
+        strip.media_duration_ms = dur_ms;
+        strip.syncTicksFromMs();
+
+        const auto ins_res = timeline_ops_->insertStrip(std::move(strip), "Insert Media Asset");
+        if (!ins_res.ok()) {
+            return RpcResult::failure("INSERT_FAILED", ins_res.error().message);
+        }
+        timeline::EditAlgebra::reconcileTrackOverlaps(
+            sequence_model_.strips(),
+            sequence_model_.mutableOverlaps(),
+            track_index
+        );
+        return RpcResult::success({
+            {"stripId", ins_res.value()},
+            {"sequence", timelineSequenceToJsonLocked()}
+        });
     });
 
     dispatcher.registerMethod("timeline.undo", [this](const nlohmann::json&) {
@@ -5697,7 +6305,8 @@ nlohmann::json V2SessionBridge::timelineSequenceToJsonLocked() const {
             {"transitionIn", s.transition_in.toJson()},
             {"transitionOut", s.transition_out.toJson()},
             {"speedRamps", std::move(ramps_j)},
-            {"audioPath", s.audio_clip.relative_path}
+            {"audioPath", s.audio_clip.relative_path},
+            {"groupId", s.group_id}
         });
     }
 
@@ -5755,11 +6364,64 @@ nlohmann::json V2SessionBridge::timelineSequenceToJsonLocked() const {
         total_ms = 60000;
     }
 
+    nlohmann::json track_states_j = nlohmann::json::array();
+    for (int i = 0; i < timeline::kTrackCount; ++i) {
+        const auto& ts = sequence_model_.trackState(i);
+        track_states_j.push_back({
+            {"trackIndex", i},
+            {"muted", ts.muted},
+            {"soloed", ts.soloed},
+            {"locked", ts.locked},
+            {"visible", ts.visible},
+            {"collapsed", ts.collapsed},
+            {"gainDb", ts.gain_db},
+            {"audible", sequence_model_.isTrackAudible(i)}
+        });
+    }
+
+    nlohmann::json groups_j = nlohmann::json::array();
+    for (const auto& g : sequence_model_.clipGroups()) {
+        groups_j.push_back({
+            {"groupId", g.group_id},
+            {"colorRgba", g.color_rgba},
+            {"stripIds", g.strip_ids}
+        });
+    }
+
+    nlohmann::json overlaps_j = nlohmann::json::array();
+    for (const auto& ov : sequence_model_.overlaps()) {
+        overlaps_j.push_back({
+            {"id", ov.id},
+            {"trackIndex", ov.track_index},
+            {"frontStripId", ov.front_strip_id},
+            {"rearStripId", ov.rear_strip_id},
+            {"startMs", timeline::ticks90kToMs(ov.start_ticks)},
+            {"endMs", timeline::ticks90kToMs(ov.end_ticks)},
+            {"transitionType", ov.transition_type}
+        });
+    }
+
+    nlohmann::json markers_j = nlohmann::json::array();
+    for (const auto& m : sequence_model_.markers()) {
+        markers_j.push_back({
+            {"id", m.id},
+            {"timeMs", timeline::ticks90kToMs(m.ticks)},
+            {"label", m.label},
+            {"color", m.color}
+        });
+    }
+
     return {
         {"sequenceId", sequence_model_.metadata().id.empty() ? "seq_main" : sequence_model_.metadata().id},
         {"name", sequence_model_.metadata().name.empty() ? "Main Sequence" : sequence_model_.metadata().name},
         {"totalDurationMs", total_ms},
         {"tracks", tracks},
+        {"trackStates", std::move(track_states_j)},
+        {"clipGroups", std::move(groups_j)},
+        {"overlaps", std::move(overlaps_j)},
+        {"markInMs", sequence_model_.markInTicks() >= 0 ? timeline::ticks90kToMs(sequence_model_.markInTicks()) : -1},
+        {"markOutMs", sequence_model_.markOutTicks() >= 0 ? timeline::ticks90kToMs(sequence_model_.markOutTicks()) : -1},
+        {"markers", std::move(markers_j)},
         {"strips", std::move(strips_j)},
         {"cameraKeyframes", std::move(cam_j)},
         {"excitementCurve", scan_result_.excitement_curve},

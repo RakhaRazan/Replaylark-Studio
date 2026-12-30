@@ -4,6 +4,7 @@ import { useI18n } from "../../i18n/useI18n";
 export interface DrawingRailProps {
   activeTool: EditorToolId;
   onSelectTool: (tool: EditorToolId) => void;
+  embedded?: boolean;
 }
 
 interface ToolDef {
@@ -129,12 +130,20 @@ const TOOLS: ToolDef[] = [
   },
 ];
 
-export function DrawingRail({ activeTool, onSelectTool }: DrawingRailProps) {
+export function DrawingRail({
+  activeTool,
+  onSelectTool,
+  embedded = false,
+}: DrawingRailProps) {
   const { t } = useI18n();
 
   return (
     <aside
-      className="rl-surface flex w-13 shrink-0 flex-col items-center gap-1 border-r py-2"
+      className={
+        embedded
+          ? "flex w-full flex-col items-center gap-1 py-0.5"
+          : "rl-surface flex w-13 shrink-0 flex-col items-center gap-1 border-r py-2"
+      }
       aria-label="Telestration Tools"
     >
       {TOOLS.map((tool) => {

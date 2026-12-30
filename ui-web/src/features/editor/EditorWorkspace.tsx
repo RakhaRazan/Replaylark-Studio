@@ -22,8 +22,8 @@ import type {
 import { ProTimeline } from "../timeline/ProTimeline";
 import { AudioVuMeter } from "./AudioVuMeter";
 import { CanvasHud } from "./CanvasHud";
-import { DrawingRail } from "./DrawingRail";
 import { EditorInspector } from "./EditorInspector";
+import { EditorLeftDrawer, type LeftDrawerTabId } from "./EditorLeftDrawer";
 import { MiniToolbar } from "./MiniToolbar";
 import { PitchModeHeader } from "./PitchModeHeader";
 
@@ -141,6 +141,10 @@ export default function EditorWorkspace({
   const [sequence, setSequence] = useState<TimelineSequencePayload>(EMPTY_SEQUENCE);
   const [exportOpen, setExportOpen] = useState(false);
   const [activeTool, setActiveTool] = useState<EditorToolId>("select");
+  const [leftDrawerTab, setLeftDrawerTab] = useState<LeftDrawerTabId>("drawing");
+  const [isCompactViewport, setIsCompactViewport] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth < 1440 : false
+  );
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [calibratingManual, setCalibratingManual] = useState(false);
   const [monitorZoom, setMonitorZoom] = useState<MonitorZoomMode>("fit");
@@ -163,6 +167,13 @@ export default function EditorWorkspace({
     else releaseAirspaceLock("export");
     return () => releaseAirspaceLock("export");
   }, [exportOpen, acquireAirspaceLock, releaseAirspaceLock]);
+
+  // Responsive <1440px viewport guard for collapsible Media Bin + Inspector auto-compaction
+  useEffect(() => {
+    const onResize = () => setIsCompactViewport(window.innerWidth < 1440);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
 
   const refreshScene = useCallback(async () => {
     try {
@@ -513,15 +524,20 @@ export default function EditorWorkspace({
 
   return (
     <div className="flex min-h-0 flex-1 bg-transparent">
-      {/* Left 52px Compact Tool Rail (10 tools including Magnifier Loupe) */}
-      <DrawingRail
+      {/* Left 52px Rail + Collapsible 240px Drawer (Drawing / Media Bin / FX) */}
+      <EditorLeftDrawer
+        projectId={projectId}
+        activeTab={leftDrawerTab}
         activeTool={activeTool}
+        onSelectTab={setLeftDrawerTab}
         onSelectTool={(tool) => {
           onSetEditDomain("editor");
           setActiveTool(tool);
           setCalibratingManual(false);
           setReanchoringObjectId(null);
         }}
+        onSequenceChange={setSequence}
+        onPushToast={onPushToast}
       />
 
       {/* Center Column: Pitch Mode Header + Video Stage / Vector HUD + TransportBar */}
@@ -716,6 +732,10 @@ export default function EditorWorkspace({
           viewportMode={viewportMode}
           resolvedTheme={resolvedTheme}
           playheadMsRef={playheadMsRef}
+          inMs={inMs}
+          outMs={outMs}
+          onSetInMs={onSetInMs}
+          onSetOutMs={onSetOutMs}
           acquireAirspaceLock={acquireAirspaceLock}
           releaseAirspaceLock={releaseAirspaceLock}
           onDomainActive={() => onSetEditDomain("timeline")}
@@ -752,7 +772,12 @@ export default function EditorWorkspace({
         </Suspense>
       )}
 
-      {/* Right Responsive Adaptive Inspector */}
+      {/* Right Responsive Adaptive Inspector (auto-compacts on <1440px when Media Bin is open) */}
+      <div
+        className={`flex min-h-0 shrink-0 transition-all ${
+          isCompactViewport && leftDrawerTab !== "drawing" ? "max-w-52 overflow-hidden" : ""
+        }`}
+      >
       <EditorInspector
         pitchMode={scene.pitchMode}
         objects={scene.objects}
@@ -831,6 +856,7 @@ export default function EditorWorkspace({
             })
         }
       />
+      </div>
     </div>
   );
 }

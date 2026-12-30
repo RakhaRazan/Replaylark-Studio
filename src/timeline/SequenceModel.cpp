@@ -453,6 +453,108 @@ ProjectWatermark ProjectWatermark::fromJson(const nlohmann::json& j) {
     return wm;
 }
 
+nlohmann::json ClipGroup::toJson() const {
+    return nlohmann::json{
+        {"group_id", group_id},
+        {"color_rgba", color_rgba},
+        {"strip_ids", strip_ids}
+    };
+}
+
+ClipGroup ClipGroup::fromJson(const nlohmann::json& j) {
+    ClipGroup g;
+    if (!j.is_object()) return g;
+    g.group_id = j.value("group_id", std::string{});
+    g.color_rgba = j.value("color_rgba", 0x5B4CE6FFu);
+    if (j.contains("strip_ids") && j["strip_ids"].is_array()) {
+        for (const auto& item : j["strip_ids"]) {
+            if (item.is_string()) {
+                g.strip_ids.push_back(item.get<std::string>());
+            }
+        }
+    }
+    return g;
+}
+
+void TrackState::clamp() noexcept {
+    gain_db = std::clamp(gain_db, -48.0f, 12.0f);
+}
+
+nlohmann::json TrackState::toJson() const {
+    TrackState copy = *this;
+    copy.clamp();
+    return nlohmann::json{
+        {"muted", copy.muted},
+        {"soloed", copy.soloed},
+        {"locked", copy.locked},
+        {"visible", copy.visible},
+        {"collapsed", copy.collapsed},
+        {"gain_db", copy.gain_db}
+    };
+}
+
+TrackState TrackState::fromJson(const nlohmann::json& j) {
+    TrackState ts;
+    if (!j.is_object()) return ts;
+    ts.muted = j.value("muted", false);
+    ts.soloed = j.value("soloed", false);
+    ts.locked = j.value("locked", false);
+    ts.visible = j.value("visible", true);
+    ts.collapsed = j.value("collapsed", false);
+    ts.gain_db = j.value("gain_db", 0.0f);
+    ts.clamp();
+    return ts;
+}
+
+nlohmann::json OverlapTransition::toJson() const {
+    return nlohmann::json{
+        {"id", id},
+        {"track_index", track_index},
+        {"front_strip_id", front_strip_id},
+        {"rear_strip_id", rear_strip_id},
+        {"start_ticks", start_ticks},
+        {"end_ticks", end_ticks},
+        {"transition_type", transition_type}
+    };
+}
+
+OverlapTransition OverlapTransition::fromJson(const nlohmann::json& j) {
+    OverlapTransition ov;
+    if (!j.is_object()) return ov;
+    ov.id = j.value("id", std::string{});
+    ov.track_index = j.value("track_index", 0);
+    ov.front_strip_id = j.value("front_strip_id", std::string{});
+    ov.rear_strip_id = j.value("rear_strip_id", std::string{});
+    ov.start_ticks = j.value("start_ticks", Ticks90k{0});
+    ov.end_ticks = j.value("end_ticks", Ticks90k{0});
+    ov.transition_type = j.value("transition_type", std::string{"crossfade"});
+    if (ov.transition_type != "crossfade" &&
+        ov.transition_type != "dip_to_black" &&
+        ov.transition_type != "equal_power") {
+        ov.transition_type = "crossfade";
+    }
+    return ov;
+}
+
+nlohmann::json TimelineMarker::toJson() const {
+    return nlohmann::json{
+        {"id", id},
+        {"ticks", ticks},
+        {"label", label},
+        {"color", color}
+    };
+}
+
+TimelineMarker TimelineMarker::fromJson(const nlohmann::json& j) {
+    TimelineMarker m;
+    if (!j.is_object()) return m;
+    m.id = j.value("id", std::string{});
+    m.ticks = std::max<Ticks90k>(0, j.value("ticks", Ticks90k{0}));
+    m.label = j.value("label", std::string{});
+    m.color = j.value("color", std::string{"#F8B4CB"});
+    return m;
+}
+
 SequenceModel::SequenceModel() {
     metadata_.id = "seq_main";
     metadata_.name = "Main Sequence";
@@ -469,6 +571,7 @@ TimelineStrip* SequenceModel::addStrip(TimelineStrip strip) {
     if (strip.sequence_id.empty()) {
         strip.sequence_id = metadata_.id;
     }
+    strip.ensureTicksSynced();
     strips_.push_back(std::move(strip));
     return &strips_.back();
 }
@@ -631,6 +734,17 @@ std::string SequenceModel::serializeStripMetadata(const TimelineStrip& strip) {
     nlohmann::json j = nlohmann::json::object();
     j["nle_strip_type"] = stripTypeToString(strip.type);
     j["media_duration_ms"] = strip.media_duration_ms;
+
+    TimelineStrip synced = strip;
+    synced.ensureTicksSynced();
+    j["start_ticks"] = synced.start_ticks;
+    j["duration_ticks"] = synced.duration_ticks;
+    j["source_in_ticks"] = synced.source_in_ticks;
+    j["source_out_ticks"] = synced.source_out_ticks;
+    j["media_duration_ticks"] = synced.media_duration_ticks;
+    if (!synced.group_id.empty()) {
+        j["group_id"] = synced.group_id;
+    }
 
     if (!strip.drawing_scene_id.empty()) {
         j["drawing_scene_id"] = strip.drawing_scene_id;
@@ -843,7 +957,22 @@ TimelineStrip SequenceModel::deserializeStripRow(const TimelineStripRow& row) {
             if (parsed.contains("transition_out") && parsed["transition_out"].is_object()) {
                 strip.transition_out = TransitionSpec::fromJson(parsed["transition_out"]);
             }
+            strip.group_id = parsed.value("group_id", std::string{});
+            if (parsed.contains("start_ticks") && parsed.contains("duration_ticks")) {
+                strip.start_ticks = parsed.value("start_ticks", msToTicks90k(strip.timeline_start_ms));
+                strip.duration_ticks = parsed.value("duration_ticks", msToTicks90k(strip.timeline_duration_ms));
+                strip.source_in_ticks = parsed.value("source_in_ticks", msToTicks90k(strip.source_in_ms));
+                strip.source_out_ticks = parsed.value("source_out_ticks", msToTicks90k(strip.source_out_ms));
+                strip.media_duration_ticks = parsed.value("media_duration_ticks", msToTicks90k(strip.media_duration_ms));
+                strip.syncMsFromTicks();
+            } else {
+                strip.syncTicksFromMs();
+            }
+        } else {
+            strip.syncTicksFromMs();
         }
+    } else {
+        strip.syncTicksFromMs();
     }
 
     return strip;
@@ -917,6 +1046,149 @@ void SequenceModel::loadBroadcastVisualsFromJson(const nlohmann::json& j) {
     }
     if (j.contains("audio_ducking") && j["audio_ducking"].is_object()) {
         audio_ducking_ = AudioDuckingConfig::fromJson(j["audio_ducking"]);
+    }
+}
+
+const TrackState& SequenceModel::trackState(int track_index) const noexcept {
+    static const TrackState kDefaultState{};
+    if (track_index < 0 || track_index >= kTrackCount) {
+        return kDefaultState;
+    }
+    return track_states_[static_cast<size_t>(track_index)];
+}
+
+TrackState& SequenceModel::mutableTrackState(int track_index) noexcept {
+    const int safe = std::clamp(track_index, 0, kTrackCount - 1);
+    return track_states_[static_cast<size_t>(safe)];
+}
+
+bool SequenceModel::isTrackLocked(int track_index) const noexcept {
+    if (track_index < 0 || track_index >= kTrackCount) {
+        return false;
+    }
+    return track_states_[static_cast<size_t>(track_index)].locked;
+}
+
+bool SequenceModel::anyTrackSoloed() const noexcept {
+    for (const auto& ts : track_states_) {
+        if (ts.soloed) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool SequenceModel::isTrackAudible(int track_index) const noexcept {
+    if (track_index < 0 || track_index >= kTrackCount) {
+        return false;
+    }
+    const TrackState& ts = track_states_[static_cast<size_t>(track_index)];
+    return anyTrackSoloed() ? ts.soloed : !ts.muted;
+}
+
+const ClipGroup* SequenceModel::findGroupById(const std::string& group_id) const noexcept {
+    if (group_id.empty()) return nullptr;
+    for (const auto& g : clip_groups_) {
+        if (g.group_id == group_id) {
+            return &g;
+        }
+    }
+    return nullptr;
+}
+
+ClipGroup* SequenceModel::findGroupById(const std::string& group_id) noexcept {
+    if (group_id.empty()) return nullptr;
+    for (auto& g : clip_groups_) {
+        if (g.group_id == group_id) {
+            return &g;
+        }
+    }
+    return nullptr;
+}
+
+const ClipGroup* SequenceModel::findGroupForStrip(const std::string& strip_id) const noexcept {
+    if (strip_id.empty()) return nullptr;
+    for (const auto& g : clip_groups_) {
+        if (std::find(g.strip_ids.begin(), g.strip_ids.end(), strip_id) != g.strip_ids.end()) {
+            return &g;
+        }
+    }
+    return nullptr;
+}
+
+void SequenceModel::setMarkInOutTicks(Ticks90k mark_in, Ticks90k mark_out) noexcept {
+    mark_in_ticks_ = (mark_in >= 0) ? mark_in : -1;
+    mark_out_ticks_ = (mark_out >= 0) ? mark_out : -1;
+    if (mark_in_ticks_ >= 0 && mark_out_ticks_ >= 0 && mark_out_ticks_ < mark_in_ticks_) {
+        std::swap(mark_in_ticks_, mark_out_ticks_);
+    }
+}
+
+nlohmann::json SequenceModel::timelineE2StateToJson() const {
+    nlohmann::json ts_arr = nlohmann::json::array();
+    for (const auto& ts : track_states_) {
+        ts_arr.push_back(ts.toJson());
+    }
+    nlohmann::json grp_arr = nlohmann::json::array();
+    for (const auto& g : clip_groups_) {
+        grp_arr.push_back(g.toJson());
+    }
+    nlohmann::json ov_arr = nlohmann::json::array();
+    for (const auto& ov : overlaps_) {
+        ov_arr.push_back(ov.toJson());
+    }
+    nlohmann::json mk_arr = nlohmann::json::array();
+    for (const auto& m : markers_) {
+        mk_arr.push_back(m.toJson());
+    }
+    return nlohmann::json{
+        {"track_states", std::move(ts_arr)},
+        {"clip_groups", std::move(grp_arr)},
+        {"overlaps", std::move(ov_arr)},
+        {"mark_in_ticks", mark_in_ticks_},
+        {"mark_out_ticks", mark_out_ticks_},
+        {"markers", std::move(mk_arr)}
+    };
+}
+
+void SequenceModel::loadTimelineE2StateFromJson(const nlohmann::json& j) {
+    track_states_ = {};
+    clip_groups_.clear();
+    overlaps_.clear();
+    mark_in_ticks_ = -1;
+    mark_out_ticks_ = -1;
+    markers_.clear();
+    if (!j.is_object()) {
+        return;
+    }
+    if (j.contains("track_states") && j["track_states"].is_array()) {
+        const size_t n = std::min<size_t>(j["track_states"].size(), static_cast<size_t>(kTrackCount));
+        for (size_t i = 0; i < n; ++i) {
+            track_states_[i] = TrackState::fromJson(j["track_states"][i]);
+        }
+    }
+    if (j.contains("clip_groups") && j["clip_groups"].is_array()) {
+        for (const auto& item : j["clip_groups"]) {
+            if (item.is_object()) {
+                clip_groups_.push_back(ClipGroup::fromJson(item));
+            }
+        }
+    }
+    if (j.contains("overlaps") && j["overlaps"].is_array()) {
+        for (const auto& item : j["overlaps"]) {
+            if (item.is_object()) {
+                overlaps_.push_back(OverlapTransition::fromJson(item));
+            }
+        }
+    }
+    mark_in_ticks_ = j.value("mark_in_ticks", Ticks90k{-1});
+    mark_out_ticks_ = j.value("mark_out_ticks", Ticks90k{-1});
+    if (j.contains("markers") && j["markers"].is_array()) {
+        for (const auto& item : j["markers"]) {
+            if (item.is_object()) {
+                markers_.push_back(TimelineMarker::fromJson(item));
+            }
+        }
     }
 }
 
@@ -1004,6 +1276,14 @@ Result<void> SequenceModel::saveToDatabase(ProjectDatabase& db) const {
         return bv_res;
     }
 
+    const auto e2_res = db.updateProjectMeta(
+        "sequence_e2_state_" + seq.id,
+        timelineE2StateToJson().dump()
+    );
+    if (!e2_res) {
+        return e2_res;
+    }
+
     return tx.commit();
 }
 
@@ -1044,6 +1324,12 @@ Result<void> SequenceModel::loadFromDatabase(ProjectDatabase& db, const std::str
 
     lower_thirds_.clear();
     watermark_ = ProjectWatermark{};
+    track_states_ = {};
+    clip_groups_.clear();
+    overlaps_.clear();
+    mark_in_ticks_ = -1;
+    mark_out_ticks_ = -1;
+    markers_.clear();
     const auto meta_res = db.loadProjectMeta();
     if (meta_res.ok()) {
         const auto& meta = meta_res.value();
@@ -1052,6 +1338,13 @@ Result<void> SequenceModel::loadFromDatabase(ProjectDatabase& db, const std::str
             const auto parsed = nlohmann::json::parse(bv_it->second, nullptr, false);
             if (parsed.is_object()) {
                 loadBroadcastVisualsFromJson(parsed);
+            }
+        }
+        const auto e2_it = meta.find("sequence_e2_state_" + sequence_id);
+        if (e2_it != meta.end() && !e2_it->second.empty()) {
+            const auto parsed = nlohmann::json::parse(e2_it->second, nullptr, false);
+            if (parsed.is_object()) {
+                loadTimelineE2StateFromJson(parsed);
             }
         }
     }

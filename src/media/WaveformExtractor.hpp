@@ -3,6 +3,7 @@
 #include "core/Types.hpp"
 #include "timeline/SequenceModel.hpp"
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -20,10 +21,27 @@ struct WaveformPeakBucket {
 };
 
 struct WaveformData {
-    int buckets_per_second = 20; // 20 buckets/sec -> ~1.1 MB for a 2-hour match
+    static constexpr size_t kLodLevelCount = 4;
+    static constexpr std::array<int, kLodLevelCount> kLodSamplesPerBucket = {256, 1024, 4096, 16384};
+
+    int buckets_per_second = 20; // Legacy 20 buckets/sec for backward compatibility
     TimecodeMs duration_ms = 0;
     int sample_rate = 48000;
     std::vector<WaveformPeakBucket> buckets;
+
+    // Phase E2: 4-level hierarchical min/max envelope pyramid (256, 1024, 4096, 16384 samples/bucket).
+    std::array<std::vector<WaveformPeakBucket>, kLodLevelCount> lod_levels;
+
+    // Builds levels 1..3 by exact 4:1 min/max reduction from level 0 (256 samples/bucket).
+    void buildLodPyramidFromLevel0();
+
+    // Selects coarsest level where buckets_in_window >= width_px (or level 0 when zoomed in)
+    // and returns exact (min, max) pairs in O(width_px) so narrow transients never vanish.
+    std::vector<WaveformPeakBucket> queryLod(
+        TimecodeMs start_ms,
+        TimecodeMs end_ms,
+        int width_px
+    ) const;
 
     // Downsamples [start_ms, end_ms) into target_bins min/max buckets for 60fps UI rendering.
     std::vector<WaveformPeakBucket> getPeaksForRange(

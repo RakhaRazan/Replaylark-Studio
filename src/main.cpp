@@ -57,11 +57,15 @@
 #include "render/OffscreenRenderer.hpp"
 #include "render/ShaderLibrary.hpp"
 #include "render/VideoEncoder.hpp"
+#include "timeline/EditAlgebra.hpp"
 #include "timeline/SequenceModel.hpp"
 #include "timeline/TimeRemapper.hpp"
 #include "timeline/TimelineOperations.hpp"
+#include "timeline/TimelineSnapIndex.hpp"
 #include "timeline/TitleCardBuilder.hpp"
+#include "media/WaveformExtractor.hpp"
 #include "bridge/RpcDispatcher.hpp"
+#include "bridge/V2SessionBridge.hpp"
 #include "v2/V2HostWindow.hpp"
 #ifdef REPLAYLARK_BUILD_LEGACY_IMGUI
 #include "ui/AppShell.hpp"
@@ -3178,6 +3182,214 @@ int runSelfTestPlaybackE1(const PortablePaths& paths, bool force_cpu) {
     return 0;
 }
 
+int runSelfTestTimelineE2(const PortablePaths& paths, bool force_cpu) {
+    HeadlessConsole console;
+    const auto t0 = std::chrono::steady_clock::now();
+    bool all_ok = true;
+    int checks_passed = 0;
+    int checks_total = 0;
+
+    auto check = [&](const std::string& name, bool ok, const std::string& detail = "") {
+        ++checks_total;
+        if (ok) {
+            ++checks_passed;
+        } else {
+            all_ok = false;
+        }
+        console.writeLine(
+            "[self-test-timeline-e2] " + name + ": " + (ok ? "PASS" : "FAIL") +
+            (detail.empty() ? "" : (" (" + detail + ")"))
+        );
+    };
+
+    const std::filesystem::path temp_dir =
+        paths.cacheDir() / L"self_test_timeline_e2_tmp";
+    std::error_code ec;
+    std::filesystem::remove_all(temp_dir, ec);
+    std::filesystem::create_directories(temp_dir, ec);
+
+    // 1. RPC round-trip through V2SessionBridge + RpcDispatcher
+    {
+        const HardwareCapabilities hw = detectHardwareForRun(force_cpu);
+        bridge::V2HostCallbacks cb;
+        cb.get_viewport_mode = []() { return std::string("direct_composition"); };
+        cb.get_webview2_version = []() { return std::string("headless"); };
+        cb.get_live_fps = []() { return 60.0; };
+        cb.is_force_cpu = [force_cpu]() { return force_cpu; };
+        cb.get_playhead_ms = []() { return int64_t{5000}; };
+        cb.get_duration_ms = []() { return int64_t{30000}; };
+
+        bridge::V2SessionBridge session(paths, hw, std::move(cb));
+        bridge::RpcDispatcher dispatcher;
+        session.registerMethods(dispatcher);
+
+        int req_id = 1;
+        auto callRpc = [&](const std::string& method, const nlohmann::json& params) -> nlohmann::json {
+            const nlohmann::json req = {
+                {"id", req_id++},
+                {"method", method},
+                {"params", params}
+            };
+            const std::string resp_str = dispatcher.dispatchJson(req.dump());
+            return nlohmann::json::parse(resp_str, nullptr, false);
+        };
+
+        // Insert 3 video strips + 1 audio strip via RPC
+        const auto ins_a = callRpc("timeline.insertMediaAsset", {{"assetId", "a1"}, {"trackIndex", 0}, {"startMs", 0}, {"durationMs", 6000}, {"label", "Clip A"}});
+        const auto ins_b = callRpc("timeline.insertMediaAsset", {{"assetId", "a2"}, {"trackIndex", 0}, {"startMs", 6000}, {"durationMs", 6000}, {"label", "Clip B"}});
+        const auto ins_c = callRpc("timeline.insertMediaAsset", {{"assetId", "a3"}, {"trackIndex", 0}, {"startMs", 12000}, {"durationMs", 6000}, {"label", "Clip C"}});
+        const auto ins_au = callRpc("timeline.insertMediaAsset", {{"assetId", "a4"}, {"trackIndex", 5}, {"startMs", 0}, {"durationMs", 6000}, {"label", "Audio A"}});
+
+        const bool inserted = ins_a.value("ok", false) && ins_b.value("ok", false) &&
+                              ins_c.value("ok", false) && ins_au.value("ok", false);
+        check("rpc_insert_media", inserted);
+
+        const std::string id_a = ins_a["result"].value("stripId", std::string{});
+        const std::string id_b = ins_b["result"].value("stripId", std::string{});
+        const std::string id_c = ins_c["result"].value("stripId", std::string{});
+        const std::string id_au = ins_au["result"].value("stripId", std::string{});
+
+        // Slip, Rolling, Slide
+        const auto slip_r = callRpc("timeline.slipEdit", {{"stripId", id_b}, {"deltaMs", 500}});
+        check("rpc_slip_edit", slip_r.value("ok", false));
+
+        const auto roll_r = callRpc("timeline.rollingEdit", {{"leftStripId", id_a}, {"rightStripId", id_b}, {"deltaMs", -500}});
+        check("rpc_rolling_edit", roll_r.value("ok", false));
+
+        const auto slide_r = callRpc("timeline.slideEdit", {{"stripId", id_b}, {"deltaMs", 300}});
+        check("rpc_slide_edit", slide_r.value("ok", false));
+
+        // Link A + Audio A -> Group-aware Razor Cut -> creates new right group
+        const auto link_r = callRpc("timeline.linkClips", {{"stripIds", {id_a, id_au}}});
+        check("rpc_link_clips", link_r.value("ok", false) && !link_r["result"].value("groupId", std::string{}).empty());
+
+        const auto razor_r = callRpc("timeline.razorCut", {{"stripId", id_a}, {"timeMs", 2500}});
+        check("rpc_razor_cut_group", razor_r.value("ok", false) &&
+              razor_r["result"]["rightStripIds"].size() == 2 &&
+              !razor_r["result"].value("newRightGroupId", std::string{}).empty());
+
+        // Move clip B left to overlap Clip A's right half -> auto-crossfade OverlapTransition
+        const auto mv_ov = callRpc("timeline.moveItem", {{"track", 0}, {"id", id_b}, {"newStartMs", 4500}});
+        const bool has_ov = mv_ov.value("ok", false) && !mv_ov["result"]["sequence"]["overlaps"].empty();
+        check("rpc_overlap_autocreate", has_ov);
+        if (has_ov) {
+            const std::string ov_id = mv_ov["result"]["sequence"]["overlaps"][0].value("id", std::string{});
+            const auto ov_set = callRpc("timeline.setOverlapTransition", {{"overlapId", ov_id}, {"transitionType", "dip_to_black"}});
+            check("rpc_set_overlap_transition", ov_set.value("ok", false));
+        }
+
+        // Track state (Lock/Mute/Solo) + locked track edit rejection
+        const auto lock_r = callRpc("timeline.setTrackState", {{"trackIndex", 0}, {"locked", true}, {"muted", false}, {"soloed", true}, {"gainDb", -3.0}});
+        check("rpc_set_track_state", lock_r.value("ok", false));
+        const auto locked_edit = callRpc("timeline.slipEdit", {{"stripId", id_c}, {"deltaMs", 200}});
+        check("rpc_locked_track_rejected", !locked_edit.value("ok", true) &&
+              locked_edit["error"].value("code", std::string{}) == "LOCKED_TRACK");
+        (void)callRpc("timeline.setTrackState", {{"trackIndex", 0}, {"locked", false}, {"soloed", false}});
+
+        // In/Out + Markers + SnapPreview + RippleDelete + Undo/Redo + MediaList + WaveformLOD
+        const auto io_r = callRpc("timeline.setInOut", {{"markInMs", 1000}, {"markOutMs", 9000}});
+        const auto mk_r = callRpc("timeline.addMarker", {{"timeMs", 4000}, {"label", "Goal"}, {"color", "#F8B4CB"}});
+        const auto snap_r = callRpc("timeline.snapPreview", {{"stripIds", {id_c}}, {"mode", "move"}, {"rawDeltaMs", -200}, {"pxPerMs", 0.05}});
+        const auto rip_r = callRpc("timeline.rippleDelete", {{"stripIds", {id_c}}});
+        const auto undo_r = callRpc("timeline.undo", nlohmann::json::object());
+        const auto redo_r = callRpc("timeline.redo", nlohmann::json::object());
+        const auto wf_r = callRpc("timeline.getWaveformLod", {{"stripId", id_a}, {"startMs", 0}, {"endMs", 5000}, {"widthPx", 64}});
+        const auto ml_r = callRpc("media.listAssets", nlohmann::json::object());
+        check("rpc_inout_marker_snap_ripple_undo_lod_media",
+              io_r.value("ok", false) && mk_r.value("ok", false) && snap_r.value("ok", false) &&
+              rip_r.value("ok", false) && undo_r.value("ok", false) && redo_r.value("ok", false) &&
+              wf_r.value("ok", false) && ml_r.value("ok", false));
+    }
+
+    // 2. SQLite ProjectDatabase Save/Reload Round-Trip + Legacy v1.2/v2.0 Backward-Compat Load
+    {
+        ProjectDatabase db;
+        const auto open_res = db.open(temp_dir / L"e2_roundtrip_proj");
+        bool db_ok = open_res.ok();
+        if (db_ok) {
+            (void)db.createProject("proj_e2", "E2 Roundtrip");
+            timeline::SequenceModel seq;
+            seq.metadata().id = "seq_e2";
+            seq.metadata().fps_num = 30000;
+            seq.metadata().fps_den = 1001;
+
+            timeline::TimelineStrip s1;
+            s1.id = "v1";
+            s1.type = timeline::StripType::Video;
+            s1.track_index = timeline::kTrackVideo;
+            s1.start_ticks = 3003;
+            s1.duration_ticks = 90090;
+            s1.source_in_ticks = 0;
+            s1.source_out_ticks = 90090;
+            s1.media_duration_ticks = 180180;
+            s1.syncMsFromTicks();
+            seq.addStrip(std::move(s1));
+            seq.mutableTrackState(0).gain_db = -4.5f;
+            seq.mutableTrackState(5).muted = true;
+            seq.setMarkInOutTicks(90000, 450000);
+            seq.mutableMarkers().push_back(timeline::TimelineMarker{"m1", 180000, "Kickoff", "#5B4CE6"});
+
+            const auto sv = seq.saveToDatabase(db);
+            timeline::SequenceModel loaded;
+            const auto ld = loaded.loadFromDatabase(db, "seq_e2");
+            db_ok = sv.ok() && ld.ok() &&
+                    loaded.strips().size() == 1 &&
+                    loaded.strips()[0].start_ticks == 3003 &&
+                    loaded.strips()[0].duration_ticks == 90090 &&
+                    loaded.markInTicks() == 90000 &&
+                    loaded.markOutTicks() == 450000 &&
+                    loaded.markers().size() == 1 &&
+                    loaded.trackState(5).muted &&
+                    std::abs(loaded.trackState(0).gain_db - (-4.5f)) < 0.01f;
+
+            // Legacy v1.2/v2.0 compatibility: insert a raw row without start_ticks or sequence_e2_state
+            SequenceRow leg_seq;
+            leg_seq.id = "seq_legacy";
+            leg_seq.name = "Legacy";
+            leg_seq.created_at_utc = ProjectDatabase::utcNowIso8601();
+            leg_seq.updated_at_utc = leg_seq.created_at_utc;
+            (void)db.upsertSequence(leg_seq);
+            TimelineStripRow leg_row;
+            leg_row.id = "legacy_clip";
+            leg_row.sequence_id = "seq_legacy";
+            leg_row.strip_type = "video_clip";
+            leg_row.track_index = 0;
+            leg_row.timeline_start_ms = 1250;
+            leg_row.timeline_duration_ms = 4000;
+            leg_row.source_in_ms = 0;
+            leg_row.source_out_ms = 4000;
+            leg_row.metadata_json = R"({"nle_strip_type":"video","media_duration_ms":10000})";
+            (void)db.upsertTimelineStrip(leg_row);
+
+            timeline::SequenceModel leg_loaded;
+            const auto leg_ld = leg_loaded.loadFromDatabase(db, "seq_legacy");
+            const bool legacy_ok = leg_ld.ok() &&
+                                   leg_loaded.strips().size() == 1 &&
+                                   leg_loaded.strips()[0].start_ticks == timeline::msToTicks90k(1250) &&
+                                   leg_loaded.strips()[0].duration_ticks == timeline::msToTicks90k(4000);
+            check("sqlite_legacy_v12_v20_compat", legacy_ok);
+        }
+        check("sqlite_e2_roundtrip", db_ok);
+        db.close();
+    }
+
+    std::filesystem::remove_all(temp_dir, ec);
+    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0
+    ).count();
+
+    const nlohmann::json summary = {
+        {"test", "self-test-timeline-e2"},
+        {"status", all_ok ? "pass" : "fail"},
+        {"checks_passed", checks_passed},
+        {"checks_total", checks_total},
+        {"duration_ms", elapsed_ms}
+    };
+    console.writeLine(summary.dump());
+    console.writeLine(all_ok ? "[self-test-timeline-e2] PASS" : "[self-test-timeline-e2] FAIL");
+    return all_ok ? 0 : 1;
+}
+
 } // namespace
 
 int WINAPI wWinMain(
@@ -3202,6 +3414,7 @@ int WINAPI wWinMain(
     bool self_test_samples = false;
     bool self_test_v2_bridge = false;
     bool self_test_playback_e1 = false;
+    bool self_test_timeline_e2 = false;
     bool demo_analyst = false;
     bool full_breakdown = false;
     bool full_game = false;
@@ -3279,6 +3492,8 @@ int WINAPI wWinMain(
             self_test_v2_bridge = true;
         } else if (arg == L"--self-test-playback-e1") {
             self_test_playback_e1 = true;
+        } else if (arg == L"--self-test-timeline-e2") {
+            self_test_timeline_e2 = true;
         } else if (arg == L"--smoke-ui") {
             smoke_ui = true;
         } else if (arg == L"--generate-demo-asset") {
@@ -3299,6 +3514,7 @@ int WINAPI wWinMain(
     const bool headless = self_test_all || self_test_hw || self_test_db || self_test_media ||
                           self_test_tagging || self_test_vision || self_test_render ||
                           self_test_samples || self_test_v2_bridge || self_test_playback_e1 ||
+                          self_test_timeline_e2 ||
                           demo_analyst || full_breakdown || full_game || smoke_ui ||
                           generate_demo_asset;
 
@@ -3372,6 +3588,8 @@ int WINAPI wWinMain(
         }
     } else if (self_test_playback_e1) {
         exit_code = runSelfTestPlaybackE1(paths, force_cpu);
+    } else if (self_test_timeline_e2) {
+        exit_code = runSelfTestTimelineE2(paths, force_cpu);
     } else if (demo_analyst) {
         exit_code = runAnalystShowcase(paths, demo_opts);
     } else if (full_breakdown) {

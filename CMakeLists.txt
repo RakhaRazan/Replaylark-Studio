@@ -141,6 +141,8 @@ add_library(ReplaylarkCoreLib STATIC
     src/timeline/SequenceModel.cpp
     src/timeline/TimeRemapper.cpp
     src/timeline/TimelineOperations.cpp
+    src/timeline/TimelineSnapIndex.cpp
+    src/timeline/EditAlgebra.cpp
     src/timeline/TitleCardBuilder.cpp
     src/render/VideoEncoder.cpp
     src/board2d/BoardDocument.cpp
@@ -585,7 +587,24 @@ add_test(
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 )
 
-set_tests_properties(test_coding_board_xml test_packet_index_vfr test_tagging_engine test_homography_accuracy test_telestration_scene test_time_remapper_stopframe test_board2d_and_report test_onnx_bytetrack test_i18n_parity test_hw_fallback_probe test_v2_broadcast_visuals test_v2_time_camera_audio test_e1_playback_engine PROPERTIES
+add_executable(test_e2_timeline_algebra
+    tests/test_e2_timeline_algebra.cpp
+)
+
+replaylark_apply_common_options(test_e2_timeline_algebra)
+
+target_link_libraries(test_e2_timeline_algebra PRIVATE
+    ReplaylarkCoreLib
+    GTest::gtest_main
+)
+
+add_test(
+    NAME test_e2_timeline_algebra
+    COMMAND test_e2_timeline_algebra
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+)
+
+set_tests_properties(test_coding_board_xml test_packet_index_vfr test_tagging_engine test_homography_accuracy test_telestration_scene test_time_remapper_stopframe test_board2d_and_report test_onnx_bytetrack test_i18n_parity test_hw_fallback_probe test_v2_broadcast_visuals test_v2_time_camera_audio test_e1_playback_engine test_e2_timeline_algebra PROPERTIES
     ENVIRONMENT "PATH=${CMAKE_SOURCE_DIR}/runtime;$ENV{PATH}"
 )
 
