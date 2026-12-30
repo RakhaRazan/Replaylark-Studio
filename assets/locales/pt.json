@@ -931,5 +931,50 @@
     "report_logo_loaded": "Escudo do clube carregado para a capa",
     "report_logo_removed": "Escudo do clube removido",
     "report_snapshot_updated": "Captura do item atualizada"
+  },
+  "command_palette": {
+    "title": "Acoes Rapidas e Clipes",
+    "placeholder": "Buscar acoes, clipes, areas de trabalho ou configuracoes...",
+    "header_pill": "Acoes",
+    "menu_item": "Acoes Rapidas",
+    "empty_results": "Nenhuma acao ou clipe correspondente.",
+    "cat_clips": "CLIPES MARCADOS",
+    "cat_workspaces": "AREAS DE TRABALHO",
+    "cat_actions": "ACOES DO ESTUDIO",
+    "cat_settings": "CONFIGURACOES",
+    "act_split_clip": "Dividir Clipe",
+    "act_stop_frame": "Adicionar Quadro Parado",
+    "act_toggle_turf": "Alternar Recorte de Gramado",
+    "hint_nav": "Cima/Baixo navegar  -  Enter executar  -  Esc fechar"
+  },
+  "mini_toolbar": {
+    "solid": "Solido",
+    "dashed": "Tracejado",
+    "straight": "Reto",
+    "curved": "Curvo",
+    "size_down": "Diminuir tamanho",
+    "size_up": "Aumentar tamanho",
+    "opacity_cycle": "Alternar opacidade (25% / 45% / 65%)",
+    "fill_on": "Preencher",
+    "outline_only": "Contorno",
+    "edit_text": "Editar Texto",
+    "duplicate_tip": "Duplicar objeto",
+    "delete_tip": "Excluir objeto",
+    "color_tip": "Aplicar cor",
+    "apply_text": "Aplicar"
+  },
+  "pitch_mode": {
+    "mode_2d": "Sobreposicao 2D",
+    "mode_3d": "Campo 3D",
+    "mode_track": "3D Rastreado",
+    "mode_2d_tip": "Desenhe graficos planos sobre o video sem calibrar o campo.",
+    "mode_3d_tip": "Projete graficos no gramado em perspectiva real sob os jogadores.",
+    "mode_track_tip": "Mantenha graficos 3D presos aos jogadores e movimentos de camera.",
+    "not_calibrated": "Campo ainda nao calibrado",
+    "auto_calibrate": "Auto-Calibrar Campo",
+    "manual_4pt": "Manual 4 Pontos",
+    "calibrated": "Calibrado",
+    "recalibrate_tip": "Campo calibrado. Clique para recalibrar.",
+    "manual_progress": "Clique nos cantos do campo"
   }
 }

@@ -23,6 +23,7 @@
 #include "ui/Board2DPanel.hpp"
 #include "ui/ClipListPanel.hpp"
 #include "ui/CodingBoardPanel.hpp"
+#include "ui/CommandPaletteModal.hpp"
 #include "ui/DrawingToolbar.hpp"
 #include "ui/HardwareStatusBar.hpp"
 #include "ui/InspectorPanel.hpp"
@@ -124,8 +125,10 @@ private:
     void renderTopBar(float width);
     void renderWorkspaceTagging(float x, float y, float w, float h);
     void renderWorkspaceEditor(float x, float y, float w, float h);
+    void renderEditorViewportModeHeader(float avail_w);
     void renderWorkspaceBoard2D(float x, float y, float w, float h);
     void renderWorkspaceReport(float x, float y, float w, float h);
+    std::vector<CommandPaletteItem> buildCommandPaletteItems();
     void handleTaggingHotkeys();
     void showToast(const std::string& message, bool show_undo = false);
     void showToast(const std::string& message, ToastKind kind, bool show_undo = false);
@@ -187,6 +190,7 @@ private:
     ThemeManager theme_;
     HardwareStatusBar status_bar_;
     StudioSettingsModal settings_modal_;
+    CommandPaletteModal command_palette_;
 
     ProjectDatabase project_db_;
     CommandStack command_stack_;

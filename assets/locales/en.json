@@ -931,5 +931,50 @@
     "report_logo_loaded": "Club logo loaded for report cover",
     "report_logo_removed": "Club logo removed",
     "report_snapshot_updated": "Report item snapshot updated"
+  },
+  "command_palette": {
+    "title": "Quick Actions & Clips",
+    "placeholder": "Search actions, clips, workspaces, or settings...",
+    "header_pill": "Quick Actions",
+    "menu_item": "Quick Actions",
+    "empty_results": "No matching actions or clips.",
+    "cat_clips": "TAGGED CLIPS",
+    "cat_workspaces": "WORKSPACES",
+    "cat_actions": "STUDIO ACTIONS",
+    "cat_settings": "SETTINGS",
+    "act_split_clip": "Split Clip",
+    "act_stop_frame": "Add Stop-Frame",
+    "act_toggle_turf": "Toggle Turf Keying",
+    "hint_nav": "Up/Down navigate  -  Enter run  -  Esc close"
+  },
+  "mini_toolbar": {
+    "solid": "Solid",
+    "dashed": "Dashed",
+    "straight": "Straight",
+    "curved": "Curved",
+    "size_down": "Decrease size",
+    "size_up": "Increase size",
+    "opacity_cycle": "Cycle opacity (25% / 45% / 65%)",
+    "fill_on": "Fill",
+    "outline_only": "Outline",
+    "edit_text": "Edit Text",
+    "duplicate_tip": "Duplicate object",
+    "delete_tip": "Delete object",
+    "color_tip": "Apply color",
+    "apply_text": "Apply"
+  },
+  "pitch_mode": {
+    "mode_2d": "2D Overlay",
+    "mode_3d": "3D Pitch",
+    "mode_track": "3D Tracked",
+    "mode_2d_tip": "Draw flat graphics directly over the video frame. No pitch calibration needed.",
+    "mode_3d_tip": "Project graphics onto the grass in real pitch perspective and tuck them under players.",
+    "mode_track_tip": "Keep 3D pitch graphics locked to moving players and camera pans automatically.",
+    "not_calibrated": "Pitch not calibrated yet",
+    "auto_calibrate": "Auto-Calibrate Pitch",
+    "manual_4pt": "4-Point Manual",
+    "calibrated": "Calibrated",
+    "recalibrate_tip": "Pitch is calibrated. Click to refine or recalibrate.",
+    "manual_progress": "Click matching pitch corners"
   }
 }

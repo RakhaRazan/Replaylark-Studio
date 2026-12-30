@@ -931,5 +931,50 @@
     "report_logo_loaded": "Clublogo geladen voor rapportomslag",
     "report_logo_removed": "Clublogo verwijderd",
     "report_snapshot_updated": "Rapport-snapshot bijgewerkt"
+  },
+  "command_palette": {
+    "title": "Snelle Acties & Clips",
+    "placeholder": "Zoek acties, clips, werkruimtes of instellingen...",
+    "header_pill": "Snelle Acties",
+    "menu_item": "Snelle Acties",
+    "empty_results": "Geen overeenkomende acties of clips.",
+    "cat_clips": "GETAGDE CLIPS",
+    "cat_workspaces": "WERKRUIMTES",
+    "cat_actions": "STUDIO-ACTIES",
+    "cat_settings": "INSTELLINGEN",
+    "act_split_clip": "Clip splitsen",
+    "act_stop_frame": "Stop-Frame toevoegen",
+    "act_toggle_turf": "Gras-keying wisselen",
+    "hint_nav": "Omhoog/Omlaag navigeren  -  Enter uitvoeren  -  Esc sluiten"
+  },
+  "mini_toolbar": {
+    "solid": "Doorgetrokken",
+    "dashed": "Gestreept",
+    "straight": "Recht",
+    "curved": "Gebogen",
+    "size_down": "Kleiner maken",
+    "size_up": "Groter maken",
+    "opacity_cycle": "Dekking wisselen (25% / 45% / 65%)",
+    "fill_on": "Vulling",
+    "outline_only": "Omtrek",
+    "edit_text": "Tekst bewerken",
+    "duplicate_tip": "Object dupliceren",
+    "delete_tip": "Object verwijderen",
+    "color_tip": "Kleur toepassen",
+    "apply_text": "OK"
+  },
+  "pitch_mode": {
+    "mode_2d": "2D-Overlay",
+    "mode_3d": "3D-Veld",
+    "mode_track": "3D-Gevolgd",
+    "mode_2d_tip": "Teken vlakke graphics direct over de video zonder veldkalibratie.",
+    "mode_3d_tip": "Projecteer graphics in echt veldperspectief onder de voeten van spelers.",
+    "mode_track_tip": "Houd 3D-graphics automatisch vast aan bewegende spelers en camerabewegingen.",
+    "not_calibrated": "Veld nog niet gekalibreerd",
+    "auto_calibrate": "Auto-Kalibreren",
+    "manual_4pt": "Handmatig 4 Punten",
+    "calibrated": "Gekalibreerd",
+    "recalibrate_tip": "Veld is gekalibreerd. Klik om opnieuw te kalibreren.",
+    "manual_progress": "Klik overeenkomende veldhoeken"
   }
 }

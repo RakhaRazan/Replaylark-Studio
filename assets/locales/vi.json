@@ -931,5 +931,50 @@
     "report_logo_loaded": "Đã tải logo câu lạc bộ cho bìa báo cáo",
     "report_logo_removed": "Đã xóa logo câu lạc bộ",
     "report_snapshot_updated": "Đã cập nhật ảnh chụp mục báo cáo"
+  },
+  "command_palette": {
+    "title": "Thao Tac Nhanh & Clip",
+    "placeholder": "Tim thao tac, clip, khong gian lam viec hoac cai dat...",
+    "header_pill": "Thao Tac",
+    "menu_item": "Thao Tac Nhanh",
+    "empty_results": "Khong co thao tac hoac clip phu hop.",
+    "cat_clips": "CLIP DA GAN THE",
+    "cat_workspaces": "KHONG GIAN LAM VIEC",
+    "cat_actions": "THAO TAC STUDIO",
+    "cat_settings": "CAI DAT",
+    "act_split_clip": "Cat Clip",
+    "act_stop_frame": "Them Khung Dung",
+    "act_toggle_turf": "Bat/Tat Tach Nen Co",
+    "hint_nav": "Len/Xuong chon  -  Enter thuc hien  -  Esc dong"
+  },
+  "mini_toolbar": {
+    "solid": "Net lien",
+    "dashed": "Net dut",
+    "straight": "Thang",
+    "curved": "Cong",
+    "size_down": "Giam kich thuoc",
+    "size_up": "Tang kich thuoc",
+    "opacity_cycle": "Chuyen do mo (25% / 45% / 65%)",
+    "fill_on": "To nen",
+    "outline_only": "Vien",
+    "edit_text": "Sua Chu",
+    "duplicate_tip": "Nhan ban doi tuong",
+    "delete_tip": "Xoa doi tuong",
+    "color_tip": "Ap dung mau",
+    "apply_text": "OK"
+  },
+  "pitch_mode": {
+    "mode_2d": "Lop Phu 2D",
+    "mode_3d": "San 3D",
+    "mode_track": "Theo Doi 3D",
+    "mode_2d_tip": "Ve do hoa phang truc tiep len video ma khong can hieu chinh san.",
+    "mode_3d_tip": "Chieu do hoa theo phoi canh mat co va nam duoi chan cau thu.",
+    "mode_track_tip": "Tu dong khoa do hoa 3D theo chuyen dong cau thu va goc quay.",
+    "not_calibrated": "San chua duoc hieu chinh",
+    "auto_calibrate": "Tu Dong Hieu Chinh",
+    "manual_4pt": "Thu Cong 4 Diem",
+    "calibrated": "Da Hieu Chinh",
+    "recalibrate_tip": "San da hieu chinh. Nhan de dieu chinh lai.",
+    "manual_progress": "Chon cac goc san tuong ung"
   }
 }

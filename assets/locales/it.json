@@ -931,5 +931,50 @@
     "report_logo_loaded": "Logo club caricato per la copertina",
     "report_logo_removed": "Logo club rimosso",
     "report_snapshot_updated": "Istantanea elemento aggiornata"
+  },
+  "command_palette": {
+    "title": "Azioni Rapide e Clip",
+    "placeholder": "Cerca azioni, clip, aree di lavoro o impostazioni...",
+    "header_pill": "Azioni",
+    "menu_item": "Azioni Rapide",
+    "empty_results": "Nessuna azione o clip corrispondente.",
+    "cat_clips": "CLIP TAGGATE",
+    "cat_workspaces": "AREE DI LAVORO",
+    "cat_actions": "AZIONI STUDIO",
+    "cat_settings": "IMPOSTAZIONI",
+    "act_split_clip": "Dividi Clip",
+    "act_stop_frame": "Aggiungi Fermo Immagine",
+    "act_toggle_turf": "Attiva/Disattiva Chiave Prato",
+    "hint_nav": "Su/Giu naviga  -  Invio esegui  -  Esc chiudi"
+  },
+  "mini_toolbar": {
+    "solid": "Continuo",
+    "dashed": "Tratteggiato",
+    "straight": "Dritto",
+    "curved": "Curvo",
+    "size_down": "Riduci dimensione",
+    "size_up": "Aumenta dimensione",
+    "opacity_cycle": "Cambia opacita (25% / 45% / 65%)",
+    "fill_on": "Riempi",
+    "outline_only": "Bordo",
+    "edit_text": "Modifica Testo",
+    "duplicate_tip": "Duplica oggetto",
+    "delete_tip": "Elimina oggetto",
+    "color_tip": "Applica colore",
+    "apply_text": "Applica"
+  },
+  "pitch_mode": {
+    "mode_2d": "Overlay 2D",
+    "mode_3d": "Campo 3D",
+    "mode_track": "3D Tracciato",
+    "mode_2d_tip": "Disegna grafiche piatte direttamente sul video senza calibrazione.",
+    "mode_3d_tip": "Proietta le grafiche in prospettiva sul prato sotto i giocatori.",
+    "mode_track_tip": "Aggancia automaticamente le grafiche 3D a giocatori e camera in movimento.",
+    "not_calibrated": "Campo non ancora calibrato",
+    "auto_calibrate": "Auto-Calibra Campo",
+    "manual_4pt": "Manuale 4 Punti",
+    "calibrated": "Calibrato",
+    "recalibrate_tip": "Campo calibrato. Clicca per ricalibrare.",
+    "manual_progress": "Clicca gli angoli del campo"
   }
 }

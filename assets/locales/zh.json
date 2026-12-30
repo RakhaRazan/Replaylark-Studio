@@ -931,5 +931,50 @@
     "report_logo_loaded": "已加载报告封面俱乐部队徽",
     "report_logo_removed": "已移除俱乐部队徽",
     "report_snapshot_updated": "报告项截图已更新"
+  },
+  "command_palette": {
+    "title": "快捷操作与片段",
+    "placeholder": "搜索操作、片段、工作区或设置...",
+    "header_pill": "快捷操作",
+    "menu_item": "快捷操作",
+    "empty_results": "没有匹配的操作或片段。",
+    "cat_clips": "已标记片段",
+    "cat_workspaces": "工作区",
+    "cat_actions": "工作室操作",
+    "cat_settings": "设置",
+    "act_split_clip": "分割片段",
+    "act_stop_frame": "添加定格帧",
+    "act_toggle_turf": "切换草皮抠像",
+    "hint_nav": "上下选择  -  Enter 执行  -  Esc 关闭"
+  },
+  "mini_toolbar": {
+    "solid": "实线",
+    "dashed": "虚线",
+    "straight": "直线",
+    "curved": "曲线",
+    "size_down": "缩小尺寸",
+    "size_up": "增大尺寸",
+    "opacity_cycle": "切换不透明度 (25% / 45% / 65%)",
+    "fill_on": "填充",
+    "outline_only": "描边",
+    "edit_text": "编辑文字",
+    "duplicate_tip": "复制对象",
+    "delete_tip": "删除对象",
+    "color_tip": "应用颜色",
+    "apply_text": "确定"
+  },
+  "pitch_mode": {
+    "mode_2d": "2D 叠加",
+    "mode_3d": "3D 球场",
+    "mode_track": "3D 追踪",
+    "mode_2d_tip": "直接在视频画面上绘制平面图形，无需球场校准。",
+    "mode_3d_tip": "按真实球场透视投射图形到草皮上，并置于球员脚下。",
+    "mode_track_tip": "自动将 3D 图形锁定到移动的球员和镜头平移上。",
+    "not_calibrated": "球场尚未校准",
+    "auto_calibrate": "自动校准球场",
+    "manual_4pt": "手动 4 点校准",
+    "calibrated": "已校准",
+    "recalibrate_tip": "球场已校准，点击可重新微调。",
+    "manual_progress": "点击对应的球场角点"
   }
 }

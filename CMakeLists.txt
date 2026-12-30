@@ -221,6 +221,7 @@ add_executable(ReplaylarkCore WIN32
     src/ui/HardwareStatusBar.cpp
     src/ui/StudioSettingsModal.cpp
     src/ui/QuickStartModal.cpp
+    src/ui/CommandPaletteModal.cpp
     src/ui/ViewportCanvas.cpp
     src/ui/CodingBoardPanel.cpp
     src/ui/ClipListPanel.cpp

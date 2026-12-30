@@ -931,5 +931,50 @@
     "report_logo_loaded": "Logo du club chargé pour la couverture",
     "report_logo_removed": "Logo du club supprimé",
     "report_snapshot_updated": "Capture de l'élément mise à jour"
+  },
+  "command_palette": {
+    "title": "Actions Rapides & Clips",
+    "placeholder": "Rechercher actions, clips, espaces ou parametres...",
+    "header_pill": "Actions",
+    "menu_item": "Actions Rapides",
+    "empty_results": "Aucune action ni clip correspondant.",
+    "cat_clips": "CLIPS MARQUES",
+    "cat_workspaces": "ESPACES DE TRAVAIL",
+    "cat_actions": "ACTIONS STUDIO",
+    "cat_settings": "PARAMETRES",
+    "act_split_clip": "Couper le Clip",
+    "act_stop_frame": "Ajouter Arret sur Image",
+    "act_toggle_turf": "Activer/Desactiver Incrustation Pelouse",
+    "hint_nav": "Haut/Bas naviguer  -  Entree executer  -  Echap fermer"
+  },
+  "mini_toolbar": {
+    "solid": "Plein",
+    "dashed": "Pointille",
+    "straight": "Droit",
+    "curved": "Courbe",
+    "size_down": "Reduire la taille",
+    "size_up": "Augmenter la taille",
+    "opacity_cycle": "Changer opacite (25% / 45% / 65%)",
+    "fill_on": "Rempli",
+    "outline_only": "Contour",
+    "edit_text": "Editer Texte",
+    "duplicate_tip": "Dupliquer l'objet",
+    "delete_tip": "Supprimer l'objet",
+    "color_tip": "Appliquer la couleur",
+    "apply_text": "OK"
+  },
+  "pitch_mode": {
+    "mode_2d": "Calque 2D",
+    "mode_3d": "Terrain 3D",
+    "mode_track": "3D Suivi",
+    "mode_2d_tip": "Dessinez des graphiques plats sur la video sans calibrage du terrain.",
+    "mode_3d_tip": "Projetez les graphiques en perspective sur la pelouse sous les joueurs.",
+    "mode_track_tip": "Suivez automatiquement les joueurs et les mouvements de camera en 3D.",
+    "not_calibrated": "Terrain non calibre",
+    "auto_calibrate": "Calibrage Auto",
+    "manual_4pt": "Manuel 4 Points",
+    "calibrated": "Calibre",
+    "recalibrate_tip": "Terrain calibre. Cliquez pour recalibrer.",
+    "manual_progress": "Cliquez les coins du terrain"
   }
 }

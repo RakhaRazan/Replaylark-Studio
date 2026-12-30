@@ -931,5 +931,50 @@
     "report_logo_loaded": "Escudo del club cargado para la portada",
     "report_logo_removed": "Escudo del club eliminado",
     "report_snapshot_updated": "Captura del elemento actualizada"
+  },
+  "command_palette": {
+    "title": "Acciones Rapidas y Clips",
+    "placeholder": "Buscar acciones, clips, espacios o ajustes...",
+    "header_pill": "Acciones",
+    "menu_item": "Acciones Rapidas",
+    "empty_results": "No hay acciones ni clips coincidentes.",
+    "cat_clips": "CLIPS ETIQUETADOS",
+    "cat_workspaces": "ESPACIOS DE TRABAJO",
+    "cat_actions": "ACCIONES DEL ESTUDIO",
+    "cat_settings": "AJUSTES",
+    "act_split_clip": "Dividir Clip",
+    "act_stop_frame": "Insertar Pausa",
+    "act_toggle_turf": "Alternar Recorte de Cesped",
+    "hint_nav": "Arriba/Abajo navegar  -  Enter ejecutar  -  Esc cerrar"
+  },
+  "mini_toolbar": {
+    "solid": "Solido",
+    "dashed": "Discontinuo",
+    "straight": "Recta",
+    "curved": "Curva",
+    "size_down": "Reducir tamano",
+    "size_up": "Aumentar tamano",
+    "opacity_cycle": "Cambiar opacidad (25% / 45% / 65%)",
+    "fill_on": "Relleno",
+    "outline_only": "Contorno",
+    "edit_text": "Editar Texto",
+    "duplicate_tip": "Duplicar objeto",
+    "delete_tip": "Eliminar objeto",
+    "color_tip": "Aplicar color",
+    "apply_text": "Aplicar"
+  },
+  "pitch_mode": {
+    "mode_2d": "Capa 2D",
+    "mode_3d": "Campo 3D",
+    "mode_track": "3D Seguido",
+    "mode_2d_tip": "Dibuja graficos planos sobre el video sin necesidad de calibrar el campo.",
+    "mode_3d_tip": "Proyecta graficos sobre el cesped en perspectiva real debajo de los jugadores.",
+    "mode_track_tip": "Mantiene los graficos 3D anclados al movimiento de jugadores y camara.",
+    "not_calibrated": "Campo aun sin calibrar",
+    "auto_calibrate": "Auto-Calibrar Campo",
+    "manual_4pt": "Manual 4 Puntos",
+    "calibrated": "Calibrado",
+    "recalibrate_tip": "Campo calibrado. Haz clic para recalibrar.",
+    "manual_progress": "Marca las esquinas del campo"
   }
 }

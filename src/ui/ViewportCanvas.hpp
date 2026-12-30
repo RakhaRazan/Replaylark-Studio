@@ -215,6 +215,10 @@ private:
     bool pending_calib_video_pt_ = false;
     Vec2 pending_calib_px_{};
     std::string context_menu_obj_id_;
+    bool mini_text_edit_open_ = false;
+    bool mini_text_edit_focus_req_ = false;
+    std::string mini_text_edit_obj_id_;
+    char mini_text_edit_buf_[256] = "";
 
     // Pooled YUV textures.
     GLuint tex_y_ = 0;

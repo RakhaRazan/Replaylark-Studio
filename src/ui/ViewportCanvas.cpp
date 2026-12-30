@@ -3,12 +3,16 @@
 
 #include "core/Logger.hpp"
 #include "core/PortablePaths.hpp"
+#include "telestration/objects/ArrowPathObject.hpp"
+#include "telestration/objects/TextCalloutObject.hpp"
 
 #include <imgui.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 
 namespace replaylark {
 
@@ -1853,8 +1857,456 @@ void ViewportCanvas::renderTelestrationOverlay(
         return;
     }
 
+    // 4b. Floating Canvas Mini-Toolbar near selected object (when not dragging/drafting/calibrating).
+    bool mini_toolbar_blocks_canvas = false;
+    const bool show_mini_toolbar =
+        !calibrating &&
+        !is_drafting_poly_ &&
+        !is_dragging_object_ &&
+        !is_dragging_handle_ &&
+        !is_creating_drag_ &&
+        selected_obj != nullptr;
+
+    if (!show_mini_toolbar || selected_obj->id != mini_text_edit_obj_id_) {
+        mini_text_edit_open_ = false;
+        mini_text_edit_focus_req_ = false;
+    }
+
+    if (show_mini_toolbar) {
+        const float s = theme.dpiScale();
+        const UiMetrics& m = theme.metrics();
+        const RectF sb = selected_obj->screenBounds(eval_ctx);
+        const ImVec2 sp0 = videoToScreen(Vec2{sb.x, sb.y});
+        const ImVec2 sp1 = videoToScreen(Vec2{sb.x + sb.w, sb.y + sb.h});
+
+        static constexpr std::array<const char*, 6> kTurfSwatches = {{
+            "#FFFFFF", "#FACC15", "#38BDF8", "#F97316", "#EF4444", "#A855F7"
+        }};
+
+        auto eqHexIgnoreCase = [](const std::string& a, const char* b) noexcept -> bool {
+            if (b == nullptr) return false;
+            size_t i = 0;
+            for (; i < a.size() && b[i] != '\0'; ++i) {
+                if (std::toupper(static_cast<unsigned char>(a[i])) !=
+                    std::toupper(static_cast<unsigned char>(b[i]))) {
+                    return false;
+                }
+            }
+            return i == a.size() && b[i] == '\0';
+        };
+
+        auto commitStyleOrGeomEdit = [&](const std::function<void(telestration::GraphicObject&)>& mutator) {
+            const nlohmann::json before_j = selected_obj->toJson();
+            mutator(*selected_obj);
+            const nlohmann::json after_j = selected_obj->toJson();
+            if (after_j != before_j) {
+                if (tele.on_commit_object_edit) {
+                    tele.on_commit_object_edit(selected_obj->id, before_j, after_j);
+                } else if (tele.on_scene_committed) {
+                    tele.on_scene_committed();
+                }
+            }
+        };
+
+        const float pad_x = std::round(8.0f * s);
+        const float pad_y = std::round(5.0f * s);
+        const float gap = std::round(4.0f * s);
+        const float div_w = std::round(9.0f * s);
+        const float swatch_sz = std::round(18.0f * s);
+        const float btn_h = std::round(24.0f * s);
+        const float icon_btn_w = btn_h;
+        const float pill_h = btn_h + pad_y * 2.0f;
+
+        // Precompute context toggle labels and widths so the floating pill fits tightly with zero clipping.
+        std::string ctx_lbl_1;
+        std::string ctx_lbl_2;
+        float ctx_w_1 = 0.0f;
+        float ctx_w_2 = 0.0f;
+        const float btn_pad_x = std::round(7.0f * s);
+
+        if (selected_obj->object_type == telestration::GraphicObjectType::ArrowPath) {
+            const auto* ar = static_cast<const telestration::ArrowPathObject*>(selected_obj);
+            ctx_lbl_1 = i18n.tr(selected_obj->style.dashed ? "mini_toolbar.dashed" : "mini_toolbar.solid");
+            ctx_lbl_2 = i18n.tr(ar->control_pt.has_value() ? "mini_toolbar.curved" : "mini_toolbar.straight");
+            ctx_w_1 = ImGui::CalcTextSize(ctx_lbl_1.c_str()).x + btn_pad_x * 2.0f;
+            ctx_w_2 = ImGui::CalcTextSize(ctx_lbl_2.c_str()).x + btn_pad_x * 2.0f;
+        } else if (selected_obj->object_type == telestration::GraphicObjectType::PlayerRing ||
+                   selected_obj->object_type == telestration::GraphicObjectType::Spotlight) {
+            ctx_lbl_1 = "-";
+            ctx_lbl_2 = "+";
+            ctx_w_1 = btn_h;
+            ctx_w_2 = btn_h;
+        } else if (selected_obj->object_type == telestration::GraphicObjectType::ZonePolygon ||
+                   selected_obj->object_type == telestration::GraphicObjectType::ConnectedLine) {
+            const int cur_pct = static_cast<int>(std::lround(selected_obj->style.opacity * 100.0f));
+            ctx_lbl_1 = std::to_string(cur_pct) + "%";
+            ctx_w_1 = std::max(std::round(40.0f * s), ImGui::CalcTextSize(ctx_lbl_1.c_str()).x + btn_pad_x * 2.0f);
+            if (selected_obj->object_type == telestration::GraphicObjectType::ZonePolygon) {
+                ctx_lbl_2 = i18n.tr(selected_obj->style.fill_enabled ? "mini_toolbar.fill_on" : "mini_toolbar.outline_only");
+                ctx_w_2 = ImGui::CalcTextSize(ctx_lbl_2.c_str()).x + btn_pad_x * 2.0f;
+            }
+        } else if (selected_obj->object_type == telestration::GraphicObjectType::TextCallout) {
+            ctx_lbl_1 = std::string(icons::kType) + " " + i18n.tr("mini_toolbar.edit_text");
+            ctx_w_1 = ImGui::CalcTextSize(ctx_lbl_1.c_str()).x + btn_pad_x * 2.0f;
+        }
+
+        const float swatches_w = static_cast<float>(kTurfSwatches.size()) * swatch_sz +
+                                 static_cast<float>(kTurfSwatches.size() - 1) * gap;
+        float ctx_total_w = 0.0f;
+        if (ctx_w_1 > 0.0f) {
+            ctx_total_w += div_w + ctx_w_1;
+            if (ctx_w_2 > 0.0f) {
+                ctx_total_w += gap + ctx_w_2;
+            }
+        }
+        const float actions_w = div_w + icon_btn_w + gap + icon_btn_w;
+        const float pill_w = std::min(
+            std::max(120.0f, img_size.x - 16.0f),
+            pad_x * 2.0f + swatches_w + ctx_total_w + actions_w
+        );
+
+        const float center_x = (sp0.x + sp1.x) * 0.5f;
+        const float min_px = img_min.x + 8.0f;
+        const float max_px = std::max(min_px, img_min.x + img_size.x - pill_w - 8.0f);
+        const float pill_x = std::clamp(center_x - pill_w * 0.5f, min_px, max_px);
+
+        float pill_y = sp0.y - pill_h - std::round(10.0f * s);
+        if (pill_y < img_min.y + 8.0f) {
+            pill_y = sp1.y + std::round(10.0f * s);
+        }
+        const float min_py = img_min.y + 8.0f;
+        const float max_py = std::max(min_py, img_min.y + img_size.y - pill_h - 8.0f);
+        pill_y = std::clamp(pill_y, min_py, max_py);
+
+        const ImVec2 pill_min(pill_x, pill_y);
+        const ImVec2 pill_max(pill_x + pill_w, pill_y + pill_h);
+        if (mouse_pos.x >= pill_min.x && mouse_pos.x <= pill_max.x &&
+            mouse_pos.y >= pill_min.y && mouse_pos.y <= pill_max.y) {
+            mini_toolbar_blocks_canvas = true;
+        }
+
+        ImGui::SetCursorScreenPos(pill_min);
+        ImVec4 pill_bg = pal.bg_elevated;
+        pill_bg.w = 0.96f;
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, pill_bg);
+        ImGui::PushStyleColor(ImGuiCol_Border, pal.border);
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, std::round(8.0f * s));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(pad_x, pad_y));
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(gap, 0.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, m.radius_control);
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(btn_pad_x, std::max(1.0f, (btn_h - ImGui::GetTextLineHeight()) * 0.5f)));
+
+        bool trigger_duplicate = false;
+        bool trigger_delete = false;
+        const std::string target_obj_id = selected_obj->id;
+
+        if (ImGui::BeginChild(
+                "##CanvasMiniToolbar",
+                ImVec2(pill_w, pill_h),
+                ImGuiChildFlags_Border,
+                ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+            if (ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) {
+                mini_toolbar_blocks_canvas = true;
+            }
+            ImDrawList* tdl = ImGui::GetWindowDrawList();
+            const float row_y = ImGui::GetCursorPosY();
+            const float sw_offset_y = std::floor((btn_h - swatch_sz) * 0.5f);
+
+            // 1. 6 Curated Turf-Readable Color Swatches
+            for (size_t i = 0; i < kTurfSwatches.size(); ++i) {
+                if (i > 0) {
+                    ImGui::SameLine(0.0f, gap);
+                }
+                ImGui::SetCursorPosY(row_y + sw_offset_y);
+                ImGui::PushID(static_cast<int>(700 + i));
+                const ImVec2 spos = ImGui::GetCursorScreenPos();
+                const bool clicked = ImGui::InvisibleButton("##Swatch", ImVec2(swatch_sz, swatch_sz));
+                const bool hovered = ImGui::IsItemHovered();
+                const ImVec4 sw_col = ThemeManager::parseHexColor(kTurfSwatches[i], pal.accent);
+                const bool is_active = eqHexIgnoreCase(selected_obj->style.primary_color, kTurfSwatches[i]);
+                const ImVec2 center(spos.x + swatch_sz * 0.5f, spos.y + swatch_sz * 0.5f);
+                const float r = swatch_sz * 0.42f;
+
+                tdl->AddCircleFilled(center, r, ThemePalette::toU32(sw_col), 20);
+                if (is_active) {
+                    tdl->AddCircle(center, r + 2.0f, ThemePalette::toU32(pal.accent), 20, 2.0f);
+                } else if (hovered) {
+                    tdl->AddCircle(center, r + 1.5f, ThemePalette::toU32(pal.text_primary), 20, 1.4f);
+                } else {
+                    tdl->AddCircle(center, r, ThemePalette::toU32(ImVec4(0.0f, 0.0f, 0.0f, 0.35f)), 20, 1.0f);
+                }
+
+                if (clicked) {
+                    mini_toolbar_blocks_canvas = true;
+                    const std::string chosen_hex(kTurfSwatches[i]);
+                    commitStyleOrGeomEdit([&](telestration::GraphicObject& obj) {
+                        obj.style.primary_color = chosen_hex;
+                        if (obj.object_type == telestration::GraphicObjectType::ZonePolygon) {
+                            obj.style.fill_color = chosen_hex;
+                        }
+                    });
+                }
+                if (hovered) {
+                    ImGui::SetTooltip("%s (%s)", i18n.tr("mini_toolbar.color_tip").c_str(), kTurfSwatches[i]);
+                }
+                ImGui::PopID();
+            }
+
+            auto drawMiniDivider = [&]() {
+                ImGui::SameLine(0.0f, 0.0f);
+                ImGui::SetCursorPosY(row_y);
+                const ImVec2 dpos = ImGui::GetCursorScreenPos();
+                ImGui::Dummy(ImVec2(div_w, btn_h));
+                const float dx = dpos.x + div_w * 0.5f;
+                tdl->AddLine(
+                    ImVec2(dx, dpos.y + 3.0f),
+                    ImVec2(dx, dpos.y + btn_h - 3.0f),
+                    ThemePalette::toU32(pal.border),
+                    1.0f
+                );
+            };
+
+            // 2. Context Toggle(s) by Object Type
+            if (ctx_w_1 > 0.0f) {
+                drawMiniDivider();
+                ImGui::SameLine(0.0f, 0.0f);
+                ImGui::SetCursorPosY(row_y);
+
+                if (selected_obj->object_type == telestration::GraphicObjectType::ArrowPath) {
+                    const bool is_dashed = selected_obj->style.dashed;
+                    if (is_dashed) {
+                        pushAccentButton(pal);
+                    }
+                    if (ImGui::Button((ctx_lbl_1 + "##MiniDash").c_str(), ImVec2(ctx_w_1, btn_h))) {
+                        mini_toolbar_blocks_canvas = true;
+                        commitStyleOrGeomEdit([](telestration::GraphicObject& obj) {
+                            obj.style.dashed = !obj.style.dashed;
+                        });
+                    }
+                    if (is_dashed) {
+                        popAccentButton();
+                    }
+
+                    ImGui::SameLine(0.0f, gap);
+                    ImGui::SetCursorPosY(row_y);
+                    const auto* ar_ro = static_cast<const telestration::ArrowPathObject*>(selected_obj);
+                    const bool is_curved = ar_ro->control_pt.has_value();
+                    if (is_curved) {
+                        pushAccentButton(pal);
+                    }
+                    if (ImGui::Button((ctx_lbl_2 + "##MiniCurve").c_str(), ImVec2(ctx_w_2, btn_h))) {
+                        mini_toolbar_blocks_canvas = true;
+                        commitStyleOrGeomEdit([](telestration::GraphicObject& obj) {
+                            auto& ar = static_cast<telestration::ArrowPathObject&>(obj);
+                            if (ar.control_pt.has_value()) {
+                                ar.control_pt.reset();
+                            } else {
+                                const Vec2 mid{
+                                    (ar.start_pt.x + ar.end_pt.x) * 0.5f,
+                                    (ar.start_pt.y + ar.end_pt.y) * 0.5f
+                                };
+                                const float dx = ar.end_pt.x - ar.start_pt.x;
+                                const float dy = ar.end_pt.y - ar.start_pt.y;
+                                const float len = std::max(1.0f, std::hypot(dx, dy));
+                                const float bend = len * 0.22f;
+                                ar.control_pt = Vec2{
+                                    mid.x - (dy / len) * bend,
+                                    mid.y + (dx / len) * bend
+                                };
+                            }
+                        });
+                    }
+                    if (is_curved) {
+                        popAccentButton();
+                    }
+                } else if (selected_obj->object_type == telestration::GraphicObjectType::PlayerRing ||
+                           selected_obj->object_type == telestration::GraphicObjectType::Spotlight) {
+                    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, 0.0f));
+                    if (ImGui::Button("-##MiniSizeDown", ImVec2(ctx_w_1, btn_h))) {
+                        mini_toolbar_blocks_canvas = true;
+                        commitStyleOrGeomEdit([](telestration::GraphicObject& obj) {
+                            obj.style.diameter_m = std::clamp(obj.style.diameter_m - 0.5f, 0.5f, 25.0f);
+                        });
+                    }
+                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                        ImGui::SetTooltip("%s", i18n.tr("mini_toolbar.size_down").c_str());
+                    }
+                    ImGui::SameLine(0.0f, gap);
+                    ImGui::SetCursorPosY(row_y);
+                    if (ImGui::Button("+##MiniSizeUp", ImVec2(ctx_w_2, btn_h))) {
+                        mini_toolbar_blocks_canvas = true;
+                        commitStyleOrGeomEdit([](telestration::GraphicObject& obj) {
+                            obj.style.diameter_m = std::clamp(obj.style.diameter_m + 0.5f, 0.5f, 25.0f);
+                        });
+                    }
+                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                        ImGui::SetTooltip("%s", i18n.tr("mini_toolbar.size_up").c_str());
+                    }
+                    ImGui::PopStyleVar();
+                } else if (selected_obj->object_type == telestration::GraphicObjectType::ZonePolygon ||
+                           selected_obj->object_type == telestration::GraphicObjectType::ConnectedLine) {
+                    if (ImGui::Button((ctx_lbl_1 + "##MiniOpacity").c_str(), ImVec2(ctx_w_1, btn_h))) {
+                        mini_toolbar_blocks_canvas = true;
+                        commitStyleOrGeomEdit([](telestration::GraphicObject& obj) {
+                            if (obj.style.opacity < 0.35f) {
+                                obj.style.opacity = 0.45f;
+                            } else if (obj.style.opacity < 0.55f) {
+                                obj.style.opacity = 0.65f;
+                            } else {
+                                obj.style.opacity = 0.25f;
+                            }
+                        });
+                    }
+                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                        ImGui::SetTooltip("%s", i18n.tr("mini_toolbar.opacity_cycle").c_str());
+                    }
+                    if (ctx_w_2 > 0.0f) {
+                        ImGui::SameLine(0.0f, gap);
+                        ImGui::SetCursorPosY(row_y);
+                        const bool fill_on = selected_obj->style.fill_enabled;
+                        if (fill_on) {
+                            pushAccentButton(pal);
+                        }
+                        if (ImGui::Button((ctx_lbl_2 + "##MiniFill").c_str(), ImVec2(ctx_w_2, btn_h))) {
+                            mini_toolbar_blocks_canvas = true;
+                            commitStyleOrGeomEdit([](telestration::GraphicObject& obj) {
+                                obj.style.fill_enabled = !obj.style.fill_enabled;
+                            });
+                        }
+                        if (fill_on) {
+                            popAccentButton();
+                        }
+                    }
+                } else if (selected_obj->object_type == telestration::GraphicObjectType::TextCallout) {
+                    if (mini_text_edit_open_) {
+                        pushAccentButton(pal);
+                    }
+                    if (ImGui::Button((ctx_lbl_1 + "##MiniEditText").c_str(), ImVec2(ctx_w_1, btn_h))) {
+                        mini_toolbar_blocks_canvas = true;
+                        mini_text_edit_open_ = !mini_text_edit_open_;
+                        if (mini_text_edit_open_) {
+                            const auto* tc = static_cast<const telestration::TextCalloutObject*>(selected_obj);
+                            std::snprintf(mini_text_edit_buf_, sizeof(mini_text_edit_buf_), "%s", tc->text.c_str());
+                            mini_text_edit_obj_id_ = selected_obj->id;
+                            mini_text_edit_focus_req_ = true;
+                        }
+                    }
+                    if (mini_text_edit_open_) {
+                        popAccentButton();
+                    }
+                }
+            }
+
+            // 3. Duplicate (Ctrl+D) & Delete (Del)
+            drawMiniDivider();
+            ImGui::SameLine(0.0f, 0.0f);
+            ImGui::SetCursorPosY(row_y);
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, 0.0f));
+            if (ImGui::Button((std::string(icons::kLayers) + "##MiniDup").c_str(), ImVec2(icon_btn_w, btn_h))) {
+                mini_toolbar_blocks_canvas = true;
+                trigger_duplicate = true;
+            }
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                ImGui::SetTooltip("%s (Ctrl+D)", i18n.tr("mini_toolbar.duplicate_tip").c_str());
+            }
+
+            ImGui::SameLine(0.0f, gap);
+            ImGui::SetCursorPosY(row_y);
+            const ImVec4 del_bg(pal.semantic_negative.x, pal.semantic_negative.y, pal.semantic_negative.z, 0.18f);
+            const ImVec4 del_hov(pal.semantic_negative.x, pal.semantic_negative.y, pal.semantic_negative.z, 0.34f);
+            ImGui::PushStyleColor(ImGuiCol_Button, del_bg);
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, del_hov);
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, pal.semantic_negative);
+            ImGui::PushStyleColor(ImGuiCol_Text, pal.semantic_negative);
+            if (ImGui::Button((std::string(icons::kX) + "##MiniDel").c_str(), ImVec2(icon_btn_w, btn_h))) {
+                mini_toolbar_blocks_canvas = true;
+                trigger_delete = true;
+            }
+            ImGui::PopStyleColor(4);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                ImGui::SetTooltip("%s (Del)", i18n.tr("mini_toolbar.delete_tip").c_str());
+            }
+            ImGui::PopStyleVar();
+        }
+        ImGui::EndChild();
+        ImGui::PopStyleVar(5);
+        ImGui::PopStyleColor(2);
+
+        // Inline TextCallout quick-edit strip directly beneath/above the mini-toolbar when active.
+        if (mini_text_edit_open_ &&
+            !trigger_delete &&
+            selected_obj->object_type == telestration::GraphicObjectType::TextCallout) {
+            const float edit_w = std::min(std::round(280.0f * s), std::max(160.0f, img_size.x - 16.0f));
+            const float edit_h = btn_h + pad_y * 2.0f;
+            const float ex = std::clamp(pill_x, min_px, std::max(min_px, img_min.x + img_size.x - edit_w - 8.0f));
+            float ey = pill_max.y + std::round(4.0f * s);
+            if (ey + edit_h > img_min.y + img_size.y - 8.0f) {
+                ey = std::max(img_min.y + 8.0f, pill_min.y - edit_h - std::round(4.0f * s));
+            }
+            if (mouse_pos.x >= ex && mouse_pos.x <= ex + edit_w &&
+                mouse_pos.y >= ey && mouse_pos.y <= ey + edit_h) {
+                mini_toolbar_blocks_canvas = true;
+            }
+
+            ImGui::SetCursorScreenPos(ImVec2(ex, ey));
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, pill_bg);
+            ImGui::PushStyleColor(ImGuiCol_Border, pal.accent);
+            ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, std::round(8.0f * s));
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(pad_x, pad_y));
+            if (ImGui::BeginChild(
+                    "##MiniTextCalloutEdit",
+                    ImVec2(edit_w, edit_h),
+                    ImGuiChildFlags_Border,
+                    ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+                if (ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) {
+                    mini_toolbar_blocks_canvas = true;
+                }
+                const float ok_w = std::round(56.0f * s);
+                ImGui::SetNextItemWidth(std::max(60.0f, edit_w - pad_x * 2.0f - ok_w - gap));
+                if (mini_text_edit_focus_req_) {
+                    ImGui::SetKeyboardFocusHere();
+                    mini_text_edit_focus_req_ = false;
+                }
+                const bool enter_pressed = ImGui::InputText(
+                    "##MiniCalloutInput",
+                    mini_text_edit_buf_,
+                    sizeof(mini_text_edit_buf_),
+                    ImGuiInputTextFlags_EnterReturnsTrue
+                );
+                ImGui::SameLine(0.0f, gap);
+                pushAccentButton(pal);
+                const bool ok_clicked = ImGui::Button(
+                    (i18n.tr("mini_toolbar.apply_text") + "##MiniTextOk").c_str(),
+                    ImVec2(ok_w, btn_h)
+                );
+                popAccentButton();
+
+                if (enter_pressed || ok_clicked) {
+                    mini_toolbar_blocks_canvas = true;
+                    const std::string new_txt(mini_text_edit_buf_);
+                    commitStyleOrGeomEdit([&](telestration::GraphicObject& obj) {
+                        static_cast<telestration::TextCalloutObject&>(obj).text = new_txt;
+                    });
+                    mini_text_edit_open_ = false;
+                } else if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+                    mini_text_edit_open_ = false;
+                }
+            }
+            ImGui::EndChild();
+            ImGui::PopStyleVar(2);
+            ImGui::PopStyleColor(2);
+        }
+
+        if (trigger_duplicate && tele.on_duplicate_object) {
+            tele.on_duplicate_object(target_obj_id);
+        } else if (trigger_delete && tele.on_delete_object) {
+            tele.on_delete_object(target_obj_id);
+            selected_obj = nullptr;
+        }
+    }
+
     // 5. Direct Canvas Manipulation (Handles / Select / Move / Multi-Click / Create / Context Menu).
-    if (mouse_in_img && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+    if (mouse_in_img && !mini_toolbar_blocks_canvas && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
         if (is_drafting_poly_) {
             cancelDraft();
         } else if (auto* hit = tele.scene_graph->hitTest(mouse_video_px, eval_ctx, current_time_ms_)) {
@@ -1908,7 +2360,7 @@ void ViewportCanvas::renderTelestrationOverlay(
         }
     }
 
-    if (mouse_in_img && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGui::IsPopupOpen("##CanvasObjCtxMenu")) {
+    if (mouse_in_img && !mini_toolbar_blocks_canvas && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGui::IsPopupOpen("##CanvasObjCtxMenu")) {
         if (tele.active_tool == DrawingTool::Select) {
             if (selected_obj != nullptr && hovered_handle_idx >= 0) {
                 pre_drag_obj_json_ = selected_obj->toJson();

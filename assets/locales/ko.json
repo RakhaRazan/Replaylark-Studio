@@ -931,5 +931,50 @@
     "report_logo_loaded": "리포트 표지용 클럽 로고가 로드되었습니다",
     "report_logo_removed": "클럽 로고가 제거되었습니다",
     "report_snapshot_updated": "리포트 항목 스냅샷이 업데이트되었습니다"
+  },
+  "command_palette": {
+    "title": "빠른 작업 및 클립",
+    "placeholder": "작업, 클립, 작업 공간 또는 설정 검색...",
+    "header_pill": "빠른 작업",
+    "menu_item": "빠른 작업",
+    "empty_results": "일치하는 작업이나 클립이 없습니다.",
+    "cat_clips": "태그된 클립",
+    "cat_workspaces": "작업 공간",
+    "cat_actions": "스튜디오 작업",
+    "cat_settings": "설정",
+    "act_split_clip": "클립 분할",
+    "act_stop_frame": "정지 프레임 추가",
+    "act_toggle_turf": "잔디 키잉 전환",
+    "hint_nav": "위/아래 이동  -  Enter 실행  -  Esc 닫기"
+  },
+  "mini_toolbar": {
+    "solid": "실선",
+    "dashed": "점선",
+    "straight": "직선",
+    "curved": "곡선",
+    "size_down": "크기 줄이기",
+    "size_up": "크기 키우기",
+    "opacity_cycle": "불투명도 순환 (25% / 45% / 65%)",
+    "fill_on": "채우기",
+    "outline_only": "윤곽선",
+    "edit_text": "텍스트 편집",
+    "duplicate_tip": "객체 복제",
+    "delete_tip": "객체 삭제",
+    "color_tip": "색상 적용",
+    "apply_text": "적용"
+  },
+  "pitch_mode": {
+    "mode_2d": "2D 오버레이",
+    "mode_3d": "3D 경기장",
+    "mode_track": "3D 추적",
+    "mode_2d_tip": "경기장 보정 없이 영상 위에 평면 그래픽을 바로 그립니다.",
+    "mode_3d_tip": "잔디 원근감에 맞춰 그래픽을 투영하고 선수 발 아래에 배치합니다.",
+    "mode_track_tip": "움직이는 선수와 카메라 패닝에 맞춰 3D 그래픽을 자동 고정합니다.",
+    "not_calibrated": "경기장이 아직 보정되지 않음",
+    "auto_calibrate": "자동 보정",
+    "manual_4pt": "수동 4점 보정",
+    "calibrated": "보정됨",
+    "recalibrate_tip": "경기장이 보정되었습니다. 클릭하여 다시 보정할 수 있습니다.",
+    "manual_progress": "일치하는 경기장 모서리 클릭"
   }
 }

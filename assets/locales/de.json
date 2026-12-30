@@ -931,5 +931,50 @@
     "report_logo_loaded": "Vereinslogo für Deckblatt geladen",
     "report_logo_removed": "Vereinslogo entfernt",
     "report_snapshot_updated": "Berichts-Schnappschuss aktualisiert"
+  },
+  "command_palette": {
+    "title": "Schnellaktionen & Clips",
+    "placeholder": "Aktionen, Clips, Bereiche oder Einstellungen suchen...",
+    "header_pill": "Schnellaktionen",
+    "menu_item": "Schnellaktionen",
+    "empty_results": "Keine passenden Aktionen oder Clips.",
+    "cat_clips": "MARKIERTE CLIPS",
+    "cat_workspaces": "ARBEITSBEREICHE",
+    "cat_actions": "STUDIO-AKTIONEN",
+    "cat_settings": "EINSTELLUNGEN",
+    "act_split_clip": "Clip teilen",
+    "act_stop_frame": "Standbild einfuegen",
+    "act_toggle_turf": "Rasen-Keying umschalten",
+    "hint_nav": "Hoch/Runter navigieren  -  Enter ausfuehren  -  Esc schliessen"
+  },
+  "mini_toolbar": {
+    "solid": "Durchgehend",
+    "dashed": "Gestrichelt",
+    "straight": "Gerade",
+    "curved": "Gebogen",
+    "size_down": "Groesse verringern",
+    "size_up": "Groesse erhoehen",
+    "opacity_cycle": "Deckkraft wechseln (25% / 45% / 65%)",
+    "fill_on": "Fuellung",
+    "outline_only": "Kontur",
+    "edit_text": "Text bearbeiten",
+    "duplicate_tip": "Objekt duplizieren",
+    "delete_tip": "Objekt loeschen",
+    "color_tip": "Farbe anwenden",
+    "apply_text": "OK"
+  },
+  "pitch_mode": {
+    "mode_2d": "2D-Overlay",
+    "mode_3d": "3D-Spielfeld",
+    "mode_track": "3D-Tracking",
+    "mode_2d_tip": "Flache Grafiken direkt ueber das Video zeichnen - ohne Spielfeldkalibrierung.",
+    "mode_3d_tip": "Grafiken perspektivisch auf den Rasen projizieren und hinter Spielern einblenden.",
+    "mode_track_tip": "3D-Grafiken automatisch an bewegten Spielern und Kameraschwenks verankern.",
+    "not_calibrated": "Spielfeld noch nicht kalibriert",
+    "auto_calibrate": "Auto-Kalibrierung",
+    "manual_4pt": "4-Punkt Manuell",
+    "calibrated": "Kalibriert",
+    "recalibrate_tip": "Spielfeld ist kalibriert. Klicken zum Nachjustieren.",
+    "manual_progress": "Passende Spielfeldecken anklicken"
   }
 }

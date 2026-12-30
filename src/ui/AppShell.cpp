@@ -777,6 +777,12 @@ bool AppShell::renderOneFrame() {
     );
 
     presentDualScreenFrame();
+    if (command_palette_.isOpen()) {
+        command_palette_.render(theme_, *i18n_, buildCommandPaletteItems());
+    } else {
+        static const std::vector<CommandPaletteItem> kEmptyPaletteItems;
+        command_palette_.render(theme_, *i18n_, kEmptyPaletteItems);
+    }
     renderToastOverlay(w, h);
 
     ImGui::Render();
@@ -944,13 +950,15 @@ void AppShell::renderTopBar(float width) {
                 if (i > 0) total_tabs_w += tab_gap;
             }
 
-            // RIGHT: Dual-Screen & Settings buttons with >= 14 px horizontal inset
+            // RIGHT: Quick Actions (Ctrl+K) pill + Dual-Screen & Settings buttons with >= 14 px horizontal inset
+            const std::string cmd_txt = i18n_->tr("command_palette.header_pill") + "  Ctrl+K";
             const std::string dual_txt = std::string(icons::kMonitor) + "  " + i18n_->tr("toolbar.dual_screen");
             const std::string set_txt = std::string(icons::kSettings) + "  " + i18n_->tr("toolbar.settings");
+            const float cmd_w = ImGui::CalcTextSize(cmd_txt.c_str()).x + m.sp_24;
             const float dual_w = ImGui::CalcTextSize(dual_txt.c_str()).x + m.sp_24;
             const float set_w = ImGui::CalcTextSize(set_txt.c_str()).x + m.sp_24;
             const float right_gap = m.sp_8;
-            const float right_total_w = dual_w + right_gap + set_w;
+            const float right_total_w = cmd_w + right_gap + dual_w + right_gap + set_w;
             const float right_start_x = width - inset_x - right_total_w;
 
             const float seg_track_x = std::clamp(
@@ -1017,6 +1025,21 @@ void AppShell::renderTopBar(float width) {
 
             // Right buttons locked to exact ctrl_y with clean borders
             ImGui::SetCursorPos(ImVec2(right_start_x, ctrl_y));
+            ImGui::PushStyleColor(ImGuiCol_Button, pal.bg_app);
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal.bg_control_hover);
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, pal.bg_control);
+            ImGui::PushStyleColor(ImGuiCol_Border, pal.border);
+            ImGui::PushStyleColor(ImGuiCol_Text, pal.text_secondary);
+            if (ImGui::Button((cmd_txt + "##TopCmdPalette").c_str(), ImVec2(cmd_w, ctrl_h))) {
+                command_palette_.open();
+            }
+            ImGui::PopStyleColor(5);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                ImGui::SetTooltip("%s (Ctrl+K)", i18n_->tr("command_palette.title").c_str());
+            }
+
+            const float dual_x = right_start_x + cmd_w + right_gap;
+            ImGui::SetCursorPos(ImVec2(dual_x, ctrl_y));
             if (dual_screen_active_) {
                 pushAccentButton(pal);
                 ImGui::PushStyleColor(ImGuiCol_Border, pal.accent);
@@ -1046,7 +1069,7 @@ void AppShell::renderTopBar(float width) {
                 }
             }
 
-            ImGui::SetCursorPos(ImVec2(right_start_x + dual_w + right_gap, ctrl_y));
+            ImGui::SetCursorPos(ImVec2(dual_x + dual_w + right_gap, ctrl_y));
             ImGui::PushStyleColor(ImGuiCol_Button, pal.bg_card);
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal.bg_control_hover);
             ImGui::PushStyleColor(ImGuiCol_Border, pal.border);
@@ -1264,6 +1287,9 @@ void AppShell::renderTopBar(float width) {
         ImGui::SetNextWindowSizeConstraints(ImVec2(std::round(175.0f * s), 0.0f), ImVec2(FLT_MAX, FLT_MAX));
         Ui::PushPopupStyle(theme_);
         if (ImGui::BeginPopup("##PopupHelp")) {
+            if (ImGui::MenuItem((i18n_->tr("command_palette.menu_item") + "...").c_str(), "Ctrl+K")) {
+                command_palette_.open();
+            }
             if (ImGui::MenuItem((i18n_->tr("menus.help_quick_start") + "...").c_str())) {
                 g_quick_start_modal.open(g_hide_quick_start_pref);
             }
@@ -1496,10 +1522,13 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
         const float insp_w = m.right_panel_w;
         const float vp_w = std::max(260.0f, avail.x - rail_w - insp_w - kGap * 2.0f);
 
-        // Keyboard tool shortcuts (V/Esc = Select, 1..8 = Drawing Tools, Delete/Backspace = Delete selected graphic).
-        // Note: Global Ctrl+Z / Ctrl+Y / Ctrl+S / F11 are handled once in handleTaggingHotkeys().
-        if (!ImGui::GetIO().WantTextInput && !settings_modal_.isOpen() && !render_export_dialog_.isOpen()) {
+        // Keyboard tool shortcuts (V/Esc = Select, 1..8 = Drawing Tools, Ctrl+D = Duplicate, Delete/Backspace = Delete selected graphic).
+        // Note: Global Ctrl+Z / Ctrl+Y / Ctrl+S / Ctrl+K / F11 are handled once in handleTaggingHotkeys().
+        if (!ImGui::GetIO().WantTextInput && !settings_modal_.isOpen() && !render_export_dialog_.isOpen() && !command_palette_.isOpen()) {
             const ImGuiIO& eio = ImGui::GetIO();
+            if (eio.KeyCtrl && !eio.KeyAlt && ImGui::IsKeyPressed(ImGuiKey_D, false) && !selected_editor_obj_id_.empty()) {
+                duplicateEditorObjectCommand(selected_editor_obj_id_);
+            }
             if (!eio.KeyCtrl && !eio.KeyAlt) {
                 if (ImGui::IsKeyPressed(ImGuiKey_V, false)) {
                     viewport_.cancelDraft();
@@ -1598,6 +1627,7 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
         ImGui::BeginChild("##EditorCanvas", ImVec2(vp_w, top_h), ImGuiChildFlags_Border);
         {
             const int64_t clip_dur_ms = viewport_.hasVideo() ? viewport_.durationMs() : 0;
+            renderEditorViewportModeHeader(ImGui::GetContentRegionAvail().x);
             if (drawing_toolbar_.shouldShowLongClipBanner(editor_scene_graph_.scene().mode, clip_dur_ms)) {
                 const float tip_bar_h = std::max(
                     std::round(34.0f * theme_.dpiScale()),
@@ -1928,7 +1958,7 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
                 theme_,
                 *i18n_,
                 tl_cb,
-                !settings_modal_.isOpen() && !render_export_dialog_.isOpen(),
+                !settings_modal_.isOpen() && !render_export_dialog_.isOpen() && !command_palette_.isOpen(),
                 &editor_scene_graph_,
                 &selected_editor_obj_id_,
                 viewport_.hasVideo()
@@ -2356,14 +2386,26 @@ void AppShell::presentDualScreenFrame() {
 
 void AppShell::handleTaggingHotkeys() {
     const ImGuiIO& io = ImGui::GetIO();
-    const bool modal_open =
+    const bool other_modal_open =
         settings_modal_.isOpen() ||
         g_quick_start_modal.isOpen() ||
         new_project_modal_open_ ||
         relink_modal_open_ ||
         about_modal_open_ ||
         render_export_dialog_.isOpen() ||
-        ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+        (!command_palette_.isOpen() && ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId));
+
+    // Global Ctrl+K Quick Action & Clip Palette toggle.
+    if (io.KeyCtrl && !io.KeyAlt && ImGui::IsKeyPressed(ImGuiKey_K, false)) {
+        if (command_palette_.isOpen()) {
+            command_palette_.close();
+        } else if (!other_modal_open) {
+            command_palette_.open();
+        }
+        return;
+    }
+
+    const bool modal_open = other_modal_open || command_palette_.isOpen();
 
     // Global F11 Dual-Screen Presenter toggle & Ctrl+, Studio Settings shortcut.
     if (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_F11, false)) {
@@ -3984,6 +4026,514 @@ void AppShell::attachToolToDetectedPlayer(const vision::TrackedObject& det) {
             persistEditorScene();
         }
     }
+}
+
+void AppShell::renderEditorViewportModeHeader(float avail_w) {
+    const ThemePalette& pal = theme_.palette();
+    const UiMetrics& m = theme_.metrics();
+    const float s = theme_.dpiScale();
+
+    telestration::DrawMode& active_mode = editor_scene_graph_.scene().mode;
+    const int64_t clip_dur_ms = viewport_.hasVideo() ? viewport_.durationMs() : 0;
+
+    struct ModeSeg {
+        telestration::DrawMode mode;
+        const char* label_key;
+        const char* id_suffix;
+        const char* tip_key;
+    };
+    static constexpr std::array<ModeSeg, 3> kModeSegs = {{
+        {telestration::DrawMode::Static,    "pitch_mode.mode_2d",    "###mode_2d",    "pitch_mode.mode_2d_tip"},
+        {telestration::DrawMode::Hybrid3D,  "pitch_mode.mode_3d",    "###mode_3d",    "pitch_mode.mode_3d_tip"},
+        {telestration::DrawMode::Dynamic3D, "pitch_mode.mode_track", "###mode_track", "pitch_mode.mode_track_tip"}
+    }};
+
+    const float seg_pad = 3.0f;
+    const float seg_gap = 3.0f;
+    const float btn_pad_x = std::round(12.0f * s);
+    const float track_h = std::max(std::round(30.0f * s), std::ceil(ImGui::GetTextLineHeight() + 12.0f));
+    const float btn_h = std::max(22.0f, track_h - seg_pad * 2.0f);
+    const float btn_pad_y = std::max(1.0f, std::floor((btn_h - ImGui::GetTextLineHeight()) * 0.5f));
+
+    std::array<std::string, 3> seg_labels;
+    std::array<float, 3> seg_widths{};
+    float track_w = seg_pad * 2.0f;
+    for (size_t i = 0; i < 3; ++i) {
+        seg_labels[i] = i18n_->tr(kModeSegs[i].label_key);
+        seg_widths[i] = ImGui::CalcTextSize(seg_labels[i].c_str()).x + btn_pad_x * 2.0f;
+        track_w += seg_widths[i];
+        if (i > 0) {
+            track_w += seg_gap;
+        }
+    }
+
+    const float start_x = ImGui::GetCursorPosX() + std::max(0.0f, (avail_w - track_w) * 0.5f);
+    const float start_y = ImGui::GetCursorPosY();
+    ImGui::SetCursorPos(ImVec2(start_x, start_y));
+    const ImVec2 track_screen = ImGui::GetCursorScreenPos();
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(
+        track_screen,
+        ImVec2(track_screen.x + track_w, track_screen.y + track_h),
+        ThemePalette::toU32(pal.bg_panel),
+        m.radius_panel
+    );
+    dl->AddRect(
+        track_screen,
+        ImVec2(track_screen.x + track_w, track_screen.y + track_h),
+        ThemePalette::toU32(pal.border),
+        m.radius_panel,
+        0,
+        1.0f
+    );
+
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(btn_pad_x, btn_pad_y));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, std::max(4.0f, m.radius_control - 1.0f));
+
+    float cur_x = start_x + seg_pad;
+    for (size_t i = 0; i < 3; ++i) {
+        const bool is_active = (active_mode == kModeSegs[i].mode);
+        ImGui::SetCursorPos(ImVec2(cur_x, start_y + seg_pad));
+        if (is_active) {
+            pushAccentButton(pal);
+            ImGui::PushStyleColor(ImGuiCol_Border, pal.accent);
+        } else {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal.bg_control_hover);
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, pal.bg_control);
+            ImGui::PushStyleColor(ImGuiCol_Text, pal.text_secondary);
+            ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+        }
+
+        const std::string btn_id = seg_labels[i] + kModeSegs[i].id_suffix;
+        if (ImGui::Button(btn_id.c_str(), ImVec2(seg_widths[i], btn_h))) {
+            if (active_mode != kModeSegs[i].mode) {
+                active_mode = kModeSegs[i].mode;
+                draw_mode_idx_ = static_cast<int>(active_mode);
+                if (active_mode == telestration::DrawMode::Dynamic3D &&
+                    clip_dur_ms > DrawingToolbar::kLongClipWarningMs) {
+                    drawing_toolbar_.resetLongClipBanner();
+                }
+                persistEditorScene();
+                showToast(i18n_->tr("toasts.draw_mode_changed") + ": " + seg_labels[i], ToastKind::Info);
+            }
+        }
+
+        if (is_active) {
+            ImGui::PopStyleColor();
+            popAccentButton();
+        } else {
+            ImGui::PopStyleColor(5);
+        }
+
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+            ImGui::BeginTooltip();
+            ImGui::PushTextWrapPos(std::round(280.0f * s));
+            ImGui::TextColored(pal.text_primary, "%s", seg_labels[i].c_str());
+            ImGui::TextColored(pal.text_secondary, "%s", i18n_->tr(kModeSegs[i].tip_key).c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::EndTooltip();
+        }
+        cur_x += seg_widths[i] + seg_gap;
+    }
+
+    ImGui::PopStyleVar(2);
+    ImGui::SetCursorPosY(start_y + track_h + m.sp_4);
+
+    // Inline Guided Auto-Calibration Strip (for 3D Pitch / 3D Tracked when a video is loaded)
+    const bool needs_pitch_3d =
+        viewport_.hasVideo() &&
+        (active_mode == telestration::DrawMode::Hybrid3D ||
+         active_mode == telestration::DrawMode::Dynamic3D);
+    if (!needs_pitch_3d) {
+        return;
+    }
+
+    const float strip_btn_h = std::round(22.0f * s);
+    const float strip_pad_x = std::round(8.0f * s);
+    const float strip_pad_y = std::round(3.0f * s);
+    const float strip_gap = std::round(6.0f * s);
+    const float strip_h = strip_btn_h + strip_pad_y * 2.0f;
+    const float small_btn_pad_x = std::round(8.0f * s);
+    const float small_btn_pad_y = std::max(1.0f, std::floor((strip_btn_h - ImGui::GetTextLineHeight()) * 0.5f));
+
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(small_btn_pad_x, small_btn_pad_y));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, std::max(4.0f, m.radius_control - 1.0f));
+
+    if (!has_editor_homography_) {
+        const std::string status_txt = is_calibrating_pitch_
+            ? (i18n_->tr("pitch_mode.manual_progress") + " (" + std::to_string(calib_points_.size()) + "/4)")
+            : i18n_->tr("pitch_mode.not_calibrated");
+        const std::string auto_lbl = i18n_->tr("pitch_mode.auto_calibrate");
+        const std::string manual_lbl = is_calibrating_pitch_
+            ? i18n_->tr("telestration.done")
+            : i18n_->tr("pitch_mode.manual_4pt");
+
+        const float dot_w = std::round(10.0f * s);
+        const float status_w = ImGui::CalcTextSize(status_txt.c_str()).x;
+        const float auto_w = ImGui::CalcTextSize(auto_lbl.c_str()).x + small_btn_pad_x * 2.0f;
+        const float manual_w = ImGui::CalcTextSize(manual_lbl.c_str()).x + small_btn_pad_x * 2.0f;
+        const float pill_w = std::min(
+            avail_w,
+            strip_pad_x * 2.0f + dot_w + strip_gap + status_w + strip_gap + auto_w + strip_gap + manual_w
+        );
+
+        const float px = ImGui::GetCursorPosX() + std::max(0.0f, (avail_w - pill_w) * 0.5f);
+        const float py = ImGui::GetCursorPosY();
+        ImGui::SetCursorPos(ImVec2(px, py));
+        const ImVec2 pscreen = ImGui::GetCursorScreenPos();
+
+        const ImVec4 bg_col(pal.bg_panel.x, pal.bg_panel.y, pal.bg_panel.z, 0.94f);
+        const ImVec4 border_col = is_calibrating_pitch_ ? pal.accent : pal.warning;
+        dl->AddRectFilled(
+            pscreen,
+            ImVec2(pscreen.x + pill_w, pscreen.y + strip_h),
+            ThemePalette::toU32(bg_col),
+            m.radius_control
+        );
+        dl->AddRect(
+            pscreen,
+            ImVec2(pscreen.x + pill_w, pscreen.y + strip_h),
+            ThemePalette::toU32(ImVec4(border_col.x, border_col.y, border_col.z, 0.55f)),
+            m.radius_control,
+            0,
+            1.0f
+        );
+
+        // Status indicator dot
+        dl->AddCircleFilled(
+            ImVec2(pscreen.x + strip_pad_x + dot_w * 0.4f, pscreen.y + strip_h * 0.5f),
+            3.5f * s,
+            ThemePalette::toU32(border_col),
+            16
+        );
+
+        float cx = px + strip_pad_x + dot_w + strip_gap;
+        ImGui::SetCursorPos(ImVec2(cx, py + (strip_h - ImGui::GetTextLineHeight()) * 0.5f));
+        ImGui::TextColored(pal.text_primary, "%s", status_txt.c_str());
+        cx += status_w + strip_gap;
+
+        ImGui::SetCursorPos(ImVec2(cx, py + strip_pad_y));
+        pushAccentButton(pal);
+        if (ImGui::Button((auto_lbl + "##InlineAutoCalib").c_str(), ImVec2(auto_w, strip_btn_h))) {
+            autoDetectEditorPitch();
+        }
+        popAccentButton();
+        cx += auto_w + strip_gap;
+
+        ImGui::SetCursorPos(ImVec2(cx, py + strip_pad_y));
+        ImGui::PushStyleColor(ImGuiCol_Button, pal.bg_control);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal.bg_control_hover);
+        ImGui::PushStyleColor(ImGuiCol_Border, pal.border);
+        if (ImGui::Button((manual_lbl + "##InlineManualCalib").c_str(), ImVec2(manual_w, strip_btn_h))) {
+            is_calibrating_pitch_ = !is_calibrating_pitch_;
+            if (is_calibrating_pitch_) {
+                active_tool_ = DrawingTool::Select;
+                showToast(i18n_->tr("toasts.pitch_calib_started"), ToastKind::Info);
+            } else {
+                showToast(i18n_->tr("toasts.pitch_calib_done"), ToastKind::Info);
+            }
+        }
+        ImGui::PopStyleColor(3);
+
+        ImGui::SetCursorPosY(py + strip_h + m.sp_4);
+    } else {
+        // Calibrated: collapse into tiny subtle green Calibrated check pill + 1-click Turf Keying toggle pill.
+        const std::string cal_lbl = i18n_->tr("pitch_mode.calibrated");
+        const std::string turf_lbl = std::string(icons::kLayers) + " " + i18n_->tr("toolbar.turf_keying");
+        const float chk_w = std::round(14.0f * s);
+        const float cal_w = chk_w + ImGui::CalcTextSize(cal_lbl.c_str()).x + small_btn_pad_x * 2.0f;
+        const float turf_w = ImGui::CalcTextSize(turf_lbl.c_str()).x + small_btn_pad_x * 2.0f;
+        const float total_w = cal_w + strip_gap + turf_w;
+
+        const float px = ImGui::GetCursorPosX() + std::max(0.0f, (avail_w - total_w) * 0.5f);
+        const float py = ImGui::GetCursorPosY();
+        ImGui::SetCursorPos(ImVec2(px, py));
+        const ImVec2 cal_screen = ImGui::GetCursorScreenPos();
+
+        const ImVec4 pos_bg(pal.semantic_positive.x, pal.semantic_positive.y, pal.semantic_positive.z, 0.14f);
+        const ImVec4 pos_hov(pal.semantic_positive.x, pal.semantic_positive.y, pal.semantic_positive.z, 0.24f);
+        ImGui::PushStyleColor(ImGuiCol_Button, pos_bg);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pos_hov);
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, pos_hov);
+        ImGui::PushStyleColor(ImGuiCol_Border, pal.semantic_positive);
+        ImGui::PushStyleColor(ImGuiCol_Text, pal.semantic_positive);
+        if (ImGui::Button("##InlineCalibCheckPill", ImVec2(cal_w, strip_btn_h))) {
+            is_calibrating_pitch_ = !is_calibrating_pitch_;
+            if (is_calibrating_pitch_) {
+                active_tool_ = DrawingTool::Select;
+                showToast(i18n_->tr("toasts.pitch_calib_started"), ToastKind::Info);
+            }
+        }
+        ImGui::PopStyleColor(5);
+
+        // Draw crisp vector checkmark + label inside the green pill
+        const float cy = cal_screen.y + strip_btn_h * 0.5f;
+        const float cx0 = cal_screen.x + small_btn_pad_x;
+        const ImU32 pos_u32 = ThemePalette::toU32(pal.semantic_positive);
+        dl->AddLine(ImVec2(cx0, cy), ImVec2(cx0 + 3.5f * s, cy + 3.5f * s), pos_u32, 1.8f);
+        dl->AddLine(ImVec2(cx0 + 3.5f * s, cy + 3.5f * s), ImVec2(cx0 + 9.5f * s, cy - 3.5f * s), pos_u32, 1.8f);
+        dl->AddText(
+            ImVec2(cx0 + chk_w, cal_screen.y + (strip_btn_h - ImGui::GetTextLineHeight()) * 0.5f),
+            pos_u32,
+            cal_lbl.c_str()
+        );
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+            ImGui::SetTooltip("%s", i18n_->tr("pitch_mode.recalibrate_tip").c_str());
+        }
+
+        // Quick 1-click Turf Keying toggle pill right beside it
+        ImGui::SetCursorPos(ImVec2(px + cal_w + strip_gap, py));
+        bool& turf_on = editor_scene_graph_.scene().turf_key_enabled;
+        if (turf_on) {
+            ImGui::PushStyleColor(ImGuiCol_Button, pal.accent_subtle);
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal.bg_control_hover);
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, pal.bg_control);
+            ImGui::PushStyleColor(ImGuiCol_Border, pal.accent);
+            ImGui::PushStyleColor(ImGuiCol_Text, pal.accent);
+        } else {
+            ImGui::PushStyleColor(ImGuiCol_Button, pal.bg_panel);
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal.bg_control_hover);
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, pal.bg_control);
+            ImGui::PushStyleColor(ImGuiCol_Border, pal.border);
+            ImGui::PushStyleColor(ImGuiCol_Text, pal.text_secondary);
+        }
+        if (ImGui::Button((turf_lbl + "##InlineTurfKeyPill").c_str(), ImVec2(turf_w, strip_btn_h))) {
+            turf_on = !turf_on;
+            persistEditorScene();
+            showToast(
+                i18n_->tr(turf_on ? "toasts.turf_keying_on" : "toasts.turf_keying_off"),
+                ToastKind::Info
+            );
+        }
+        ImGui::PopStyleColor(5);
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+            ImGui::SetTooltip("%s", i18n_->tr("telestration.turf_keying_tooltip").c_str());
+        }
+
+        ImGui::SetCursorPosY(py + strip_btn_h + m.sp_4);
+    }
+
+    ImGui::PopStyleVar(2);
+}
+
+std::vector<CommandPaletteItem> AppShell::buildCommandPaletteItems() {
+    std::vector<CommandPaletteItem> items;
+    if (i18n_ == nullptr) {
+        return items;
+    }
+
+    // 1. Tagged Clips (shown in palette when query >= 1 char and a project has clips)
+    if (clip_manager_ && !clip_manager_->clips().empty()) {
+        const double fps = viewport_.hasVideo() ? viewport_.videoFps() : 30.0;
+        for (const auto& clip : clip_manager_->clips()) {
+            CommandPaletteItem it;
+            it.category = PaletteCategory::Clips;
+            it.id = "clip_" + clip.id;
+            it.title = clip.label.empty() ? clip.id : clip.label;
+            std::string sub = clip.group_name;
+            if (!clip.player_label.empty()) {
+                if (!sub.empty()) sub += " - ";
+                sub += clip.player_label;
+            }
+            if (!sub.empty()) sub += "  ";
+            sub += "[" + ViewportCanvas::formatTimecodeFf(clip.in_ms, fps) + "]";
+            it.subtitle = std::move(sub);
+
+            std::string extra = clip.notes;
+            for (const auto& tg : clip.custom_tags) {
+                extra += " " + tg;
+            }
+            it.search_text = std::move(extra);
+            it.icon = icons::kTag;
+            it.enabled = true;
+            const std::string cid = clip.id;
+            const TimecodeMs clip_in = clip.in_ms;
+            it.on_execute = [this, cid, clip_in]() {
+                if (active_tab_ != WorkspaceTab::Tagging && active_tab_ != WorkspaceTab::VideoEditor) {
+                    active_tab_ = WorkspaceTab::Tagging;
+                }
+                if (clip_manager_) {
+                    clip_manager_->selectClip(cid, false);
+                }
+                if (viewport_.hasVideo()) {
+                    viewport_.seekToTimeMs(clip_in);
+                }
+            };
+            items.push_back(std::move(it));
+        }
+    }
+
+    // 2. Workspaces
+    {
+        auto addWs = [&](const char* id, const char* key, const char* icon, const char* sc, WorkspaceTab tab) {
+            CommandPaletteItem it;
+            it.category = PaletteCategory::Workspaces;
+            it.id = id;
+            it.title = i18n_->tr(key);
+            it.icon = icon;
+            it.shortcut = sc;
+            it.on_execute = [this, tab]() { active_tab_ = tab; };
+            items.push_back(std::move(it));
+        };
+        addWs("ws_tagging", "workspaces.tagging", icons::kTag,          "Ctrl+1", WorkspaceTab::Tagging);
+        addWs("ws_editor",  "workspaces.editor",  icons::kClapperboard, "Ctrl+2", WorkspaceTab::VideoEditor);
+        addWs("ws_board2d", "workspaces.board2d", icons::kLayoutGrid,   "Ctrl+3", WorkspaceTab::Board2D);
+        addWs("ws_report",  "workspaces.report",  icons::kFileText,     "Ctrl+4", WorkspaceTab::PdfReport);
+    }
+
+    // 3. Studio Actions
+    {
+        auto addAct = [&](const char* id, std::string title, const char* icon, const char* sc, bool enabled, std::function<void()> fn) {
+            CommandPaletteItem it;
+            it.category = PaletteCategory::Actions;
+            it.id = id;
+            it.title = std::move(title);
+            it.icon = icon;
+            it.shortcut = sc;
+            it.enabled = enabled;
+            it.on_execute = std::move(fn);
+            items.push_back(std::move(it));
+        };
+
+        addAct("act_new_proj", i18n_->tr("menus.file_new_project"), icons::kFileText, "", true, [this]() {
+            new_project_modal_open_ = true;
+            new_project_popup_req_ = true;
+            np_error_msg_.clear();
+        });
+        addAct("act_open_proj", i18n_->tr("menus.file_open_project"), icons::kUpload, "", true, [this]() {
+            promptOpenProjectDialog();
+        });
+        addAct("act_import_vid", i18n_->tr("menus.file_import_video"), icons::kFilm, "", true, [this]() {
+            promptOpenVideoDialog();
+        });
+        addAct("act_save", i18n_->tr("menus.file_save_project"), icons::kFileText, "Ctrl+S",
+               project_db_.isOpen() || settings_mgr_ != nullptr, [this]() {
+            saveActiveProjectAndSettings();
+        });
+
+        const bool has_video_strip = sequenceHasTrack0Video(editor_sequence_);
+        addAct("act_split_clip", i18n_->tr("command_palette.act_split_clip"), icons::kClapperboard, "S", has_video_strip, [this]() {
+            active_tab_ = WorkspaceTab::VideoEditor;
+            const TimecodeMs ph = timeline_panel_.playheadMs();
+            std::string target_id = timeline_panel_.selectedStripId();
+            if (target_id.empty()) {
+                for (const auto* st : editor_sequence_.stripsAtTime(ph)) {
+                    if (st->type == timeline::StripType::Video) {
+                        target_id = st->id;
+                        break;
+                    }
+                }
+            }
+            if (!target_id.empty()) {
+                timeline::TimelineOperations ops(editor_sequence_, command_stack_, project_db_.isOpen() ? &project_db_ : nullptr);
+                const auto res = ops.splitStripAt(target_id, ph);
+                if (res.ok()) {
+                    timeline_panel_.setSelectedStripId(res.value().right_strip_id);
+                    showToast(i18n_->tr("command_palette.act_split_clip"), ToastKind::Success, true);
+                } else {
+                    showToast(res.error().message, ToastKind::Warning);
+                }
+            }
+        });
+        addAct("act_stop_frame", i18n_->tr("command_palette.act_stop_frame"), icons::kPause, "F", has_video_strip, [this]() {
+            active_tab_ = WorkspaceTab::VideoEditor;
+            const TimecodeMs ph = timeline_panel_.playheadMs();
+            std::string target_id = timeline_panel_.selectedStripId();
+            if (target_id.empty()) {
+                for (const auto* st : editor_sequence_.stripsAtTime(ph)) {
+                    if (st->type == timeline::StripType::Video) {
+                        target_id = st->id;
+                        break;
+                    }
+                }
+            }
+            if (!target_id.empty()) {
+                timeline::TimelineOperations ops(editor_sequence_, command_stack_, project_db_.isOpen() ? &project_db_ : nullptr);
+                const auto res = ops.addStopFrame(target_id, ph, 1000);
+                if (res.ok()) {
+                    showToast(i18n_->tr("toolbar.stop_frame"), ToastKind::Success, true);
+                } else {
+                    showToast(res.error().message, ToastKind::Warning);
+                }
+            }
+        });
+        addAct("act_calib_pitch", i18n_->tr("telestration.calibrate_pitch"), icons::kCrosshair, "", viewport_.hasVideo(), [this]() {
+            active_tab_ = WorkspaceTab::VideoEditor;
+            is_calibrating_pitch_ = true;
+            active_tool_ = DrawingTool::Select;
+            showToast(i18n_->tr("toasts.pitch_calib_started"), ToastKind::Info);
+        });
+        addAct("act_turf_key", i18n_->tr("command_palette.act_toggle_turf"), icons::kLayers, "", viewport_.hasVideo(), [this]() {
+            bool& on = editor_scene_graph_.scene().turf_key_enabled;
+            on = !on;
+            persistEditorScene();
+            showToast(i18n_->tr(on ? "toasts.turf_keying_on" : "toasts.turf_keying_off"), ToastKind::Info);
+        });
+        addAct("act_dual_screen", i18n_->tr("menus.view_dual_screen"), icons::kMonitor, "F11", true, [this]() {
+            (void)toggleDualScreenPresenter();
+        });
+        addAct("act_export_mp4", i18n_->tr("menus.file_export_video"), icons::kFilm, "", !editor_sequence_.strips().empty(), [this]() {
+            render_export_dialog_.openForMontage(active_project_dir_.empty() ? paths_->projectsDir() : active_project_dir_);
+        });
+        addAct("act_export_png", i18n_->tr("menus.file_export_still"), icons::kFilm, "",
+               !editor_sequence_.strips().empty() || viewport_.hasVideo(), [this]() {
+            if (editor_sequence_.strips().empty() && viewport_.hasVideo()) {
+                ensureFullVideoOnTrack0(
+                    editor_sequence_,
+                    editor_scene_graph_,
+                    timeline_panel_,
+                    viewport_,
+                    active_project_media_id_,
+                    project_db_.isOpen() ? &project_db_ : nullptr,
+                    true
+                );
+            }
+            render_export_dialog_.openForStillFrame(
+                editor_sequence_.strips().empty() ? viewport_.currentTimeMs() : timeline_panel_.playheadMs(),
+                active_project_dir_.empty() ? paths_->projectsDir() : active_project_dir_
+            );
+        });
+        addAct("act_settings", i18n_->tr("menus.file_settings"), icons::kSettings, "Ctrl+,", true, [this]() {
+            settings_modal_.open();
+        });
+        addAct("act_quick_start", i18n_->tr("menus.help_quick_start"), icons::kFileText, "", true, [this]() {
+            g_quick_start_modal.open(g_hide_quick_start_pref);
+        });
+    }
+
+    // 4. Settings Tabs
+    {
+        struct SetTabDef {
+            const char* id;
+            const char* key;
+            int tab_idx;
+        };
+        static constexpr std::array<SetTabDef, 7> kSetTabs = {{
+            {"set_appearance",  "settings.tabs.appearance",  0},
+            {"set_language",    "settings.tabs.language",    1},
+            {"set_hardware",    "settings.tabs.hardware",    2},
+            {"set_tracking",    "settings.tabs.tracking",    3},
+            {"set_shortcuts",   "settings.tabs.shortcuts",   4},
+            {"set_storage",     "settings.tabs.storage",     5},
+            {"set_diagnostics", "settings.tabs.diagnostics", 6}
+        }};
+        const std::string settings_prefix = i18n_->tr("toolbar.settings");
+        for (const auto& st : kSetTabs) {
+            CommandPaletteItem it;
+            it.category = PaletteCategory::Settings;
+            it.id = st.id;
+            it.title = i18n_->tr(st.key);
+            it.subtitle = settings_prefix;
+            it.icon = icons::kSettings;
+            const int tab_idx = st.tab_idx;
+            it.on_execute = [this, tab_idx]() { openSettingsTab(tab_idx); };
+            items.push_back(std::move(it));
+        }
+    }
+
+    return items;
 }
 
 } // namespace replaylark

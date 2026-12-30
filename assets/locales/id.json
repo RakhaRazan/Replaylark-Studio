@@ -931,5 +931,50 @@
     "report_logo_loaded": "Logo klub dimuat untuk sampul laporan",
     "report_logo_removed": "Logo klub dihapus",
     "report_snapshot_updated": "Snapshot item laporan diperbarui"
+  },
+  "command_palette": {
+    "title": "Aksi Cepat & Klip",
+    "placeholder": "Cari aksi, klip, ruang kerja, atau pengaturan...",
+    "header_pill": "Aksi Cepat",
+    "menu_item": "Aksi Cepat",
+    "empty_results": "Tidak ada aksi atau klip yang cocok.",
+    "cat_clips": "KLIP TERTANDAI",
+    "cat_workspaces": "RUANG KERJA",
+    "cat_actions": "AKSI STUDIO",
+    "cat_settings": "PENGATURAN",
+    "act_split_clip": "Potong Klip",
+    "act_stop_frame": "Tambah Stop-Frame",
+    "act_toggle_turf": "Alihkan Turf Keying",
+    "hint_nav": "Atas/Bawah navigasi  -  Enter jalankan  -  Esc tutup"
+  },
+  "mini_toolbar": {
+    "solid": "Penuh",
+    "dashed": "Putus",
+    "straight": "Lurus",
+    "curved": "Lengkung",
+    "size_down": "Perkecil ukuran",
+    "size_up": "Perbesar ukuran",
+    "opacity_cycle": "Ubah opasitas (25% / 45% / 65%)",
+    "fill_on": "Isi",
+    "outline_only": "Garis",
+    "edit_text": "Edit Teks",
+    "duplicate_tip": "Duplikasi objek",
+    "delete_tip": "Hapus objek",
+    "color_tip": "Terapkan warna",
+    "apply_text": "Terapkan"
+  },
+  "pitch_mode": {
+    "mode_2d": "Overlay 2D",
+    "mode_3d": "Lapangan 3D",
+    "mode_track": "Lacak 3D",
+    "mode_2d_tip": "Gambar grafis datar langsung di atas video tanpa kalibrasi lapangan.",
+    "mode_3d_tip": "Proyeksikan grafis mengikuti perspektif rumput dan berada di bawah kaki pemain.",
+    "mode_track_tip": "Kunci grafis 3D lapangan agar mengikuti pergerakan pemain dan kamera secara otomatis.",
+    "not_calibrated": "Lapangan belum dikalibrasi",
+    "auto_calibrate": "Kalibrasi Otomatis",
+    "manual_4pt": "Manual 4 Titik",
+    "calibrated": "Terkalibrasi",
+    "recalibrate_tip": "Lapangan sudah terkalibrasi. Klik untuk menyesuaikan ulang.",
+    "manual_progress": "Klik sudut lapangan yang cocok"
   }
 }

@@ -931,5 +931,50 @@
     "report_logo_loaded": "レポート表紙用のクラブエンブレムを読み込みました",
     "report_logo_removed": "クラブエンブレムを削除しました",
     "report_snapshot_updated": "レポート項目のスナップショットを更新しました"
+  },
+  "command_palette": {
+    "title": "クイックアクションとクリップ",
+    "placeholder": "アクション、クリップ、ワークスペース、設定を検索...",
+    "header_pill": "クイック検索",
+    "menu_item": "クイックアクション",
+    "empty_results": "一致するアクションやクリップがありません。",
+    "cat_clips": "タグ付きクリップ",
+    "cat_workspaces": "ワークスペース",
+    "cat_actions": "スタジオ操作",
+    "cat_settings": "設定",
+    "act_split_clip": "クリップを分割",
+    "act_stop_frame": "ストップフレームを追加",
+    "act_toggle_turf": "芝キーイング切替",
+    "hint_nav": "上下で選択  -  Enterで実行  -  Escで閉じる"
+  },
+  "mini_toolbar": {
+    "solid": "実線",
+    "dashed": "破線",
+    "straight": "直線",
+    "curved": "曲線",
+    "size_down": "サイズを縮小",
+    "size_up": "サイズを拡大",
+    "opacity_cycle": "不透明度を切替 (25% / 45% / 65%)",
+    "fill_on": "塗りつぶし",
+    "outline_only": "枠線",
+    "edit_text": "テキスト編集",
+    "duplicate_tip": "オブジェクトを複製",
+    "delete_tip": "オブジェクトを削除",
+    "color_tip": "色を適用",
+    "apply_text": "適用"
+  },
+  "pitch_mode": {
+    "mode_2d": "2Dオーバーレイ",
+    "mode_3d": "3Dピッチ",
+    "mode_track": "3D追従",
+    "mode_2d_tip": "ピッチ調整なしで映像の上に直接フラットな図形を描画します。",
+    "mode_3d_tip": "芝の遠近感に合わせて3D投影し、選手の足元に自然に配置します。",
+    "mode_track_tip": "動く選手やカメラパンに合わせて3D図形を自動追従させます。",
+    "not_calibrated": "ピッチ未キャリブレーション",
+    "auto_calibrate": "自動キャリブレーション",
+    "manual_4pt": "手動4点指定",
+    "calibrated": "調整済み",
+    "recalibrate_tip": "キャリブレーション済みです。クリックして再調整できます。",
+    "manual_progress": "一致するピッチ角をクリック"
   }
 }
