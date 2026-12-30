@@ -518,6 +518,7 @@ if(REPLAYLARK_BUILD_V2)
 
     add_executable(ReplaylarkV2 WIN32
         src/bridge/RpcDispatcher.cpp
+        src/bridge/V2SessionBridge.cpp
         src/v2/V2HostWindow.cpp
         src/v2/main_v2.cpp
         assets/app.rc
@@ -538,6 +539,7 @@ if(REPLAYLARK_BUILD_V2)
         opengl32
         version
         shlwapi
+        psapi
     )
 
     add_custom_command(TARGET ReplaylarkV2 POST_BUILD

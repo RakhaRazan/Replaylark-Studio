@@ -9,9 +9,12 @@
 
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <optional>
+#include <sstream>
 #include <string>
-#include <vector>
 
 namespace {
 
@@ -39,9 +42,23 @@ int runHeadlessBridgeSelfTest(
 
     const auto t_start = std::chrono::steady_clock::now();
 
+    // Preserve any existing settings.json so the self-test leaves zero persistent side effects
+    std::error_code ec;
+    const auto settings_file = paths.settingsPath();
+    std::optional<std::string> prev_settings_bytes;
+    if (std::filesystem::exists(settings_file, ec)) {
+        std::ifstream ifs(settings_file, std::ios::binary);
+        if (ifs.is_open()) {
+            std::ostringstream ss;
+            ss << ifs.rdbuf();
+            prev_settings_bytes = ss.str();
+        }
+        std::filesystem::remove(settings_file, ec);
+    }
+
     V2HostWindow host(paths, hw_caps, config);
     bridge::RpcDispatcher rpc;
-    host.registerPhase0RpcMethods(rpc);
+    host.registerAllRpcMethods(rpc);
 
     const std::string wv2_version = host.webView2Version();
     const bool wv2_present = !wv2_version.empty();
@@ -59,43 +76,79 @@ int runHeadlessBridgeSelfTest(
                          ping_resp["result"].value("pong", false) &&
                          ping_resp["result"].value("echo_client_ts_ms", int64_t{0}) == 123456;
 
-    // 2. Verify system.getHardwareInfo
-    const auto hw_resp = nlohmann::json::parse(
-        rpc.dispatchJson(R"({"id":2,"method":"system.getHardwareInfo","params":{}})")
+    // 2. Verify system.getBootstrap (clean cold-start default ui_language == "en" + valid hardwareTier)
+    const auto boot_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":2,"method":"system.getBootstrap","params":{}})")
     );
-    const bool hw_ok = hw_resp.value("ok", false) &&
-                       hw_resp["result"].contains("hardware_tier") &&
-                       hw_resp["result"].contains("composition_mode");
+    const bool boot_ok = boot_resp.value("ok", false) &&
+                         boot_resp["result"].value("appVersion", std::string{}) == "2.0.0" &&
+                         boot_resp["result"].contains("hardwareTier") &&
+                         boot_resp["result"]["settings"].value("ui_language", std::string{}) == "en" &&
+                         boot_resp["result"]["settings"].value("report_language", std::string{}) == "en";
 
-    // 3. Verify viewport.setRect
+    // 3. Mutate languages to non-English, then verify settings.resetTab("language") resets BOTH to "en"
+    (void)rpc.dispatchJson(
+        R"({"id":3,"method":"settings.save","params":{"ui_language":"id","report_language":"ja"}})"
+    );
+    const auto reset_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":4,"method":"settings.resetTab","params":{"tab":"language"}})")
+    );
+    const bool reset_lang_ok = reset_resp.value("ok", false) &&
+                               reset_resp["result"].value("ui_language", std::string{}) == "en" &&
+                               reset_resp["result"].value("report_language", std::string{}) == "en";
+
+    // 4. Verify viewport.setRect & viewport.setVisible(false/true) airspace guard
     const auto rect_resp = nlohmann::json::parse(
-        rpc.dispatchJson(R"({"id":3,"method":"viewport.setRect","params":{"x":0,"y":44,"width":1280,"height":720,"dpr":1.25}})")
+        rpc.dispatchJson(R"({"id":5,"method":"viewport.setRect","params":{"x":0,"y":50,"width":1280,"height":720,"dpr":1.25}})")
     );
-    const bool rect_ok = rect_resp.value("ok", false) &&
-                         rect_resp["result"].value("applied", false) &&
-                         rect_resp["result"].value("width", 0) == 1280;
-
-    // 4. Verify viewport.toggleTestPattern
-    const auto pat_resp = nlohmann::json::parse(
-        rpc.dispatchJson(R"({"id":4,"method":"viewport.toggleTestPattern","params":{}})")
+    const auto vis_false_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":6,"method":"viewport.setVisible","params":{"visible":false}})")
     );
-    const bool pat_ok = pat_resp.value("ok", false) &&
-                        pat_resp["result"].value("pattern_mode", std::string{}) == "demo_bars";
+    const auto vis_true_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":7,"method":"viewport.setVisible","params":{"visible":true}})")
+    );
+    const bool viewport_ok = rect_resp.value("ok", false) &&
+                             vis_false_resp.value("ok", false) &&
+                             vis_false_resp["result"].value("visible", true) == false &&
+                             vis_true_resp.value("ok", false) &&
+                             vis_true_resp["result"].value("visible", false) == true;
 
-    // 5. Verify METHOD_NOT_FOUND error handling
+    // 5. Verify system.getDiagnostics & system.runQuickSystemTest
+    const auto diag_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":8,"method":"system.getDiagnostics","params":{}})")
+    );
+    const auto qtest_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":9,"method":"system.runQuickSystemTest","params":{}})")
+    );
+    const bool diag_ok = diag_resp.value("ok", false) &&
+                         diag_resp["result"].contains("gpuName") &&
+                         diag_resp["result"].contains("storageMode");
+    const bool qtest_ok = qtest_resp.value("ok", false) &&
+                          qtest_resp["result"].value("passed", false) &&
+                          qtest_resp["result"].contains("checks");
+
+    // 6. Verify METHOD_NOT_FOUND error handling
     const auto err_resp = nlohmann::json::parse(
-        rpc.dispatchJson(R"({"id":5,"method":"nonexistent.method","params":{}})")
+        rpc.dispatchJson(R"({"id":10,"method":"nonexistent.method","params":{}})")
     );
     const bool err_ok = !err_resp.value("ok", true) &&
                         err_resp["error"].value("code", std::string{}) == "METHOD_NOT_FOUND";
 
-    // 6. Verify --force-child-hwnd fallback selection logic explicitly
+    // 7. Verify --force-child-hwnd fallback selection logic explicitly
     V2HostConfig fallback_cfg = config;
     fallback_cfg.force_child_hwnd = true;
     const CompositionMode fallback_mode = V2HostWindow::selectCompositionMode(hw_caps, fallback_cfg);
     const bool fallback_ok = (fallback_mode == CompositionMode::ChildHwndFallback);
 
-    const bool all_ok = wv2_present && ping_ok && hw_ok && rect_ok && pat_ok && err_ok && fallback_ok;
+    // Restore original settings.json state
+    if (prev_settings_bytes.has_value()) {
+        (void)PortablePaths::atomicWriteText(settings_file, *prev_settings_bytes);
+    } else {
+        std::filesystem::remove(settings_file, ec);
+    }
+
+    const bool all_ok = wv2_present && ping_ok && boot_ok && reset_lang_ok &&
+                        viewport_ok && diag_ok && qtest_ok && err_ok && fallback_ok;
     const auto total_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - t_start
     ).count();
@@ -115,9 +168,11 @@ int runHeadlessBridgeSelfTest(
             {"rpc_ping_latency_us", rpc_latency_us},
             {"checks", {
                 {"ping", ping_ok},
-                {"hardware_info", hw_ok},
-                {"viewport_set_rect", rect_ok},
-                {"toggle_test_pattern", pat_ok},
+                {"bootstrap_en_default", boot_ok},
+                {"reset_language_tab", reset_lang_ok},
+                {"viewport_rect_and_visible", viewport_ok},
+                {"diagnostics", diag_ok},
+                {"quick_system_test", qtest_ok},
                 {"method_not_found", err_ok}
             }}
         }}

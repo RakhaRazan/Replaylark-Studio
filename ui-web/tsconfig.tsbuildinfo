@@ -1,1 +1,1 @@
-{"root":["./src/app.tsx","./src/main.tsx","./src/vite-env.d.ts","./src/bridge/rpc.ts"],"version":"5.8.3"}
+{"root":["./src/app.tsx","./src/main.tsx","./src/vite-env.d.ts","./src/bridge/rpc.ts","./src/components/commandpalette.tsx","./src/components/guidedtour.tsx","./src/components/settingsmodal.tsx","./src/components/startscreen.tsx","./src/components/studioheader.tsx","./src/components/toaststack.tsx","./src/i18n/usei18n.tsx","./src/stores/appstore.ts"],"version":"5.8.3"}

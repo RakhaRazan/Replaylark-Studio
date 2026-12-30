@@ -1,12 +1,14 @@
 #pragma once
 
 #include "bridge/RpcDispatcher.hpp"
+#include "bridge/V2SessionBridge.hpp"
 #include "core/HardwareCapabilities.hpp"
 #include "core/PortablePaths.hpp"
 
 #include <Windows.h>
 #include <d3d11.h>
 #include <dcomp.h>
+#include <shellapi.h>
 #include <wrl/client.h>
 #include <WebView2.h>
 
@@ -14,6 +16,7 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <mutex>
 #include <string>
 
@@ -69,8 +72,17 @@ public:
         const V2HostConfig& config
     ) noexcept;
 
-    // Registers the core Phase 0 RPC methods on the given dispatcher (also used by headless self-test).
+    // Registers the core Phase 0 + Phase 1 RPC methods on the given dispatcher (also used by headless self-test).
     void registerPhase0RpcMethods(bridge::RpcDispatcher& dispatcher);
+    void registerAllRpcMethods(bridge::RpcDispatcher& dispatcher);
+
+    // Controls native OpenGL viewport visibility (critical 2015 Child-HWND airspace guard).
+    void setViewportVisible(bool visible);
+    bool isViewportVisible() const noexcept { return viewport_visible_.load(); }
+
+    // Toggles native Win32 Dual-Screen Presenter window (F11).
+    bool togglePresenterWindow();
+    nlohmann::json presenterStateJson() const;
 
     // Creates Win32 host window, OpenGL 3.3 viewport, and WebView2 controller.
     bool create(HINSTANCE instance);
@@ -87,9 +99,12 @@ public:
 private:
     static LRESULT CALLBACK hostWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
     static LRESULT CALLBACK glChildWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
+    static LRESULT CALLBACK presenterWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
 
     LRESULT handleMessage(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
     void handleForwardedShortcut(WPARAM vk);
+    void handleNativeFileDrop(HDROP hdrop);
+    void pushDroppedFilesToUi(const std::vector<std::string>& paths_utf8);
 
     bool initOpenGlSurface();
     void shutdownOpenGlSurface() noexcept;
@@ -115,16 +130,21 @@ private:
     std::string webview2_version_;
 
     bridge::RpcDispatcher dispatcher_;
+    std::unique_ptr<bridge::V2SessionBridge> session_bridge_;
 
     HINSTANCE instance_ = nullptr;
     HWND host_hwnd_ = nullptr;
     HWND gl_hwnd_ = nullptr;
+    HWND presenter_hwnd_ = nullptr;
+    std::string presenter_monitor_label_;
+    bool presenter_borderless_ = true;
     HDC gl_dc_ = nullptr;
     HGLRC gl_rc_ = nullptr;
     unsigned int gl_program_ = 0;
     unsigned int gl_vao_ = 0;
     bool gl_ready_ = false;
     bool shut_down_ = false;
+    std::atomic<bool> viewport_visible_{false};
 
     Microsoft::WRL::ComPtr<ID3D11Device> d3d11_device_;
     Microsoft::WRL::ComPtr<IDCompositionDevice> dcomp_device_;

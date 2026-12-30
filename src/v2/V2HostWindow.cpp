@@ -2,11 +2,13 @@
 
 #include <glad/glad.h>
 #include <dwmapi.h>
+#include <shellapi.h>
 #include <windowsx.h>
 #include <wrl/event.h>
 #include <wrl/implements.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 
@@ -17,8 +19,10 @@ namespace {
 constexpr UINT_PTR kRenderTimerId = 1001;
 constexpr UINT kRenderIntervalMs = 16; // ~60 Hz
 constexpr UINT kMsgSyncViewport = WM_APP + 101;
+constexpr UINT kMsgSyncViewportVisibility = WM_APP + 102;
 constexpr wchar_t kHostWindowClass[] = L"ReplaylarkV2HostWindowClass";
 constexpr wchar_t kGlChildWindowClass[] = L"ReplaylarkV2GlChildClass";
+constexpr wchar_t kPresenterWindowClass[] = L"ReplaylarkV2PresenterClass";
 
 // Minimal WGL ARB constants for OpenGL 3.3 Core context creation without GLFW.
 constexpr int WGL_CONTEXT_MAJOR_VERSION_ARB = 0x2091;
@@ -206,7 +210,17 @@ V2HostWindow::V2HostWindow(
       webview2_version_(detectWebView2Version()),
       start_time_(std::chrono::steady_clock::now()),
       last_frame_time_(start_time_) {
-    registerPhase0RpcMethods(dispatcher_);
+    bridge::V2HostCallbacks cb;
+    cb.get_host_hwnd = [this]() { return host_hwnd_; };
+    cb.get_viewport_mode = [this]() { return std::string(compositionModeToString(composition_mode_)); };
+    cb.get_webview2_version = [this]() { return webview2_version_; };
+    cb.get_live_fps = [this]() { return smoothed_fps_; };
+    cb.is_force_cpu = [this]() { return config_.force_cpu; };
+    cb.toggle_presenter = [this]() { return togglePresenterWindow(); };
+    cb.get_presenter_state = [this]() { return presenterStateJson(); };
+
+    session_bridge_ = std::make_unique<bridge::V2SessionBridge>(paths_, hw_caps_, std::move(cb));
+    registerAllRpcMethods(dispatcher_);
 }
 
 V2HostWindow::~V2HostWindow() {
@@ -300,6 +314,105 @@ void V2HostWindow::registerPhase0RpcMethods(bridge::RpcDispatcher& dispatcher) {
             {"label", next == 0 ? "Animated 60fps Tactical Pitch" : "SMPTE Demo Video Test Pattern"}
         });
     });
+
+    dispatcher.registerMethod("viewport.setVisible", [this](const nlohmann::json& params) {
+        const bool vis = params.value("visible", true);
+        setViewportVisible(vis);
+        return bridge::RpcResult::success({
+            {"visible", vis},
+            {"composition_mode", compositionModeToString(composition_mode_)}
+        });
+    });
+}
+
+void V2HostWindow::registerAllRpcMethods(bridge::RpcDispatcher& dispatcher) {
+    registerPhase0RpcMethods(dispatcher);
+    if (session_bridge_) {
+        session_bridge_->registerMethods(dispatcher);
+    }
+}
+
+void V2HostWindow::setViewportVisible(bool visible) {
+    viewport_visible_.store(visible);
+    if (host_hwnd_) {
+        PostMessageW(host_hwnd_, kMsgSyncViewportVisibility, visible ? 1 : 0, 0);
+    }
+}
+
+nlohmann::json V2HostWindow::presenterStateJson() const {
+    return {
+        {"open", presenter_hwnd_ != nullptr && IsWindow(presenter_hwnd_) != FALSE},
+        {"monitorLabel", presenter_monitor_label_},
+        {"borderless", presenter_borderless_}
+    };
+}
+
+bool V2HostWindow::togglePresenterWindow() {
+    if (presenter_hwnd_ && IsWindow(presenter_hwnd_)) {
+        DestroyWindow(presenter_hwnd_);
+        presenter_hwnd_ = nullptr;
+        postJsonToUi(bridge::RpcDispatcher::makePushEventJson("presenter.stateChanged", presenterStateJson()));
+        return false;
+    }
+
+    if (!instance_) {
+        return false;
+    }
+
+    WNDCLASSEXW pwc{};
+    pwc.cbSize = sizeof(WNDCLASSEXW);
+    pwc.style = CS_HREDRAW | CS_VREDRAW;
+    pwc.lpfnWndProc = &V2HostWindow::presenterWndProc;
+    pwc.hInstance = instance_;
+    pwc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    pwc.hbrBackground = CreateSolidBrush(RGB(12, 24, 16));
+    pwc.lpszClassName = kPresenterWindowClass;
+    RegisterClassExW(&pwc);
+
+    const auto displays = bridge::V2SessionBridge::enumerateDisplays();
+    int target_x = 120;
+    int target_y = 120;
+    int target_w = 960;
+    int target_h = 540;
+    DWORD style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+    presenter_borderless_ = false;
+    presenter_monitor_label_ = "Preview Presenter (Single Display)";
+
+    const int pref_idx = session_bridge_ ? session_bridge_->settings().dual_screen_monitor_index : 1;
+    const bool pref_borderless = session_bridge_ ? session_bridge_->settings().dual_screen_borderless : true;
+
+    if (displays.size() > 1) {
+        const auto& d = (pref_idx >= 0 && static_cast<size_t>(pref_idx) < displays.size())
+            ? displays[static_cast<size_t>(pref_idx)]
+            : displays[1];
+        target_x = d.x;
+        target_y = d.y;
+        target_w = d.width;
+        target_h = d.height;
+        presenter_monitor_label_ = d.name;
+        if (pref_borderless) {
+            style = WS_POPUP | WS_VISIBLE;
+            presenter_borderless_ = true;
+        }
+    }
+
+    presenter_hwnd_ = CreateWindowExW(
+        WS_EX_APPWINDOW,
+        kPresenterWindowClass,
+        L"Replaylark v2.0 - Dual-Screen Clean Feed (ESC to close)",
+        style,
+        target_x,
+        target_y,
+        target_w,
+        target_h,
+        nullptr,
+        nullptr,
+        instance_,
+        this
+    );
+
+    postJsonToUi(bridge::RpcDispatcher::makePushEventJson("presenter.stateChanged", presenterStateJson()));
+    return presenter_hwnd_ != nullptr;
 }
 
 std::filesystem::path V2HostWindow::resolveUiDistDir() const {
@@ -371,6 +484,9 @@ bool V2HostWindow::create(HINSTANCE instance) {
     // Apply dark titlebar on Win10 1809+ / Win11
     const BOOL dark_mode = TRUE;
     DwmSetWindowAttribute(host_hwnd_, 20, &dark_mode, sizeof(dark_mode));
+
+    // Enable native Win32 drag-and-drop fallback
+    DragAcceptFiles(host_hwnd_, TRUE);
 
     if (composition_mode_ == CompositionMode::DirectComposition) {
         if (!initDirectComposition()) {
@@ -586,15 +702,19 @@ void V2HostWindow::syncGlViewportBounds() {
     const int px_h = std::max(1, static_cast<int>(std::lround(rect.height * rect.dpr)));
 
     if (composition_mode_ == CompositionMode::ChildHwndFallback && gl_hwnd_) {
-        SetWindowPos(
-            gl_hwnd_,
-            HWND_TOP,
-            px_x,
-            px_y,
-            px_w,
-            px_h,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW
-        );
+        const bool vis = viewport_visible_.load();
+        ShowWindow(gl_hwnd_, vis ? SW_SHOWNA : SW_HIDE);
+        if (vis) {
+            SetWindowPos(
+                gl_hwnd_,
+                HWND_TOP,
+                px_x,
+                px_y,
+                px_w,
+                px_h,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW
+            );
+        }
     }
 }
 
@@ -622,6 +742,11 @@ void V2HostWindow::renderOpenGlFrame() {
     glViewport(0, 0, fb_w, fb_h);
     glClearColor(0.059f, 0.063f, 0.071f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
+
+    if (!viewport_visible_.load()) {
+        SwapBuffers(gl_dc_);
+        return;
+    }
 
     if (composition_mode_ == CompositionMode::DirectComposition) {
         ViewportRect rect;
@@ -781,11 +906,40 @@ void V2HostWindow::finalizeWebView2Setup() {
         );
     }
 
-    // Wire incoming JSON-RPC messages from UI -> C++
+    // Wire incoming JSON-RPC messages + WebView2 native file drop AdditionalObjects (UI -> C++)
     EventRegistrationToken msg_token{};
     webview_->add_WebMessageReceived(
         Microsoft::WRL::Callback<ICoreWebView2WebMessageReceivedEventHandler>(
             [this](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+                // Check for AdditionalObjects (real native file paths from drag-and-drop)
+                Microsoft::WRL::ComPtr<ICoreWebView2WebMessageReceivedEventArgs2> args2;
+                if (SUCCEEDED(args->QueryInterface(IID_PPV_ARGS(&args2))) && args2) {
+                    Microsoft::WRL::ComPtr<ICoreWebView2ObjectCollectionView> objects;
+                    if (SUCCEEDED(args2->get_AdditionalObjects(&objects)) && objects) {
+                        UINT32 count = 0;
+                        if (SUCCEEDED(objects->get_Count(&count)) && count > 0) {
+                            std::vector<std::string> dropped;
+                            for (UINT32 i = 0; i < count; ++i) {
+                                Microsoft::WRL::ComPtr<IUnknown> unk;
+                                if (SUCCEEDED(objects->GetValueAtIndex(i, &unk)) && unk) {
+                                    Microsoft::WRL::ComPtr<ICoreWebView2File> file;
+                                    if (SUCCEEDED(unk.As(&file)) && file) {
+                                        LPWSTR fpath = nullptr;
+                                        if (SUCCEEDED(file->get_Path(&fpath)) && fpath) {
+                                            dropped.push_back(PortablePaths::wideToUtf8(fpath));
+                                            CoTaskMemFree(fpath);
+                                        }
+                                    }
+                                }
+                            }
+                            if (!dropped.empty()) {
+                                pushDroppedFilesToUi(dropped);
+                                return S_OK;
+                            }
+                        }
+                    }
+                }
+
                 LPWSTR raw_wide = nullptr;
                 if (SUCCEEDED(args->get_WebMessageAsJson(&raw_wide)) && raw_wide) {
                     const std::string req_utf8 = PortablePaths::wideToUtf8(raw_wide);
@@ -821,7 +975,7 @@ void V2HostWindow::handleForwardedShortcut(WPARAM vk) {
     if (vk == VK_SPACE) {
         playing_.store(!playing_.load());
     } else if (vk == VK_F11) {
-        postJsonToUi(bridge::RpcDispatcher::makePushEventJson("shortcut.triggered", {{"key", "F11"}}));
+        togglePresenterWindow();
     } else if (ctrl && vk == 'K') {
         postJsonToUi(bridge::RpcDispatcher::makePushEventJson("shortcut.triggered", {{"key", "Ctrl+K"}}));
     } else if (ctrl && vk == 'Z') {
@@ -829,6 +983,50 @@ void V2HostWindow::handleForwardedShortcut(WPARAM vk) {
     } else if (!ctrl && vk == 'S') {
         postJsonToUi(bridge::RpcDispatcher::makePushEventJson("shortcut.triggered", {{"key", "S"}}));
     }
+}
+
+void V2HostWindow::handleNativeFileDrop(HDROP hdrop) {
+    const UINT count = DragQueryFileW(hdrop, 0xFFFFFFFF, nullptr, 0);
+    std::vector<std::string> paths_utf8;
+    for (UINT i = 0; i < count; ++i) {
+        const UINT len = DragQueryFileW(hdrop, i, nullptr, 0);
+        if (len > 0) {
+            std::wstring buf(len + 1, L'\0');
+            if (DragQueryFileW(hdrop, i, buf.data(), len + 1) > 0) {
+                buf.resize(len);
+                paths_utf8.push_back(PortablePaths::wideToUtf8(buf));
+            }
+        }
+    }
+    DragFinish(hdrop);
+    if (!paths_utf8.empty()) {
+        pushDroppedFilesToUi(paths_utf8);
+    }
+}
+
+void V2HostWindow::pushDroppedFilesToUi(const std::vector<std::string>& paths_utf8) {
+    if (paths_utf8.empty()) return;
+    const std::string& primary = paths_utf8.front();
+    std::string ext = PortablePaths::wideToUtf8(
+        std::filesystem::path(PortablePaths::utf8ToWide(primary)).extension().wstring()
+    );
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+
+    std::string kind = "unknown";
+    if (ext == ".db") {
+        kind = "project";
+    } else if (ext == ".mp4" || ext == ".mkv" || ext == ".mov" || ext == ".avi" ||
+               ext == ".ts" || ext == ".m2ts" || ext == ".mxf" || ext == ".webm") {
+        kind = "video";
+    }
+
+    postJsonToUi(bridge::RpcDispatcher::makePushEventJson("host.fileDropped", {
+        {"paths", paths_utf8},
+        {"primaryPath", primary},
+        {"kind", kind}
+    }));
 }
 
 int V2HostWindow::runMessageLoop() {
@@ -846,6 +1044,11 @@ void V2HostWindow::shutdown() noexcept {
 
     if (host_hwnd_) {
         KillTimer(host_hwnd_, kRenderTimerId);
+    }
+
+    if (presenter_hwnd_ && IsWindow(presenter_hwnd_)) {
+        DestroyWindow(presenter_hwnd_);
+        presenter_hwnd_ = nullptr;
     }
 
     shutdownOpenGlSurface();
@@ -891,6 +1094,28 @@ LRESULT CALLBACK V2HostWindow::glChildWndProc(HWND hwnd, UINT msg, WPARAM wparam
     return DefWindowProcW(hwnd, msg, wparam, lparam);
 }
 
+LRESULT CALLBACK V2HostWindow::presenterWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
+    V2HostWindow* self = nullptr;
+    if (msg == WM_NCCREATE) {
+        const auto* cs = reinterpret_cast<const CREATESTRUCTW*>(lparam);
+        self = static_cast<V2HostWindow*>(cs->lpCreateParams);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+    } else {
+        self = reinterpret_cast<V2HostWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    }
+
+    if (msg == WM_KEYDOWN && wparam == VK_ESCAPE) {
+        DestroyWindow(hwnd);
+        return 0;
+    }
+    if (msg == WM_DESTROY && self) {
+        self->presenter_hwnd_ = nullptr;
+        self->postJsonToUi(bridge::RpcDispatcher::makePushEventJson("presenter.stateChanged", self->presenterStateJson()));
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
 LRESULT V2HostWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     switch (msg) {
         case WM_SIZE:
@@ -918,6 +1143,16 @@ LRESULT V2HostWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
 
         case kMsgSyncViewport:
             syncGlViewportBounds();
+            return 0;
+
+        case kMsgSyncViewportVisibility:
+            if (composition_mode_ == CompositionMode::ChildHwndFallback && gl_hwnd_) {
+                ShowWindow(gl_hwnd_, (wparam != 0) ? SW_SHOWNA : SW_HIDE);
+            }
+            return 0;
+
+        case WM_DROPFILES:
+            handleNativeFileDrop(reinterpret_cast<HDROP>(wparam));
             return 0;
 
         case WM_TIMER:
