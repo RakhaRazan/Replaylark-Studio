@@ -5,6 +5,7 @@
 #include "core/Types.hpp"
 #include "data/ProjectDatabase.hpp"
 #include "media/VoiceOverRecorder.hpp"
+#include "telestration/SceneGraph.hpp"
 #include "timeline/SequenceModel.hpp"
 #include "ui/ThemeManager.hpp"
 
@@ -20,6 +21,12 @@ struct TimelinePanelCallbacks {
     std::function<void(const std::string& strip_id)> on_export_single_clip;
     std::function<void(const std::string& message)> on_toast;
     std::function<void(const std::string& strip_id)> on_strip_selected;
+    std::function<void()> on_add_full_video;
+    std::function<void()> on_go_to_tagging;
+    std::function<void(const std::string& obj_id)> on_graphic_selected;
+    std::function<void(const std::string& obj_id)> on_graphic_deleted;
+    std::function<void()> on_scene_modified;
+    std::function<void()> on_timeline_cleared_by_user;
 };
 
 // Interactive Multi-Track NLE Timeline UI for Workspace 2 (default 210 px height).
@@ -49,11 +56,15 @@ public:
         const ThemeManager& theme,
         const LocalizationManager& i18n,
         const TimelinePanelCallbacks& callbacks,
-        bool handle_shortcuts = true
+        bool handle_shortcuts = true,
+        telestration::SceneGraph* scene_graph = nullptr,
+        std::string* selected_graphic_id = nullptr,
+        bool has_video = false
     );
 
     TimecodeMs playheadMs() const noexcept { return playhead_ms_; }
     void setPlayheadMs(TimecodeMs ms) noexcept { playhead_ms_ = ms < 0 ? 0 : ms; }
+    bool isScrubbing() const noexcept { return drag_mode_ == DragMode::ScrubPlayhead; }
 
     const std::string& selectedStripId() const noexcept { return selected_strip_id_; }
     void setSelectedStripId(const std::string& id) { selected_strip_id_ = id; }
@@ -73,7 +84,9 @@ private:
         ScrubPlayhead = 1,
         MoveStrip = 2,
         TrimLeft = 3,
-        TrimRight = 4
+        TrimRight = 4,
+        MoveGraphic = 5,
+        TrimGraphicRight = 6
     };
 
     void renderActionBar(
@@ -104,6 +117,7 @@ private:
 
     std::string selected_strip_id_;
     std::string context_strip_id_;
+    std::string context_graphic_id_;
     int context_track_index_ = timeline::kTrackVideo;
     float last_track_area_w_ = 640.0f;
 
@@ -114,7 +128,9 @@ private:
     // Drag interaction state
     DragMode drag_mode_ = DragMode::None;
     std::string drag_strip_id_;
+    std::string drag_graphic_id_;
     TimecodeMs drag_origin_start_ms_ = 0;
+    TimecodeMs drag_origin_duration_ms_ = 0;
     float drag_mouse_origin_x_ = 0.0f;
 
     // WASAPI Voice-Over Recorder state

@@ -1,4 +1,5 @@
 #include "ui/PdfReportPanel.hpp"
+#include "ui/IconsLucide.hpp"
 #include "core/PortablePaths.hpp"
 
 #include <glad/glad.h>
@@ -562,7 +563,7 @@ void PdfReportPanel::renderLeftBuilderPanel(
         if (!picked.empty()) {
             loadClubLogoTexture(picked);
             if (cb.on_toast) {
-                cb.on_toast("Logo klub dimuat untuk sampul laporan");
+                cb.on_toast(ui_i18n.tr("toasts.report_logo_loaded"));
             }
         }
     }
@@ -572,7 +573,7 @@ void PdfReportPanel::renderLeftBuilderPanel(
     if (ImGui::Button((ui_i18n.tr("report.clear_logo") + "##ClearClubLogo").c_str(), ImVec2(-1.0f, 0.0f))) {
         loadClubLogoTexture({});
         if (cb.on_toast) {
-            cb.on_toast("Logo klub dihapus");
+            cb.on_toast(ui_i18n.tr("toasts.report_logo_removed"));
         }
     }
     ImGui::EndDisabled();
@@ -651,7 +652,33 @@ void PdfReportPanel::renderLeftBuilderPanel(
     const std::string filter_lc = toLowerCopy(filter_buf_);
     ImGui::BeginChild("##ReportItemPickerList", ImVec2(-1.0f, -1.0f), ImGuiChildFlags_Border);
     if (model_.items.empty()) {
-        ImGui::TextColored(pal.muted, "%s", ui_i18n.tr("report.no_items_hint").c_str());
+        ImGui::Dummy(ImVec2(0.0f, m.sp_8));
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.bg_card);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(m.sp_12, m.sp_12));
+        if (ImGui::BeginChild(
+                "##ReportEmptyPickerCard",
+                ImVec2(-1.0f, 140.0f),
+                ImGuiChildFlags_Border,
+                ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+            ImGui::PushFont(theme.fontPanelTitle());
+            ImGui::TextColored(pal.text_primary, "%s  %s", icons::kFileText, ui_i18n.tr("hints.report_empty_title").c_str());
+            ImGui::PopFont();
+            ImGui::Dummy(ImVec2(0.0f, 4.0f));
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextColored(pal.text_secondary, "%s", ui_i18n.tr("report.no_items_hint").c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::Dummy(ImVec2(0.0f, m.sp_8));
+            if (Ui::PrimaryButton((ui_i18n.tr("report.refresh_from_project") + "##EmptyRefBtn").c_str(), theme, -FLT_MIN, m.control_h_sm)) {
+                refreshFromProject(db, board2d_docs, project_dir, true);
+                clearThumbnailCache();
+                if (cb.on_toast) {
+                    cb.on_toast(ui_i18n.tr("report.refreshed_toast"));
+                }
+            }
+        }
+        ImGui::EndChild();
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor();
     } else {
         int move_from = -1;
         int move_to = -1;
@@ -1325,7 +1352,24 @@ void PdfReportPanel::renderRightNotesAndExportPanel(
     }
 
     if (sel_item == nullptr) {
-        ImGui::TextColored(pal.muted, "%s", ui_i18n.tr("report.no_item_selected").c_str());
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.bg_card);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(m.sp_12, m.sp_12));
+        if (ImGui::BeginChild(
+                "##ReportNoSelCard",
+                ImVec2(-1.0f, 92.0f),
+                ImGuiChildFlags_Border,
+                ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+            ImGui::PushFont(theme.fontPanelTitle());
+            ImGui::TextColored(pal.text_primary, "%s", ui_i18n.tr("hints.report_no_sel_title").c_str());
+            ImGui::PopFont();
+            ImGui::Dummy(ImVec2(0.0f, 4.0f));
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextColored(pal.text_secondary, "%s", ui_i18n.tr("report.no_item_selected").c_str());
+            ImGui::PopTextWrapPos();
+        }
+        ImGui::EndChild();
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor();
     } else {
         if (synced_item_id_ != sel_item->id) {
             copyStrToBuf(sel_item->title, item_title_buf_, sizeof(item_title_buf_));
@@ -1357,7 +1401,7 @@ void PdfReportPanel::renderRightNotesAndExportPanel(
         if (ImGui::Button((ui_i18n.tr("report.recapture_snapshot") + "##RecapSnap").c_str(), ImVec2(-1.0f, 0.0f))) {
             invalidateThumbnail(sel_item->id);
             if (cb.on_toast) {
-                cb.on_toast("Snapshot item laporan diperbarui");
+                cb.on_toast(ui_i18n.tr("toasts.report_snapshot_updated"));
             }
         }
     }
@@ -1384,6 +1428,7 @@ void PdfReportPanel::renderRightNotesAndExportPanel(
     ImGui::TextColored(pal.muted, "%s", ui_i18n.tr("report.pdf_output_language").c_str());
     ImGui::SetNextItemWidth(-1.0f);
     const std::string cur_lang_label = nativeLanguageDisplayLabel(config_.output_language);
+    Ui::PushPopupStyle(theme);
     if (ImGui::BeginCombo("##PdfOutLangCombo", cur_lang_label.c_str())) {
         for (const auto& code : available_locales_) {
             const bool sel = (code == config_.output_language);
@@ -1398,6 +1443,7 @@ void PdfReportPanel::renderRightNotesAndExportPanel(
         }
         ImGui::EndCombo();
     }
+    Ui::PopPopupStyle();
 
     ImGui::Spacing();
     ImGui::Separator();

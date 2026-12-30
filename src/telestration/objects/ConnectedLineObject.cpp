@@ -109,6 +109,17 @@ RectF ConnectedLineObject::screenBounds(const EvaluationContext& ctx) const {
     return RectF{min_x, min_y, std::max(1.0f, max_x - min_x), std::max(1.0f, max_y - min_y)};
 }
 
+std::vector<Vec2> ConnectedLineObject::getControlHandles(const EvaluationContext& ctx) const {
+    return resolvedPoints(ctx);
+}
+
+void ConnectedLineObject::setControlHandle(int index, Vec2 pos, const EvaluationContext& /*ctx*/) {
+    if (index >= 0 && static_cast<size_t>(index) < nodes.size()) {
+        nodes[static_cast<size_t>(index)].position = pos;
+        nodes[static_cast<size_t>(index)].linked_entity_id.clear();
+    }
+}
+
 bool ConnectedLineObject::hitTestScreen(
     Vec2 mouse_px,
     const EvaluationContext& ctx,

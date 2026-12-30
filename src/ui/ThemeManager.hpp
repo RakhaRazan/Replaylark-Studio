@@ -219,6 +219,38 @@ inline void TextTabular(const ThemeManager& theme, const ImVec4& col, const char
     ImGui::PopFont();
 }
 
+// Dynamic bar height helpers derived from active font metrics (never hardcoded cramped heights).
+inline float MainMenuBarHeight() noexcept {
+    return std::ceil(ImGui::GetTextLineHeight() + 16.0f);
+}
+
+inline float NavBarHeight() noexcept {
+    return std::ceil(ImGui::GetTextLineHeight() + 26.0f);
+}
+
+inline float TopChromeHeight() noexcept {
+    return MainMenuBarHeight() + NavBarHeight();
+}
+
+inline float StatusBarHeight(const ThemeManager& theme) noexcept {
+    return std::max(theme.metrics().status_bar_h, std::ceil(ImGui::GetTextLineHeight() + 14.0f));
+}
+
+// Unified comfortable padding & rounding helper for ALL popups, dropdowns, submenus, combos, and context menus.
+inline void PushPopupStyle(const ThemeManager& theme) {
+    const float s = theme.dpiScale();
+    auto sc = [&](float px) -> float { return std::round(px * s); };
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(sc(10.0f), sc(8.0f)));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(sc(10.0f), sc(6.0f)));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(sc(8.0f), sc(5.0f)));
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, sc(8.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1.0f);
+}
+
+inline void PopPopupStyle() {
+    ImGui::PopStyleVar(5);
+}
+
 } // namespace Ui
 
 } // namespace replaylark

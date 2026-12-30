@@ -7,11 +7,13 @@
 
 #include <functional>
 #include <string>
+#include <unordered_map>
 
 namespace replaylark {
 
 struct InspectorCallbacks {
     std::function<void()> on_scene_modified;
+    std::function<void(const std::string&)> on_select_object;
     std::function<void(const std::string&)> on_duplicate_object;
     std::function<void(const std::string&)> on_delete_object;
     std::function<void(const std::string&)> on_start_player_tracking;
@@ -60,6 +62,7 @@ private:
     bool show_save_preset_input_ = false;
     bool show_ai_missing_prompt_ = false;
     int selected_preset_idx_ = -1;
+    std::unordered_map<std::string, float> hidden_saved_opacity_;
 };
 
 } // namespace replaylark

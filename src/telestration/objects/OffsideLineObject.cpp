@@ -71,6 +71,21 @@ RectF OffsideLineObject::screenBounds(const EvaluationContext& ctx) const {
     return RectF{min_x, min_y, std::max(4.0f, max_x - min_x), std::max(4.0f, max_y - min_y)};
 }
 
+std::vector<Vec2> OffsideLineObject::getControlHandles(const EvaluationContext& ctx) const {
+    const float x = resolvedDefenderX(ctx);
+    const float mid_y = ctx.has3DHomography()
+        ? (0.5f * ((ctx.pitch != nullptr) ? ctx.pitch->widthMeters() : 68.0f))
+        : (0.5f * static_cast<float>(ctx.video_height));
+    return {Vec2{x, mid_y}};
+}
+
+void OffsideLineObject::setControlHandle(int index, Vec2 pos, const EvaluationContext& /*ctx*/) {
+    if (index == 0) {
+        defender_x_m = pos.x;
+        manual_mode = true;
+    }
+}
+
 bool OffsideLineObject::hitTestScreen(
     Vec2 mouse_px,
     const EvaluationContext& ctx,

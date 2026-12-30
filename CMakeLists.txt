@@ -1,9 +1,9 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(Replaylark VERSION 1.0.0 LANGUAGES CXX)
+project(Replaylark VERSION 1.1.0 LANGUAGES CXX)
 
 if(NOT WIN32)
-    message(FATAL_ERROR "Replaylark v1.0.0 targets Windows 10/11 x64 MSVC.")
+    message(FATAL_ERROR "Replaylark v1.1.0 targets Windows 10/11 x64 MSVC.")
 endif()
 
 set(CMAKE_CXX_STANDARD 20)
@@ -220,6 +220,7 @@ add_executable(ReplaylarkCore WIN32
     src/ui/ToastManager.cpp
     src/ui/HardwareStatusBar.cpp
     src/ui/StudioSettingsModal.cpp
+    src/ui/QuickStartModal.cpp
     src/ui/ViewportCanvas.cpp
     src/ui/CodingBoardPanel.cpp
     src/ui/ClipListPanel.cpp

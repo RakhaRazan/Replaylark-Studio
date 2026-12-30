@@ -66,10 +66,6 @@ void popAccentButtonStyle() {
     ImGui::PopStyleColor(4);
 }
 
-bool isIndonesianUi(const LocalizationManager& i18n) {
-    return i18n.tr("settings.tabs.hardware") == "Perangkat Keras";
-}
-
 void drawStatusBadge(
     ImDrawList* dl,
     ImVec2 pos,
@@ -273,7 +269,6 @@ void StudioSettingsModal::renderTab01Appearance(
 ) {
     const ThemePalette& pal = theme.palette();
     const UiMetrics& m = theme.metrics();
-    const bool is_id = isIndonesianUi(i18n);
 
     ImGui::PushFont(theme.fontPanelTitle());
     ImGui::TextUnformatted(i18n.tr("settings.appearance.theme").c_str());
@@ -450,7 +445,7 @@ void StudioSettingsModal::renderTab01Appearance(
         ImGui::TextColored(
             pal.text_secondary,
             "%s",
-            is_id ? "(Nyaman direkomendasikan untuk ruang kerja lapang)" : "(Comfortable recommended for studio spacing)"
+            i18n.tr("settings.appearance.density_hint").c_str()
         );
         ImGui::PopFont();
 
@@ -512,6 +507,7 @@ void StudioSettingsModal::renderTab02Language(
         }
     }
     ImGui::SetNextItemWidth(280.0f);
+    Ui::PushPopupStyle(theme);
     if (ImGui::BeginCombo(
             (i18n.tr("settings.general.all_languages") + "##all_langs").c_str(),
             kLanguages[static_cast<size_t>(current_lang_idx)].name)) {
@@ -528,6 +524,7 @@ void StudioSettingsModal::renderTab02Language(
         }
         ImGui::EndCombo();
     }
+    Ui::PopPopupStyle();
 
     ImGui::Spacing();
     ImGui::Separator();
@@ -542,6 +539,7 @@ void StudioSettingsModal::renderTab02Language(
         }
     }
     ImGui::SetNextItemWidth(280.0f);
+    Ui::PushPopupStyle(theme);
     if (ImGui::BeginCombo(i18n.tr("settings.general.report_language").c_str(), kLanguages[static_cast<size_t>(rep_idx)].name)) {
         for (size_t i = 0; i < kLanguages.size(); ++i) {
             const bool sel = (static_cast<int>(i) == rep_idx);
@@ -554,6 +552,7 @@ void StudioSettingsModal::renderTab02Language(
         }
         ImGui::EndCombo();
     }
+    Ui::PopPopupStyle();
 
     ImGui::Spacing();
     ImGui::Separator();
@@ -591,7 +590,6 @@ void StudioSettingsModal::renderTab03Hardware(
 ) {
     const ThemePalette& pal = theme.palette();
     const UiMetrics& m = theme.metrics();
-    const bool is_id = isIndonesianUi(i18n);
     bool changed = false;
 
     const bool has_gpu_accel = (hw.tier != HardwareTier::Tier0_LegacyCpu && !hw.selected_gpu.is_software);
@@ -623,13 +621,14 @@ void StudioSettingsModal::renderTab03Hardware(
 
         const float top_y = ImGui::GetCursorPosY();
         ImGui::PushFont(theme.fontPanelTitle());
-        ImGui::TextUnformatted(is_id ? "Status Ringkas Perangkat" : "Device Hardware Summary");
+        ImGui::TextUnformatted(i18n.tr("settings.hardware.device_summary").c_str());
         ImGui::PopFont();
 
         // Top-right green/amber status pill
-        const char* pill_txt = has_gpu_accel
-            ? (is_id ? "GPU Akselerasi Aktif" : "GPU Acceleration Ready")
-            : (is_id ? "Mode Kompatibilitas CPU" : "CPU Compatibility Mode");
+        const std::string pill_txt_str = i18n.tr(
+            has_gpu_accel ? "settings.hardware.gpu_accel_ready" : "settings.hardware.cpu_compat_mode"
+        );
+        const char* pill_txt = pill_txt_str.c_str();
         const float badge_font_px = theme.fontCaption()->FontSize;
         const ImVec2 bsz = theme.fontCaption()->CalcTextSizeA(badge_font_px, FLT_MAX, 0.0f, pill_txt);
         const float pill_w = bsz.x + 18.0f;
@@ -646,17 +645,10 @@ void StudioSettingsModal::renderTab03Hardware(
         ImGui::Dummy(ImVec2(0.0f, 3.0f));
         std::string headline;
         if (has_gpu_accel) {
-            if (is_id) {
-                headline = std::string(is_auto_mode ? "Mode Otomatis Aktif - " : "Mode Kustom Aktif - ") +
-                    "Akselerasi GPU " + gpu_label + " terdeteksi";
-            } else {
-                headline = std::string(is_auto_mode ? "Automatic Mode Active - " : "Custom Mode Active - ") +
-                    "GPU acceleration (" + gpu_label + ") detected";
-            }
+            headline = i18n.tr(is_auto_mode ? "settings.hardware.auto_mode_active" : "settings.hardware.custom_mode_active") +
+                " - " + i18n.tr("settings.hardware.gpu_detected") + " (" + gpu_label + ")";
         } else {
-            headline = is_id
-                ? "Mode Otomatis Aktif - Dekoder perangkat lunak aman digunakan untuk perangkat ini"
-                : "Automatic Mode Active - Safe software pipeline selected for this device";
+            headline = i18n.tr("settings.hardware.cpu_pipeline_active");
         }
         ImGui::TextWrapped("%s", headline.c_str());
 
@@ -664,9 +656,7 @@ void StudioSettingsModal::renderTab03Hardware(
         ImGui::TextColored(
             pal.text_secondary,
             "%s",
-            is_id
-                ? "Replaylark secara otomatis memilih dekoder, enkoder, dan proxy video paling stabil agar pemutaran tetap mulus."
-                : "Replaylark automatically selects the most stable decoder, encoder, and video proxy settings for smooth playback."
+            i18n.tr("settings.hardware.auto_select_hint").c_str()
         );
         ImGui::PopFont();
     }
@@ -701,19 +691,24 @@ void StudioSettingsModal::renderTab03Hardware(
         ImGui::PopStyleColor();
     };
 
+    const std::string auto_lbl = i18n.tr("settings.hardware.auto_label");
     const std::string dec_disp = (s.decode_backend == "auto")
-        ? (std::string(is_id ? "Otomatis (" : "Auto (") + hw.defaults.decoder_mode + ")")
+        ? (auto_lbl + " (" + hw.defaults.decoder_mode + ")")
         : s.decode_backend;
     const std::string enc_disp = (s.encode_backend == "auto")
-        ? (std::string(is_id ? "Otomatis (" : "Auto (") + hw.defaults.encoder_mode + ")")
+        ? (auto_lbl + " (" + hw.defaults.encoder_mode + ")")
         : s.encode_backend;
     const std::string proxy_disp = (s.auto_proxy_policy == "never")
-        ? (is_id ? "Nonaktif" : "Off")
-        : (s.auto_proxy_policy == "always" ? (is_id ? "Selalu 720p" : "Always 720p") : (is_id ? "Otomatis (>1080p)" : "Auto (>1080p)"));
+        ? i18n.tr("settings.hardware.proxy_off")
+        : (s.auto_proxy_policy == "always"
+            ? i18n.tr("settings.hardware.proxy_always_720p")
+            : i18n.tr("settings.hardware.proxy_auto_1080p"));
 
-    renderMiniStat("##HwStatDec", is_id ? "Dekode Video" : "Video Decode", dec_disp, pal.text_primary);
+    const std::string dec_stat_lbl = i18n.tr("settings.hardware.video_decode");
+    const std::string enc_stat_lbl = i18n.tr("settings.hardware.export_encode");
+    renderMiniStat("##HwStatDec", dec_stat_lbl.c_str(), dec_disp, pal.text_primary);
     ImGui::SameLine(0.0f, chip_gap);
-    renderMiniStat("##HwStatEnc", is_id ? "Enkode Ekspor" : "Export Encode", enc_disp, pal.text_primary);
+    renderMiniStat("##HwStatEnc", enc_stat_lbl.c_str(), enc_disp, pal.text_primary);
     ImGui::SameLine(0.0f, chip_gap);
     renderMiniStat("##HwStatProxy", "Auto-Proxy 720p", proxy_disp, pal.accent);
 
@@ -722,8 +717,8 @@ void StudioSettingsModal::renderTab03Hardware(
     // 3. Collapsible Advanced Engineering Section (COLLAPSED BY DEFAULT)
     const std::string adv_hdr =
         std::string(icons::kSlidersHorizontal) + "  " +
-        (is_id ? "Pengaturan Lanjutan (Untuk Pengguna Mahir)" : "Advanced Settings (Power Users)") +
-        "##hw_adv";
+        i18n.tr("settings.hardware.advanced_section") +
+        "###hw_adv";
     ImGui::PushStyleColor(ImGuiCol_Header, pal.bg_card);
     ImGui::PushStyleColor(ImGuiCol_HeaderHovered, pal.bg_elevated);
     ImGui::PushStyleColor(ImGuiCol_HeaderActive, pal.accent_subtle);
@@ -843,7 +838,6 @@ void StudioSettingsModal::renderTab04Vision(
 ) {
     const ThemePalette& pal = theme.palette();
     const UiMetrics& m = theme.metrics();
-    const bool is_id = isIndonesianUi(i18n);
     bool vision_changed = false;
 
     ImGui::PushFont(theme.fontPanelTitle());
@@ -927,9 +921,10 @@ void StudioSettingsModal::renderTab04Vision(
             ImGui::TextColored(pal.text_primary, "%s", title.c_str());
             ImGui::PopFont();
 
-            const char* pill_lbl = valid
-                ? (is_id ? "Siap" : "Ready")
-                : (is_id ? "Belum Terpasang" : "Not Installed");
+            const std::string pill_lbl_str = i18n.tr(
+                valid ? "settings.tracking.status_ready" : "settings.tracking.status_not_installed"
+            );
+            const char* pill_lbl = pill_lbl_str.c_str();
             const ImVec4 pill_tint = valid ? pal.semantic_positive : pal.text_secondary;
             const float cap_px = theme.fontCaption()->FontSize;
             const ImVec2 tsz = theme.fontCaption()->CalcTextSizeA(cap_px, FLT_MAX, 0.0f, pill_lbl);
@@ -959,7 +954,7 @@ void StudioSettingsModal::renderTab04Vision(
                     sizeof(sub_buf),
                     "%s - %s",
                     filename,
-                    is_id ? "Opsional (mode pelacakan klasik tetap aktif)" : "Optional (classical tracking remains active)"
+                    i18n.tr("settings.tracking.optional_classical_active").c_str()
                 );
             }
             ImGui::PushFont(theme.fontCaption());
@@ -979,7 +974,7 @@ void StudioSettingsModal::renderTab04Vision(
 
     renderModelStatusCard(
         "##ModelCardYolo",
-        is_id ? "Pelacak Pemain & Bola AI" : "AI Player & Ball Tracker",
+        i18n.tr("settings.tracking.model_yolo_title"),
         "yolo11n_football.onnx",
         i18n.tr("settings.tracking.model_yolo_desc"),
         yolo_path
@@ -987,7 +982,7 @@ void StudioSettingsModal::renderTab04Vision(
     ImGui::Dummy(ImVec2(0.0f, m.sp_4));
     renderModelStatusCard(
         "##ModelCardPitchKp",
-        is_id ? "Deteksi Garis Lapangan AI" : "AI Pitch Line Detector",
+        i18n.tr("settings.tracking.model_pitch_title"),
         "pitch_keypoints_lite.onnx",
         i18n.tr("settings.tracking.model_pitch_desc"),
         pitch_kp_path
@@ -1305,7 +1300,6 @@ void StudioSettingsModal::renderTab06Storage(
 ) {
     const ThemePalette& pal = theme.palette();
     const UiMetrics& m = theme.metrics();
-    const bool is_id = isIndonesianUi(i18n);
 
     if (cache_size_dirty_) {
         cached_disk_bytes_ = PortablePaths::computeDirectorySizeBytes(paths.cacheDir());
@@ -1333,9 +1327,10 @@ void StudioSettingsModal::renderTab06Storage(
         ImGui::TextUnformatted(i18n.tr("settings.media.storage_section_title").c_str());
         ImGui::PopFont();
 
-        const char* mode_badge = paths.isPortable()
-            ? (is_id ? "Mode Portabel" : "Portable Mode")
-            : (is_id ? "Mode AppData" : "AppData Mode");
+        const std::string mode_badge_str = i18n.tr(
+            paths.isPortable() ? "settings.media.mode_portable" : "settings.media.mode_appdata"
+        );
+        const char* mode_badge = mode_badge_str.c_str();
         const float cap_px = theme.fontCaption()->FontSize;
         const ImVec2 bsz = theme.fontCaption()->CalcTextSizeA(cap_px, FLT_MAX, 0.0f, mode_badge);
         drawStatusBadge(
@@ -1399,11 +1394,13 @@ void StudioSettingsModal::renderTab06Storage(
             cached_disk_bytes_ = PortablePaths::computeDirectorySizeBytes(paths.cacheDir());
             const double freed_mb = static_cast<double>(freed) / (1024.0 * 1024.0);
             char msg[160] = {};
-            if (is_id) {
-                std::snprintf(msg, sizeof(msg), "Cache berhasil dibersihkan - %.1f MB dilepas", freed_mb);
-            } else {
-                std::snprintf(msg, sizeof(msg), "Cache cleared - %.1f MB freed", freed_mb);
-            }
+            std::snprintf(
+                msg,
+                sizeof(msg),
+                "%s - %.1f MB",
+                i18n.tr("settings.media.cache_cleared_toast").c_str(),
+                freed_mb
+            );
             cache_status_note_ = msg;
             if (on_toast) {
                 on_toast(msg);
@@ -1453,6 +1450,7 @@ void StudioSettingsModal::renderTab06Storage(
             }
             ImGui::SetNextItemWidth(380.0f);
             const std::string combo_lbl = i18n.tr("dual_screen.target_monitor") + "##dual_mon_combo";
+            Ui::PushPopupStyle(theme);
             if (ImGui::BeginCombo(
                     combo_lbl.c_str(),
                     mon_labels[static_cast<size_t>(s.dual_screen_monitor_index)].c_str())) {
@@ -1467,6 +1465,7 @@ void StudioSettingsModal::renderTab06Storage(
                 }
                 ImGui::EndCombo();
             }
+            Ui::PopPopupStyle();
         } else {
             ImGui::SetNextItemWidth(160.0f);
             ImGui::InputInt((i18n.tr("dual_screen.monitor_index_label") + "##dual_idx").c_str(), &s.dual_screen_monitor_index);
@@ -1521,7 +1520,6 @@ void StudioSettingsModal::renderTab07Diagnostics(
 ) {
     const ThemePalette& pal = theme.palette();
     const UiMetrics& m = theme.metrics();
-    const bool is_id = isIndonesianUi(i18n);
 
     static bool s_test_has_run = false;
     static bool s_test_passed = true;
@@ -1567,7 +1565,7 @@ void StudioSettingsModal::renderTab07Diagnostics(
         ram_sub,
         sizeof(ram_sub),
         "%s: %llu MB",
-        is_id ? "Total RAM Sistem" : "System RAM",
+        i18n.tr("settings.diagnostics.system_ram_label").c_str(),
         static_cast<unsigned long long>(hw.total_ram_mb)
     );
 
@@ -1575,8 +1573,8 @@ void StudioSettingsModal::renderTab07Diagnostics(
     std::snprintf(
         dec_sub,
         sizeof(dec_sub),
-        "%s: %s - %d frame",
-        is_id ? "Enkode" : "Encode",
+        "%s: %s - %d",
+        i18n.tr("settings.diagnostics.encode_label").c_str(),
         hw.defaults.encoder_mode.c_str(),
         hw.defaults.ring_buffer_frames
     );
@@ -1595,14 +1593,14 @@ void StudioSettingsModal::renderTab07Diagnostics(
     std::string ai_val;
     std::string ai_sub;
     if (ai_ready_count == 2) {
-        ai_val = is_id ? "2/2 Model Siap" : "2/2 Models Ready";
+        ai_val = i18n.tr("settings.diagnostics.ai_2_ready");
         ai_sub = "YOLO + Pitch Keypoints (ONNX)";
     } else if (ai_ready_count == 1) {
-        ai_val = is_id ? "1/2 Model Siap" : "1/2 Models Ready";
-        ai_sub = has_yolo ? "YOLO aktif - Pitch opsional" : "Pitch aktif - YOLO opsional";
+        ai_val = i18n.tr("settings.diagnostics.ai_1_ready");
+        ai_sub = i18n.tr(has_yolo ? "settings.diagnostics.ai_yolo_only" : "settings.diagnostics.ai_pitch_only");
     } else {
-        ai_val = is_id ? "Mode Klasik (0/2)" : "Classical Mode (0/2)";
-        ai_sub = is_id ? "Model ONNX opsional belum dipasang" : "Optional ONNX models not installed";
+        ai_val = i18n.tr("settings.diagnostics.ai_classical_mode");
+        ai_sub = i18n.tr("settings.diagnostics.ai_none_installed");
     }
 
     // 2-Column KPI Card Grid (6 cards = 3 rows x 2 cols, zero scrollbars)
@@ -1653,10 +1651,16 @@ void StudioSettingsModal::renderTab07Diagnostics(
     };
 
     // Row 1
+    const std::string kpi_fps_lbl = i18n.tr("settings.diagnostics.kpi_fps");
+    const std::string kpi_ram_lbl = i18n.tr("settings.diagnostics.kpi_ram");
+    const std::string kpi_dec_lbl = i18n.tr("settings.diagnostics.kpi_decoder");
+    const std::string kpi_store_lbl = i18n.tr("settings.diagnostics.kpi_storage");
+    const std::string kpi_ai_lbl = i18n.tr("settings.diagnostics.kpi_ai");
+
     renderKpiCard(
         "##DiagFps",
         icons::kActivity,
-        is_id ? "FPS & Waktu Frame" : "FPS & Frame Time",
+        kpi_fps_lbl.c_str(),
         fps_val,
         frame_sub,
         (current_fps >= 45.0f) ? pal.semantic_positive : pal.semantic_transition
@@ -1677,7 +1681,7 @@ void StudioSettingsModal::renderTab07Diagnostics(
     renderKpiCard(
         "##DiagRam",
         icons::kHardDrive,
-        is_id ? "Memori Proses & RAM Sistem" : "Process & System RAM",
+        kpi_ram_lbl.c_str(),
         ram_val,
         ram_sub,
         pal.accent
@@ -1686,7 +1690,7 @@ void StudioSettingsModal::renderTab07Diagnostics(
     renderKpiCard(
         "##DiagDec",
         icons::kFilm,
-        is_id ? "Dekoder Aktif" : "Active Decoder",
+        kpi_dec_lbl.c_str(),
         dec_label,
         dec_sub,
         pal.accent
@@ -1698,7 +1702,7 @@ void StudioSettingsModal::renderTab07Diagnostics(
     renderKpiCard(
         "##DiagStore",
         icons::kFolderOpen,
-        is_id ? "Mode Penyimpanan" : "Storage Mode",
+        kpi_store_lbl.c_str(),
         mode_str,
         data_short,
         pal.accent
@@ -1707,7 +1711,7 @@ void StudioSettingsModal::renderTab07Diagnostics(
     renderKpiCard(
         "##DiagAi",
         icons::kScan,
-        is_id ? "Status Model AI" : "AI Model Status",
+        kpi_ai_lbl.c_str(),
         ai_val,
         ai_sub,
         (ai_ready_count > 0) ? pal.semantic_positive : pal.text_secondary
@@ -1720,10 +1724,10 @@ void StudioSettingsModal::renderTab07Diagnostics(
     const float btn_h = m.control_h;
 
     const std::string copy_lbl = std::string(icons::kCopy) + "  " +
-        (is_id ? "Salin Info Sistem" : "Copy System Info") + "##CopyDiagBtn";
+        i18n.tr("settings.diagnostics.copy_system_info") + "###CopyDiagBtn";
     if (ImGui::Button(copy_lbl.c_str(), ImVec2(btn_w, btn_h))) {
         const std::string diag =
-            std::string("Replaylark v1.0.0 Diagnostics\n") +
+            std::string("Replaylark v1.1.0 Diagnostics\n") +
             "FPS: " + fps_val + " (" + frame_sub + ")\n" +
             "Hardware Tier: " + tier_buf + "\n" +
             "GPU: " + hw.selected_gpu.name + " (" + vram_sub + ")\n" +
@@ -1735,19 +1739,19 @@ void StudioSettingsModal::renderTab07Diagnostics(
             "Logs Dir: " + PortablePaths::wideToUtf8(paths.logsDir().wstring()) + "\n";
         ImGui::SetClipboardText(diag.c_str());
         if (on_toast) {
-            on_toast(is_id ? "Info sistem disalin ke clipboard" : i18n.tr("settings.diagnostics.copied_toast"));
+            on_toast(i18n.tr("settings.diagnostics.copied_toast"));
         }
     }
 
     ImGui::SameLine(0.0f, col_gap);
     const std::string log_lbl = std::string(icons::kFileText) + "  " +
-        (is_id ? "Buka Folder Log" : "Open Logs Folder") + "##OpenLogsDirBtn";
+        i18n.tr("settings.diagnostics.open_logs_folder") + "###OpenLogsDirBtn";
     if (ImGui::Button(log_lbl.c_str(), ImVec2(btn_w, btn_h))) {
         openFolderInExplorer(paths.logsDir());
     }
 
     const std::string data_lbl = std::string(icons::kFolderOpen) + "  " +
-        (is_id ? "Buka Folder Data" : "Open Data Folder") + "##OpenDataDirBtn";
+        i18n.tr("settings.diagnostics.open_data_folder") + "###OpenDataDirBtn";
     if (ImGui::Button(data_lbl.c_str(), ImVec2(btn_w, btn_h))) {
         openFolderInExplorer(paths.dataDir());
     }
@@ -1755,7 +1759,7 @@ void StudioSettingsModal::renderTab07Diagnostics(
     ImGui::SameLine(0.0f, col_gap);
     pushAccentButtonStyle(pal);
     const std::string test_lbl = std::string(icons::kPlay) + "  " +
-        (is_id ? "Jalankan Tes Sistem Cepat" : "Run Quick System Test") + "##QuickSysTestBtn";
+        i18n.tr("settings.diagnostics.run_quick_test") + "###QuickSysTestBtn";
     if (ImGui::Button(test_lbl.c_str(), ImVec2(btn_w, btn_h))) {
         std::error_code tec;
         std::filesystem::create_directories(paths.logsDir(), tec);
@@ -1772,39 +1776,22 @@ void StudioSettingsModal::renderTab07Diagnostics(
 
         char res_buf[220] = {};
         if (s_test_passed) {
-            if (is_id) {
-                std::snprintf(
-                    res_buf,
-                    sizeof(res_buf),
-                    "PASS (4/4) - GPU/Tier %d, Dekoder %s, Direktori Data/Log & Ruang Disk siap",
-                    static_cast<int>(hw.tier),
-                    dec_label.c_str()
-                );
-            } else {
-                std::snprintf(
-                    res_buf,
-                    sizeof(res_buf),
-                    "PASS (4/4) - Tier %d GPU, %s decoder, Data/Log directories & free disk healthy",
-                    static_cast<int>(hw.tier),
-                    dec_label.c_str()
-                );
-            }
+            std::snprintf(
+                res_buf,
+                sizeof(res_buf),
+                "PASS (4/4) - Tier %d | %s | %s",
+                static_cast<int>(hw.tier),
+                dec_label.c_str(),
+                i18n.tr("settings.diagnostics.quick_test_pass").c_str()
+            );
         } else {
-            if (is_id) {
-                std::snprintf(
-                    res_buf,
-                    sizeof(res_buf),
-                    "PERINGATAN (%d/4) - Periksa ruang disk kosong atau izin tulis folder data/log",
-                    passed_cnt
-                );
-            } else {
-                std::snprintf(
-                    res_buf,
-                    sizeof(res_buf),
-                    "WARN (%d/4) - Check free disk space or Data/Log folder permissions",
-                    passed_cnt
-                );
-            }
+            std::snprintf(
+                res_buf,
+                sizeof(res_buf),
+                "WARN (%d/4) - %s",
+                passed_cnt,
+                i18n.tr("settings.diagnostics.quick_test_warn").c_str()
+            );
         }
         s_test_banner = res_buf;
         if (on_toast) {
@@ -1857,7 +1844,7 @@ void StudioSettingsModal::render(
     }
 
     const ThemePalette& pal = theme.palette();
-    const std::string popup_id = "STUDIO SETTINGS##StudioSettingsModal";
+    const std::string popup_id = i18n.tr("settings.title") + "###StudioSettingsModal";
     if (open_popup_requested_) {
         ImGui::OpenPopup(popup_id.c_str());
         open_popup_requested_ = false;

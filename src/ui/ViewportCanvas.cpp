@@ -818,7 +818,7 @@ void ViewportCanvas::render(
     const ImVec2 avail = ImGui::GetContentRegionAvail();
 
     if (!hasVideo() && !hasOverrideFrame()) {
-        // Clean borderless centered empty state (Lucide film icon + 20 px SemiBold title + 13 px muted hint + 200x40 CTA).
+        // Clean centered guidance card (Lucide film icon + 20 px SemiBold title + 13 px muted hint + 1-click CTA).
         const UiMetrics& m = theme.metrics();
         const ImVec2 cur = ImGui::GetCursorPos();
         const std::string title = i18n.tr("viewport.empty_title");
@@ -827,56 +827,70 @@ void ViewportCanvas::render(
             : "viewport.empty_hint_tagging";
         const std::string hint = i18n.tr(hint_key);
 
-        ImGui::PushFont(theme.fontEmptyTitle());
-        const ImVec2 title_sz = ImGui::CalcTextSize(title.c_str());
-        ImGui::PopFont();
-        const ImVec2 hint_sz = ImGui::CalcTextSize(hint.c_str());
-        const ImVec2 icon_sz = ImGui::CalcTextSize(icons::kFilm);
-        const float err_h = last_error_.empty() ? 0.0f : (ImGui::GetTextLineHeight() + m.sp_8);
+        const float card_w = std::min(440.0f * theme.dpiScale(), std::max(260.0f, avail.x - m.sp_32 * 2.0f));
+        const float err_h = last_error_.empty() ? 0.0f : (ImGui::GetTextLineHeight() + m.sp_12);
+        const float card_h = std::round(210.0f * theme.dpiScale()) + err_h;
+        const float card_x = cur.x + std::max(0.0f, (avail.x - card_w) * 0.5f);
+        const float card_y = cur.y + std::max(m.sp_16, (avail.y - card_h) * 0.5f);
 
-        const float block_h = icon_sz.y + m.sp_12 + title_sz.y + m.sp_8 + hint_sz.y + err_h + m.sp_24 + m.cta_h;
-        float y = cur.y + std::max(m.sp_16, (avail.y - block_h) * 0.5f);
+        ImGui::SetCursorPos(ImVec2(card_x, card_y));
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.bg_card);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(m.sp_24, m.sp_24));
+        if (ImGui::BeginChild(
+                "##ViewportEmptyCard",
+                ImVec2(card_w, card_h),
+                ImGuiChildFlags_Border,
+                ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+            const float inner_w = ImGui::GetContentRegionAvail().x;
+            const ImVec2 icon_sz = ImGui::CalcTextSize(icons::kFilm);
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (inner_w - icon_sz.x) * 0.5f));
+            ImGui::TextColored(pal.accent, "%s", icons::kFilm);
 
-        // Icon
-        ImGui::SetCursorPos(ImVec2(cur.x + std::max(0.0f, (avail.x - icon_sz.x) * 0.5f), y));
-        ImGui::TextColored(pal.text_secondary, "%s", icons::kFilm);
-        y += icon_sz.y + m.sp_12;
+            ImGui::Dummy(ImVec2(0.0f, m.sp_4));
+            ImGui::PushFont(theme.fontEmptyTitle());
+            const ImVec2 title_sz = ImGui::CalcTextSize(title.c_str());
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (inner_w - title_sz.x) * 0.5f));
+            ImGui::TextColored(pal.text_primary, "%s", title.c_str());
+            ImGui::PopFont();
 
-        // 20 px SemiBold Title
-        ImGui::PushFont(theme.fontEmptyTitle());
-        ImGui::SetCursorPos(ImVec2(cur.x + std::max(0.0f, (avail.x - title_sz.x) * 0.5f), y));
-        ImGui::TextColored(pal.text_primary, "%s", title.c_str());
-        ImGui::PopFont();
-        y += title_sz.y + m.sp_8;
+            ImGui::Dummy(ImVec2(0.0f, m.sp_4));
+            const ImVec2 hint_sz = ImGui::CalcTextSize(hint.c_str(), nullptr, false, inner_w);
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (inner_w - std::min(inner_w, hint_sz.x)) * 0.5f));
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + inner_w);
+            ImGui::TextColored(pal.text_secondary, "%s", hint.c_str());
+            ImGui::PopTextWrapPos();
 
-        // 13 px Muted Hint
-        ImGui::SetCursorPos(ImVec2(cur.x + std::max(0.0f, (avail.x - hint_sz.x) * 0.5f), y));
-        ImGui::TextColored(pal.text_secondary, "%s", hint.c_str());
-        y += hint_sz.y;
+            if (!last_error_.empty()) {
+                ImGui::Dummy(ImVec2(0.0f, m.sp_8));
+                ImGui::PushTextWrapPos(0.0f);
+                ImGui::TextColored(pal.semantic_negative, "%s", last_error_.c_str());
+                ImGui::PopTextWrapPos();
+            }
 
-        if (!last_error_.empty()) {
-            y += m.sp_8;
-            const ImVec2 err_sz = ImGui::CalcTextSize(last_error_.c_str());
-            ImGui::SetCursorPos(ImVec2(cur.x + std::max(0.0f, (avail.x - err_sz.x) * 0.5f), y));
-            ImGui::TextColored(pal.semantic_negative, "%s", last_error_.c_str());
-            y += err_sz.y;
-        }
-
-        // 200x40 px Primary Accent CTA
-        y += m.sp_24;
-        const float cta_w = std::min(std::round(200.0f * theme.dpiScale()), std::max(140.0f, avail.x - m.sp_32));
-        ImGui::SetCursorPos(ImVec2(cur.x + std::max(0.0f, (avail.x - cta_w) * 0.5f), y));
-        const std::string open_btn = std::string(icons::kUpload) + "  " + i18n.tr("menus.file_import_video") + "##OpenMatchVideoBtn";
-        if (Ui::PrimaryButton(open_btn.c_str(), theme, cta_w, m.cta_h)) {
-            if (on_open_video_requested) {
-                on_open_video_requested();
+            ImGui::Dummy(ImVec2(0.0f, m.sp_16));
+            const float cta_w = std::min(std::round(240.0f * theme.dpiScale()), inner_w);
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (inner_w - cta_w) * 0.5f));
+            const std::string open_btn = std::string(icons::kUpload) + "  " + i18n.tr("menus.file_import_video") + "##OpenMatchVideoBtn";
+            if (Ui::PrimaryButton(open_btn.c_str(), theme, cta_w, m.cta_h)) {
+                if (on_open_video_requested) {
+                    on_open_video_requested();
+                }
+            }
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                ImGui::SetTooltip("%s", i18n.tr("tooltips.viewport_import_video").c_str());
             }
         }
+        ImGui::EndChild();
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor();
         return;
     }
 
-    constexpr float kTransportHeight = 76.0f;
-    const float video_area_h = std::max(80.0f, avail.y - kTransportHeight - 4.0f);
+    const float transport_h = std::max(
+        std::round(76.0f * theme.dpiScale()),
+        std::ceil(ImGui::GetFrameHeight() * 2.0f + 24.0f)
+    );
+    const float video_area_h = std::max(80.0f, avail.y - transport_h - 4.0f);
 
     // 1. Letterboxed 60 FPS GPU Video Canvas (95% neutral, zero color cast).
     ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.canvas);
@@ -966,7 +980,11 @@ void ViewportCanvas::render(
     // 2. Transport Controls & Scrub Timeline Bar.
     ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.panel);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 6.0f));
-    if (ImGui::BeginChild("##TransportBar", ImVec2(avail.x, kTransportHeight), ImGuiChildFlags_Border)) {
+    if (ImGui::BeginChild(
+            "##TransportBar",
+            ImVec2(avail.x, transport_h),
+            ImGuiChildFlags_Border,
+            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
         const float bar_inner_w = ImGui::GetContentRegionAvail().x;
 
         // Row 1: Responsive scrub timeline bar.
@@ -1007,6 +1025,9 @@ void ViewportCanvas::render(
 
         ImGui::PopStyleColor(5);
         ImGui::PopItemWidth();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+            ImGui::SetTooltip("%s", i18n.tr("tooltips.viewport_scrub").c_str());
+        }
 
         ImGui::Spacing();
 
@@ -1043,6 +1064,9 @@ void ViewportCanvas::render(
         if (playing) {
             popAccentButton();
         }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+            ImGui::SetTooltip("%s (Space)", i18n.tr("toolbar.play_pause").c_str());
+        }
 
         ImGui::SameLine(0.0f, 4.0f);
         if (Ui::IconButton((std::string(icons::kSkipForward) + "##StepFwd").c_str(), theme, tr_h)) {
@@ -1072,6 +1096,7 @@ void ViewportCanvas::render(
             }
         }
         ImGui::PushItemWidth(66.0f);
+        Ui::PushPopupStyle(theme);
         if (ImGui::BeginCombo("##PlaybackSpeed", kSpeedLabels[static_cast<size_t>(current_speed_idx)])) {
             for (int i = 0; i < 5; ++i) {
                 const bool selected = (i == current_speed_idx);
@@ -1084,7 +1109,11 @@ void ViewportCanvas::render(
             }
             ImGui::EndCombo();
         }
+        Ui::PopPopupStyle();
         ImGui::PopItemWidth();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+            ImGui::SetTooltip("%s", i18n.tr("tooltips.viewport_speed").c_str());
+        }
 
         // Loop playback toggle.
         ImGui::SameLine(0.0f, 6.0f);
@@ -1131,6 +1160,9 @@ void ViewportCanvas::render(
             }
         }
         ImGui::PopItemWidth();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+            ImGui::SetTooltip("%s", i18n.tr("tooltips.viewport_volume").c_str());
+        }
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !has_audio) {
             ImGui::SetTooltip("%s", i18n.tr("tooltips.no_audio_track").c_str());
@@ -1149,6 +1181,9 @@ void ViewportCanvas::render(
             }
             if (active) {
                 popAccentButton();
+            }
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                ImGui::SetTooltip("%s", i18n.tr("tooltips.viewport_lineup").c_str());
             }
         }
 
@@ -1213,6 +1248,36 @@ void ViewportCanvas::renderTelestrationOverlay(
     eval_ctx.unit_system = tele.unit_system;
     eval_ctx.entity_foot_resolver = tele.entity_foot_resolver;
 
+    auto drawDashedLine = [&](const ImVec2& a, const ImVec2& b, ImU32 col, float thickness, float dash_px = 8.0f, float gap_px = 5.0f) {
+        const float dx = b.x - a.x;
+        const float dy = b.y - a.y;
+        const float dist = std::hypot(dx, dy);
+        if (dist < 1.0f) {
+            return;
+        }
+        const float ux = dx / dist;
+        const float uy = dy / dist;
+        float pos = 0.0f;
+        while (pos < dist) {
+            const float seg_end = std::min(dist, pos + dash_px);
+            dl->AddLine(
+                ImVec2(a.x + ux * pos, a.y + uy * pos),
+                ImVec2(a.x + ux * seg_end, a.y + uy * seg_end),
+                col,
+                thickness
+            );
+            pos += dash_px + gap_px;
+        }
+    };
+
+    auto isMultiPointTool = [](DrawingTool t) noexcept -> bool {
+        return t == DrawingTool::ZonePolygon || t == DrawingTool::ConnectedLine;
+    };
+
+    if (is_drafting_poly_ && (calibrating || tele.active_tool != draft_tool_)) {
+        cancelDraft();
+    }
+
     // 1. Draw crisp screen-space vector text labels (Ruler distances, PlayerRing badges, TextCallouts).
     const auto render_cmds = tele.scene_graph->buildRenderList(current_time_ms_, eval_ctx);
     for (const auto& cmd : render_cmds) {
@@ -1232,22 +1297,145 @@ void ViewportCanvas::renderTelestrationOverlay(
         dl->AddText(ImVec2(box_min.x + 6.0f, box_min.y + 3.0f), ThemePalette::toU32(txt_col), cmd.overlay_text.c_str());
     }
 
-    // 2. Highlight selected object bounding box.
-    if (!calibrating && tele.selected_object_id != nullptr && !tele.selected_object_id->empty()) {
-        if (const auto* sel = tele.scene_graph->findObject(*tele.selected_object_id)) {
-            const RectF b = sel->screenBounds(eval_ctx);
+    const ImVec2 mouse_pos = ImGui::GetIO().MousePos;
+    const bool mouse_in_img =
+        mouse_pos.x >= img_min.x && mouse_pos.x <= img_min.x + img_size.x &&
+        mouse_pos.y >= img_min.y && mouse_pos.y <= img_min.y + img_size.y;
+    const Vec2 mouse_video_px = screenToVideo(mouse_pos);
+
+    // 1b. Interactive "Correct Position" click-to-reanchor mode.
+    if (!calibrating && tele.is_correcting_position != nullptr && *tele.is_correcting_position) {
+        if (mouse_in_img) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_None);
+            const ImU32 xhair_col = ThemePalette::toU32(pal.accent);
+            const ImU32 xhair_shadow = ThemePalette::toU32(ImVec4(0.0f, 0.0f, 0.0f, 0.75f));
+            constexpr float kArm = 12.0f;
+            dl->AddLine(ImVec2(mouse_pos.x - kArm, mouse_pos.y), ImVec2(mouse_pos.x + kArm, mouse_pos.y), xhair_shadow, 3.0f);
+            dl->AddLine(ImVec2(mouse_pos.x, mouse_pos.y - kArm), ImVec2(mouse_pos.x, mouse_pos.y + kArm), xhair_shadow, 3.0f);
+            dl->AddLine(ImVec2(mouse_pos.x - kArm, mouse_pos.y), ImVec2(mouse_pos.x + kArm, mouse_pos.y), xhair_col, 1.6f);
+            dl->AddLine(ImVec2(mouse_pos.x, mouse_pos.y - kArm), ImVec2(mouse_pos.x, mouse_pos.y + kArm), xhair_col, 1.6f);
+            dl->AddCircle(mouse_pos, 5.0f, xhair_col, 16, 1.5f);
+        }
+
+        const std::string prompt = i18n.tr("telestration.correct_position_hint");
+        const ImVec2 prompt_sz = ImGui::CalcTextSize(prompt.c_str());
+        const float pad_x = 12.0f;
+        const float pad_y = 6.0f;
+        const ImVec2 pill_min(
+            img_min.x + (img_size.x - prompt_sz.x) * 0.5f - pad_x,
+            img_min.y + img_size.y - prompt_sz.y - pad_y * 2.0f - 12.0f
+        );
+        const ImVec2 pill_max(
+            pill_min.x + prompt_sz.x + pad_x * 2.0f,
+            pill_min.y + prompt_sz.y + pad_y * 2.0f
+        );
+        ImVec4 pill_bg = pal.panel;
+        pill_bg.w = 0.90f;
+        dl->AddRectFilled(pill_min, pill_max, ThemePalette::toU32(pill_bg), 6.0f);
+        dl->AddRect(pill_min, pill_max, ThemePalette::toU32(pal.accent), 6.0f, 0, 1.4f);
+        dl->AddText(ImVec2(pill_min.x + pad_x, pill_min.y + pad_y), ThemePalette::toU32(pal.ink), prompt.c_str());
+
+        if (mouse_in_img && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            if (tele.on_correct_position_click) {
+                tele.on_correct_position_click(mouse_video_px);
+            }
+        }
+        return;
+    }
+
+    // 2. Highlight selected object bounding box + interactive 6 px control handles.
+    int hovered_handle_idx = -1;
+    bool hovered_midpoint_promo = false;
+    telestration::GraphicObject* selected_obj = nullptr;
+    if (!calibrating && !is_drafting_poly_ &&
+        tele.selected_object_id != nullptr && !tele.selected_object_id->empty()) {
+        selected_obj = tele.scene_graph->findObject(*tele.selected_object_id);
+        if (selected_obj != nullptr) {
+            const RectF b = selected_obj->screenBounds(eval_ctx);
             const ImVec2 p0 = videoToScreen(Vec2{b.x, b.y});
             const ImVec2 p1 = videoToScreen(Vec2{b.x + b.w, b.y + b.h});
-            dl->AddRect(p0, p1, ThemePalette::toU32(pal.accent), 2.0f, 0, 1.8f);
+            ImVec4 bbox_col = pal.accent;
+            bbox_col.w = 0.55f;
+            dl->AddRect(p0, p1, ThemePalette::toU32(bbox_col), 2.0f, 0, 1.2f);
+
+            const auto handles = selected_obj->getControlHandles(eval_ctx);
+            const auto midpoint_promo = selected_obj->getMidpointPromoHandle(eval_ctx);
+            const bool screen_space = selected_obj->usesScreenSpaceHandles();
+            auto handleToScreen = [&](Vec2 h) -> ImVec2 {
+                return screen_space ? videoToScreen(h) : videoToScreen(eval_ctx.toScreenPx(h));
+            };
+
+            // Prioritize handle hit-testing (10 px radius; 12 px for straight-arrow midpoint Bezier promo).
+            if (tele.active_tool == DrawingTool::Select && !is_dragging_object_) {
+                float best_dist = 10.0f;
+                for (size_t i = 0; i < handles.size(); ++i) {
+                    const ImVec2 hs = handleToScreen(handles[i]);
+                    const float d = std::hypot(mouse_pos.x - hs.x, mouse_pos.y - hs.y);
+                    if (d <= best_dist) {
+                        best_dist = d;
+                        hovered_handle_idx = static_cast<int>(i);
+                    }
+                }
+                if (hovered_handle_idx < 0 && midpoint_promo.has_value()) {
+                    const ImVec2 ms = handleToScreen(*midpoint_promo);
+                    if (std::hypot(mouse_pos.x - ms.x, mouse_pos.y - ms.y) <= 12.0f) {
+                        hovered_midpoint_promo = true;
+                    }
+                }
+            }
+
+            if (hovered_handle_idx >= 0 || hovered_midpoint_promo || is_dragging_handle_) {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            }
+
+            // Draw subtle Bezier tangent guides when an ArrowPath has an active curve control point.
+            if (selected_obj->object_type == telestration::GraphicObjectType::ArrowPath && handles.size() == 3) {
+                ImVec4 tan_col = pal.accent;
+                tan_col.w = 0.45f;
+                const ImVec2 s0 = handleToScreen(handles[0]);
+                const ImVec2 s1 = handleToScreen(handles[1]);
+                const ImVec2 sc = handleToScreen(handles[2]);
+                drawDashedLine(s0, sc, ThemePalette::toU32(tan_col), 1.2f, 5.0f, 4.0f);
+                drawDashedLine(sc, s1, ThemePalette::toU32(tan_col), 1.2f, 5.0f, 4.0f);
+            }
+
+            // Render crisp 6 px circular control handles (7.5 px on hover/active).
+            const ImVec4 fill_dark(0.08f, 0.09f, 0.11f, 0.95f);
+            const ImU32 fill_u32 = ThemePalette::toU32(fill_dark);
+            const ImU32 border_u32 = ThemePalette::toU32(pal.accent);
+            const ImU32 active_border_u32 = ThemePalette::toU32(pal.ink);
+            for (size_t i = 0; i < handles.size(); ++i) {
+                const ImVec2 hs = handleToScreen(handles[i]);
+                const bool is_active =
+                    (is_dragging_handle_ && active_handle_index_ == static_cast<int>(i)) ||
+                    (hovered_handle_idx == static_cast<int>(i));
+                const float rad = is_active ? 7.5f : 6.0f;
+                dl->AddCircleFilled(hs, rad, fill_u32, 20);
+                dl->AddCircle(hs, rad, is_active ? active_border_u32 : border_u32, 20, is_active ? 2.2f : 1.8f);
+            }
+
+            // Render subtle ghost midpoint diamond for straight ArrowPath (grab to bend into Bezier curve).
+            if (midpoint_promo.has_value()) {
+                const ImVec2 ms = handleToScreen(*midpoint_promo);
+                const float r = hovered_midpoint_promo ? 7.0f : 5.5f;
+                ImVec4 ghost_fill = pal.panel;
+                ghost_fill.w = hovered_midpoint_promo ? 0.92f : 0.72f;
+                ImVec4 ghost_border = pal.accent;
+                ghost_border.w = hovered_midpoint_promo ? 1.0f : 0.75f;
+                const ImVec2 pts[4] = {
+                    ImVec2(ms.x, ms.y - r),
+                    ImVec2(ms.x + r, ms.y),
+                    ImVec2(ms.x, ms.y + r),
+                    ImVec2(ms.x - r, ms.y)
+                };
+                dl->AddConvexPolyFilled(pts, 4, ThemePalette::toU32(ghost_fill));
+                dl->AddPolyline(pts, 4, ThemePalette::toU32(ghost_border), ImDrawFlags_Closed, hovered_midpoint_promo ? 2.0f : 1.5f);
+            }
         }
     }
 
     // 2b. Optional AI multi-player detected bounding boxes (click any box to attach active tool).
     if (!calibrating && tele.detected_players != nullptr && !tele.detected_players->empty()) {
-        const ImVec2 mouse_pos = ImGui::GetMousePos();
-        const bool mouse_in_img =
-            mouse_pos.x >= img_min.x && mouse_pos.x <= img_min.x + img_size.x &&
-            mouse_pos.y >= img_min.y && mouse_pos.y <= img_min.y + img_size.y;
         const bool clicked_box = mouse_in_img && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
         bool handled_click = false;
 
@@ -1283,6 +1471,226 @@ void ViewportCanvas::renderTelestrationOverlay(
                 handled_click = true;
             }
         }
+    }
+
+    // 2c. Live Ghost Preview while dragging to create a single-gesture object.
+    Vec2 snapped_create_end_px = mouse_video_px;
+    if (!calibrating && is_creating_drag_) {
+        const auto siblings = tele.scene_graph->collectSiblingSnapBoxes("", eval_ctx);
+        const auto snap = telestration::SnappingGuides::snapPoint(mouse_video_px, vid_w, vid_h, siblings, 8.0f);
+        active_snap_guides_ = snap.guides;
+        snapped_create_end_px = snap.snapped_px;
+
+        const ImVec2 s0 = videoToScreen(drag_start_video_px_);
+        const ImVec2 s1 = videoToScreen(snapped_create_end_px);
+        ImVec4 accent_ghost = pal.accent;
+        accent_ghost.w = 0.88f;
+        const ImU32 accent_u32 = ThemePalette::toU32(accent_ghost);
+        ImVec4 fill_ghost = pal.accent;
+        fill_ghost.w = 0.18f;
+        const ImU32 fill_u32 = ThemePalette::toU32(fill_ghost);
+
+        switch (tele.active_tool) {
+            case DrawingTool::ArrowPath: {
+                drawDashedLine(s0, s1, accent_u32, 2.4f, 9.0f, 5.0f);
+                dl->AddCircleFilled(s0, 4.0f, accent_u32);
+                const float dx = s1.x - s0.x;
+                const float dy = s1.y - s0.y;
+                const float len = std::hypot(dx, dy);
+                if (len > 4.0f) {
+                    const float ux = dx / len;
+                    const float uy = dy / len;
+                    const float head_len = std::clamp(len * 0.22f, 12.0f, 22.0f);
+                    const float head_hw = head_len * 0.55f;
+                    const ImVec2 base(s1.x - ux * head_len, s1.y - uy * head_len);
+                    const ImVec2 p_left(base.x - uy * head_hw, base.y + ux * head_hw);
+                    const ImVec2 p_right(base.x + uy * head_hw, base.y - ux * head_hw);
+                    dl->AddTriangleFilled(s1, p_left, p_right, accent_u32);
+                }
+                break;
+            }
+            case DrawingTool::RulerMeasure: {
+                dl->AddLine(s0, s1, accent_u32, 2.0f);
+                const float dx = s1.x - s0.x;
+                const float dy = s1.y - s0.y;
+                const float len = std::hypot(dx, dy);
+                if (len > 2.0f) {
+                    const float nx = -dy / len;
+                    const float ny = dx / len;
+                    constexpr float kTick = 7.0f;
+                    dl->AddLine(ImVec2(s0.x - nx * kTick, s0.y - ny * kTick), ImVec2(s0.x + nx * kTick, s0.y + ny * kTick), accent_u32, 2.0f);
+                    dl->AddLine(ImVec2(s1.x - nx * kTick, s1.y - ny * kTick), ImVec2(s1.x + nx * kTick, s1.y + ny * kTick), accent_u32, 2.0f);
+
+                    std::string dist_lbl;
+                    if (eval_ctx.has3DHomography()) {
+                        const auto p0 = eval_ctx.screenToPitch(drag_start_video_px_);
+                        const auto p1 = eval_ctx.screenToPitch(snapped_create_end_px);
+                        if (p0 && p1) {
+                            const double dist_m = static_cast<double>(vision::PitchModel::distanceMeters(*p0, *p1));
+                            dist_lbl = LocalizationManager::formatDistance(dist_m, eval_ctx.unit_system);
+                        }
+                    }
+                    if (dist_lbl.empty()) {
+                        const float vdx = snapped_create_end_px.x - drag_start_video_px_.x;
+                        const float vdy = snapped_create_end_px.y - drag_start_video_px_.y;
+                        const float dist_px = std::hypot(vdx, vdy);
+                        const float pct = (dist_px / std::max(1.0f, vid_w)) * 100.0f;
+                        char buf[48] = {};
+                        std::snprintf(buf, sizeof(buf), "%.0f px (%.1f%%)", dist_px, pct);
+                        dist_lbl = buf;
+                    }
+                    const ImVec2 mid((s0.x + s1.x) * 0.5f, (s0.y + s1.y) * 0.5f);
+                    const ImVec2 txt_sz = ImGui::CalcTextSize(dist_lbl.c_str());
+                    const ImVec2 bmin(mid.x - txt_sz.x * 0.5f - 7.0f, mid.y - txt_sz.y * 0.5f - 4.0f);
+                    const ImVec2 bmax(mid.x + txt_sz.x * 0.5f + 7.0f, mid.y + txt_sz.y * 0.5f + 4.0f);
+                    ImVec4 pill_bg = pal.panel;
+                    pill_bg.w = 0.90f;
+                    dl->AddRectFilled(bmin, bmax, ThemePalette::toU32(pill_bg), 5.0f);
+                    dl->AddRect(bmin, bmax, accent_u32, 5.0f, 0, 1.2f);
+                    dl->AddText(ImVec2(bmin.x + 7.0f, bmin.y + 4.0f), ThemePalette::toU32(pal.ink), dist_lbl.c_str());
+                }
+                break;
+            }
+            case DrawingTool::PlayerRing: {
+                const float drag_r = std::hypot(s1.x - s0.x, s1.y - s0.y);
+                const float rx = (drag_r <= 6.0f) ? 28.0f : drag_r;
+                const float ry = has_h ? (rx * 0.52f) : rx;
+                constexpr int kSegs = 36;
+                std::vector<ImVec2> ring_pts;
+                ring_pts.reserve(kSegs);
+                for (int i = 0; i < kSegs; ++i) {
+                    const float ang = (static_cast<float>(i) / static_cast<float>(kSegs)) * 6.2831853f;
+                    ring_pts.emplace_back(s0.x + std::cos(ang) * rx, s0.y + std::sin(ang) * ry);
+                }
+                dl->AddConvexPolyFilled(ring_pts.data(), kSegs, fill_u32);
+                dl->AddPolyline(ring_pts.data(), kSegs, accent_u32, ImDrawFlags_Closed, 2.2f);
+                dl->AddCircleFilled(s0, 3.5f, accent_u32);
+                break;
+            }
+            case DrawingTool::Spotlight: {
+                const float drag_r = std::hypot(s1.x - s0.x, s1.y - s0.y);
+                const float half_w = (drag_r <= 6.0f) ? 28.0f : drag_r;
+                const float top_hw = half_w * 0.55f;
+                const float cone_h = std::clamp(half_w * 2.6f, 56.0f, img_size.y * 0.65f);
+                const ImVec2 cone[4] = {
+                    ImVec2(s0.x - top_hw, s0.y - cone_h),
+                    ImVec2(s0.x + top_hw, s0.y - cone_h),
+                    ImVec2(s0.x + half_w, s0.y),
+                    ImVec2(s0.x - half_w, s0.y)
+                };
+                ImVec4 warm_fill = pal.warning;
+                warm_fill.w = 0.22f;
+                dl->AddConvexPolyFilled(cone, 4, ThemePalette::toU32(warm_fill));
+                dl->AddPolyline(cone, 4, accent_u32, ImDrawFlags_Closed, 1.8f);
+                dl->AddCircleFilled(s0, 3.5f, accent_u32);
+                break;
+            }
+            case DrawingTool::OffsideLine: {
+                if (eval_ctx.has3DHomography()) {
+                    const auto p = eval_ctx.screenToPitch(snapped_create_end_px);
+                    if (p.has_value()) {
+                        const float pitch_w = (eval_ctx.pitch != nullptr) ? eval_ctx.pitch->widthMeters() : 68.0f;
+                        const ImVec2 a = videoToScreen(eval_ctx.toScreenPx(Vec2{p->x, 0.0f}));
+                        const ImVec2 b = videoToScreen(eval_ctx.toScreenPx(Vec2{p->x, pitch_w}));
+                        drawDashedLine(a, b, accent_u32, 2.2f, 10.0f, 6.0f);
+                    }
+                } else {
+                    drawDashedLine(ImVec2(s1.x, img_min.y), ImVec2(s1.x, img_min.y + img_size.y), accent_u32, 2.2f, 10.0f, 6.0f);
+                }
+                break;
+            }
+            case DrawingTool::TextCallout: {
+                const float scale_x = img_size.x / vid_w;
+                const float scale_y = img_size.y / vid_h;
+                const float hw = 110.0f * scale_x;
+                const float hh = 22.0f * scale_y;
+                const ImVec2 b0(s1.x - hw, s1.y - hh);
+                const ImVec2 b1(s1.x + hw, s1.y + hh);
+                ImVec4 box_bg = pal.panel;
+                box_bg.w = 0.65f;
+                dl->AddRectFilled(b0, b1, ThemePalette::toU32(box_bg), 5.0f);
+                dl->AddRect(b0, b1, accent_u32, 5.0f, 0, 1.6f);
+                dl->AddCircleFilled(s1, 3.0f, accent_u32);
+                break;
+            }
+            default:
+                break;
+        }
+    }
+
+    // 2d. Live Multi-Click Rubber-Band Ghost Preview for ZonePolygon & ConnectedLine.
+    if (!calibrating && is_drafting_poly_ && !draft_points_video_px_.empty()) {
+        ImVec4 accent_col = pal.accent;
+        accent_col.w = 0.92f;
+        const ImU32 accent_u32 = ThemePalette::toU32(accent_col);
+        ImVec4 fill_col = pal.accent;
+        fill_col.w = 0.16f;
+        const ImU32 fill_u32 = ThemePalette::toU32(fill_col);
+        const ImVec4 dot_dark(0.08f, 0.09f, 0.11f, 0.95f);
+
+        std::vector<ImVec2> screen_pts;
+        screen_pts.reserve(draft_points_video_px_.size() + 1);
+        for (const auto& vp : draft_points_video_px_) {
+            screen_pts.push_back(videoToScreen(vp));
+        }
+
+        const bool close_to_first =
+            (draft_tool_ == DrawingTool::ZonePolygon) &&
+            (screen_pts.size() >= 3) &&
+            (std::hypot(mouse_pos.x - screen_pts[0].x, mouse_pos.y - screen_pts[0].y) <= 12.0f);
+
+        const ImVec2 live_cursor = close_to_first ? screen_pts[0] : mouse_pos;
+
+        if (draft_tool_ == DrawingTool::ZonePolygon && screen_pts.size() >= 2) {
+            std::vector<ImVec2> preview_poly = screen_pts;
+            if (!close_to_first) {
+                preview_poly.push_back(live_cursor);
+            }
+            if (preview_poly.size() >= 3) {
+                dl->AddConvexPolyFilled(preview_poly.data(), static_cast<int>(preview_poly.size()), fill_u32);
+            }
+        }
+
+        for (size_t i = 0; i + 1 < screen_pts.size(); ++i) {
+            dl->AddLine(screen_pts[i], screen_pts[i + 1], accent_u32, 2.2f);
+        }
+
+        // Rubber-band segment from last placed vertex to current cursor.
+        drawDashedLine(screen_pts.back(), live_cursor, accent_u32, 2.0f, 8.0f, 5.0f);
+
+        // Closing preview edge back to vertex 0 for ZonePolygon.
+        if (draft_tool_ == DrawingTool::ZonePolygon && screen_pts.size() >= 2 && !close_to_first) {
+            ImVec4 close_col = pal.accent;
+            close_col.w = 0.40f;
+            drawDashedLine(live_cursor, screen_pts[0], ThemePalette::toU32(close_col), 1.4f, 6.0f, 5.0f);
+        }
+
+        // Crisp placed vertex dots.
+        for (size_t i = 0; i < screen_pts.size(); ++i) {
+            const bool highlight_start = (i == 0 && close_to_first);
+            const float rad = highlight_start ? 8.0f : 4.8f;
+            dl->AddCircleFilled(screen_pts[i], rad, ThemePalette::toU32(dot_dark), 16);
+            dl->AddCircle(screen_pts[i], rad, accent_u32, 16, highlight_start ? 2.4f : 1.8f);
+        }
+
+        // Subtle non-intrusive bottom-center hint pill inside the viewport.
+        const std::string hint = i18n.tr("telestration.draft_poly_hint");
+        const ImVec2 hint_sz = ImGui::CalcTextSize(hint.c_str());
+        const float pad_x = 12.0f;
+        const float pad_y = 6.0f;
+        const ImVec2 pill_min(
+            img_min.x + (img_size.x - hint_sz.x) * 0.5f - pad_x,
+            img_min.y + img_size.y - hint_sz.y - pad_y * 2.0f - 12.0f
+        );
+        const ImVec2 pill_max(
+            pill_min.x + hint_sz.x + pad_x * 2.0f,
+            pill_min.y + hint_sz.y + pad_y * 2.0f
+        );
+        ImVec4 pill_bg = pal.panel;
+        pill_bg.w = 0.88f;
+        dl->AddRectFilled(pill_min, pill_max, ThemePalette::toU32(pill_bg), 6.0f);
+        dl->AddRect(pill_min, pill_max, ThemePalette::toU32(pal.hairline), 6.0f, 0, 1.0f);
+        dl->AddText(ImVec2(pill_min.x + pad_x, pill_min.y + pad_y), ThemePalette::toU32(pal.ink), hint.c_str());
     }
 
     // 3. Draw active SnappingGuides hairlines while dragging.
@@ -1445,15 +1853,11 @@ void ViewportCanvas::renderTelestrationOverlay(
         return;
     }
 
-    // 5. Direct Canvas Manipulation (Select / Move / Create / Context Menu).
-    const ImVec2 mouse_pos = ImGui::GetIO().MousePos;
-    const bool mouse_in_img =
-        mouse_pos.x >= img_min.x && mouse_pos.x <= img_min.x + img_size.x &&
-        mouse_pos.y >= img_min.y && mouse_pos.y <= img_min.y + img_size.y;
-    const Vec2 mouse_video_px = screenToVideo(mouse_pos);
-
+    // 5. Direct Canvas Manipulation (Handles / Select / Move / Multi-Click / Create / Context Menu).
     if (mouse_in_img && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
-        if (auto* hit = tele.scene_graph->hitTest(mouse_video_px, eval_ctx, current_time_ms_)) {
+        if (is_drafting_poly_) {
+            cancelDraft();
+        } else if (auto* hit = tele.scene_graph->hitTest(mouse_video_px, eval_ctx, current_time_ms_)) {
             context_menu_obj_id_ = hit->id;
             if (tele.selected_object_id != nullptr) {
                 *tele.selected_object_id = hit->id;
@@ -1462,6 +1866,8 @@ void ViewportCanvas::renderTelestrationOverlay(
         }
     }
 
+    ImGui::SetNextWindowSizeConstraints(ImVec2(std::round(180.0f * theme.dpiScale()), 0.0f), ImVec2(FLT_MAX, FLT_MAX));
+    Ui::PushPopupStyle(theme);
     if (ImGui::BeginPopup("##CanvasObjCtxMenu")) {
         if (ImGui::MenuItem(i18n.tr("telestration.duplicate").c_str()) && tele.on_duplicate_object) {
             tele.on_duplicate_object(context_menu_obj_id_);
@@ -1481,23 +1887,128 @@ void ViewportCanvas::renderTelestrationOverlay(
         }
         ImGui::EndPopup();
     }
+    Ui::PopPopupStyle();
+
+    auto commitDraftPoly = [&]() {
+        const size_t min_pts = (draft_tool_ == DrawingTool::ZonePolygon) ? 3u : 2u;
+        if (draft_points_video_px_.size() >= min_pts && tele.on_create_poly_object) {
+            const telestration::GraphicObjectType obj_type = (draft_tool_ == DrawingTool::ZonePolygon)
+                ? telestration::GraphicObjectType::ZonePolygon
+                : telestration::GraphicObjectType::ConnectedLine;
+            tele.on_create_poly_object(obj_type, draft_points_video_px_);
+        }
+        cancelDraft();
+    };
+
+    if (is_drafting_poly_ && !ImGui::GetIO().WantTextInput) {
+        if (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)) {
+            commitDraftPoly();
+        } else if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+            cancelDraft();
+        }
+    }
 
     if (mouse_in_img && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGui::IsPopupOpen("##CanvasObjCtxMenu")) {
         if (tele.active_tool == DrawingTool::Select) {
-            auto* hit = tele.scene_graph->hitTest(mouse_video_px, eval_ctx, current_time_ms_);
-            if (tele.selected_object_id != nullptr) {
-                *tele.selected_object_id = (hit != nullptr) ? hit->id : std::string{};
-            }
-            if (hit != nullptr) {
-                is_dragging_object_ = true;
+            if (selected_obj != nullptr && hovered_handle_idx >= 0) {
+                pre_drag_obj_json_ = selected_obj->toJson();
+                is_dragging_handle_ = true;
+                active_handle_index_ = hovered_handle_idx;
                 drag_start_video_px_ = mouse_video_px;
                 drag_last_video_px_ = mouse_video_px;
+            } else if (selected_obj != nullptr && hovered_midpoint_promo) {
+                pre_drag_obj_json_ = selected_obj->toJson();
+                Vec2 native_pos = mouse_video_px;
+                if (!selected_obj->usesScreenSpaceHandles() && eval_ctx.has3DHomography()) {
+                    if (const auto p = eval_ctx.screenToPitch(mouse_video_px); p.has_value()) {
+                        native_pos = *p;
+                    }
+                }
+                const int promoted_idx = selected_obj->promoteMidpointHandle(native_pos, eval_ctx);
+                if (promoted_idx >= 0) {
+                    is_dragging_handle_ = true;
+                    active_handle_index_ = promoted_idx;
+                    drag_start_video_px_ = mouse_video_px;
+                    drag_last_video_px_ = mouse_video_px;
+                }
+            } else {
+                auto* hit = tele.scene_graph->hitTest(mouse_video_px, eval_ctx, current_time_ms_);
+                if (tele.selected_object_id != nullptr) {
+                    *tele.selected_object_id = (hit != nullptr) ? hit->id : std::string{};
+                }
+                if (hit != nullptr) {
+                    pre_drag_obj_json_ = hit->toJson();
+                    is_dragging_object_ = true;
+                    drag_start_video_px_ = mouse_video_px;
+                    drag_last_video_px_ = mouse_video_px;
+                }
+            }
+        } else if (isMultiPointTool(tele.active_tool)) {
+            if (is_drafting_poly_ && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+                commitDraftPoly();
+            } else {
+                const bool close_poly =
+                    is_drafting_poly_ &&
+                    (draft_tool_ == DrawingTool::ZonePolygon) &&
+                    (draft_points_video_px_.size() >= 3) &&
+                    (std::hypot(mouse_pos.x - videoToScreen(draft_points_video_px_[0]).x,
+                                mouse_pos.y - videoToScreen(draft_points_video_px_[0]).y) <= 12.0f);
+                if (close_poly) {
+                    commitDraftPoly();
+                } else {
+                    if (!is_drafting_poly_) {
+                        is_drafting_poly_ = true;
+                        draft_tool_ = tele.active_tool;
+                        draft_points_video_px_.clear();
+                    }
+                    const bool dup_click =
+                        !draft_points_video_px_.empty() &&
+                        std::hypot(mouse_pos.x - videoToScreen(draft_points_video_px_.back()).x,
+                                   mouse_pos.y - videoToScreen(draft_points_video_px_.back()).y) <= 4.0f;
+                    if (!dup_click) {
+                        draft_points_video_px_.push_back(mouse_video_px);
+                    }
+                }
             }
         } else {
             is_creating_drag_ = true;
             drag_start_video_px_ = mouse_video_px;
             drag_last_video_px_ = mouse_video_px;
         }
+    }
+
+    if (is_dragging_handle_ && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+        active_snap_guides_.clear();
+        if (selected_obj != nullptr && active_handle_index_ >= 0) {
+            const auto siblings = tele.scene_graph->collectSiblingSnapBoxes(selected_obj->id, eval_ctx);
+            const auto snap = telestration::SnappingGuides::snapPoint(mouse_video_px, vid_w, vid_h, siblings, 8.0f);
+            active_snap_guides_ = snap.guides;
+            const Vec2 target_px = snap.snapped_px;
+
+            Vec2 native_pos = target_px;
+            if (!selected_obj->usesScreenSpaceHandles() && eval_ctx.has3DHomography()) {
+                if (const auto p = eval_ctx.screenToPitch(target_px); p.has_value()) {
+                    native_pos = *p;
+                }
+            }
+            selected_obj->setControlHandle(active_handle_index_, native_pos, eval_ctx);
+            drag_last_video_px_ = target_px;
+        }
+    }
+
+    if (is_dragging_handle_ && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+        is_dragging_handle_ = false;
+        active_handle_index_ = -1;
+        active_snap_guides_.clear();
+        if (selected_obj != nullptr && !pre_drag_obj_json_.is_null()) {
+            const nlohmann::json after_json = selected_obj->toJson();
+            if (after_json != pre_drag_obj_json_ && tele.on_commit_object_edit) {
+                tele.on_commit_object_edit(selected_obj->id, pre_drag_obj_json_, after_json);
+            } else if (tele.on_scene_committed) {
+                tele.on_scene_committed();
+            }
+        }
+        pre_drag_obj_json_ = nlohmann::json{};
     }
 
     if (is_dragging_object_ && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
@@ -1508,8 +2019,10 @@ void ViewportCanvas::renderTelestrationOverlay(
             active_snap_guides_ = snap.guides;
             const Vec2 target_px = snap.snapped_px;
 
+            const auto* obj_ptr = tele.scene_graph->findObject(*tele.selected_object_id);
+            const bool screen_space = (obj_ptr != nullptr && obj_ptr->usesScreenSpaceHandles());
             Vec2 delta_coord{target_px.x - drag_last_video_px_.x, target_px.y - drag_last_video_px_.y};
-            if (eval_ctx.has3DHomography()) {
+            if (!screen_space && eval_ctx.has3DHomography()) {
                 const auto p0 = eval_ctx.screenToPitch(drag_last_video_px_);
                 const auto p1 = eval_ctx.screenToPitch(target_px);
                 if (p0 && p1) {
@@ -1526,14 +2039,23 @@ void ViewportCanvas::renderTelestrationOverlay(
     if (is_dragging_object_ && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
         is_dragging_object_ = false;
         active_snap_guides_.clear();
-        if (tele.on_scene_committed) {
+        if (selected_obj != nullptr && !pre_drag_obj_json_.is_null()) {
+            const nlohmann::json after_json = selected_obj->toJson();
+            if (after_json != pre_drag_obj_json_ && tele.on_commit_object_edit) {
+                tele.on_commit_object_edit(selected_obj->id, pre_drag_obj_json_, after_json);
+            } else if (tele.on_scene_committed) {
+                tele.on_scene_committed();
+            }
+        } else if (tele.on_scene_committed) {
             tele.on_scene_committed();
         }
+        pre_drag_obj_json_ = nlohmann::json{};
     }
 
     if (is_creating_drag_ && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
         is_creating_drag_ = false;
-        const Vec2 end_px = mouse_video_px;
+        active_snap_guides_.clear();
+        const Vec2 end_px = snapped_create_end_px;
         if (tele.on_create_object) {
             telestration::GraphicObjectType obj_type = telestration::GraphicObjectType::PlayerRing;
             switch (tele.active_tool) {

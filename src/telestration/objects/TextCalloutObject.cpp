@@ -60,6 +60,16 @@ RectF TextCalloutObject::screenBounds(const EvaluationContext& /*ctx*/) const {
     };
 }
 
+std::vector<Vec2> TextCalloutObject::getControlHandles(const EvaluationContext& /*ctx*/) const {
+    return {position_px};
+}
+
+void TextCalloutObject::setControlHandle(int index, Vec2 pos, const EvaluationContext& /*ctx*/) {
+    if (index == 0) {
+        position_px = pos;
+    }
+}
+
 bool TextCalloutObject::hitTestScreen(
     Vec2 mouse_px,
     const EvaluationContext& ctx,

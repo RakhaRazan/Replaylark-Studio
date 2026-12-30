@@ -114,6 +114,35 @@ RectF ArrowPathObject::screenBounds(const EvaluationContext& ctx) const {
     return RectF{min_x, min_y, std::max(1.0f, max_x - min_x), std::max(1.0f, max_y - min_y)};
 }
 
+std::vector<Vec2> ArrowPathObject::getControlHandles(const EvaluationContext& /*ctx*/) const {
+    if (control_pt.has_value()) {
+        return {start_pt, end_pt, *control_pt};
+    }
+    return {start_pt, end_pt};
+}
+
+void ArrowPathObject::setControlHandle(int index, Vec2 pos, const EvaluationContext& /*ctx*/) {
+    if (index == 0) {
+        start_pt = pos;
+    } else if (index == 1) {
+        end_pt = pos;
+    } else if (index == 2) {
+        control_pt = pos;
+    }
+}
+
+std::optional<Vec2> ArrowPathObject::getMidpointPromoHandle(const EvaluationContext& /*ctx*/) const {
+    if (control_pt.has_value()) {
+        return std::nullopt;
+    }
+    return Vec2{0.5f * (start_pt.x + end_pt.x), 0.5f * (start_pt.y + end_pt.y)};
+}
+
+int ArrowPathObject::promoteMidpointHandle(Vec2 pos, const EvaluationContext& /*ctx*/) {
+    control_pt = pos;
+    return 2;
+}
+
 bool ArrowPathObject::hitTestScreen(
     Vec2 mouse_px,
     const EvaluationContext& ctx,

@@ -1,4 +1,4 @@
-# Replaylark v1.0.0 - Portable ZIP Packager & Isolated Cleanroom Validator
+# Replaylark v1.1.0 - Portable ZIP Packager & Isolated Cleanroom Validator
 # Compatible with Windows PowerShell 5.1+ (ASCII-safe)
 
 $ErrorActionPreference = 'Stop'
@@ -7,7 +7,7 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot = (Resolve-Path (Join-Path $ScriptDir '..')).Path
 Set-Location $RepoRoot
 
-$Version = 'v1.0.0'
+$Version = 'v1.1.0'
 $ReleaseDir = Join-Path $RepoRoot 'release'
 $StagingParent = Join-Path $ReleaseDir 'staging'
 $StagingRoot = Join-Path $StagingParent 'Replaylark'

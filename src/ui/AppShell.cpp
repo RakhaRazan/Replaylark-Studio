@@ -1,5 +1,6 @@
 #include "ui/AppShell.hpp"
 #include "ui/IconsLucide.hpp"
+#include "ui/QuickStartModal.hpp"
 #include "timeline/TimeRemapper.hpp"
 #include "timeline/TimelineOperations.hpp"
 #include "core/Logger.hpp"
@@ -13,6 +14,7 @@
 #include "telestration/objects/SpotlightObject.hpp"
 #include "telestration/objects/TextCalloutObject.hpp"
 #include "telestration/objects/ZonePolygonObject.hpp"
+#include "vision/ClassicalTracker.hpp"
 
 #include <opencv2/imgproc.hpp>
 
@@ -43,6 +45,183 @@ void pushAccentButton(const ThemePalette& pal) {
 
 void popAccentButton() {
     ImGui::PopStyleColor(4);
+}
+
+QuickStartModal g_quick_start_modal;
+bool g_hide_quick_start_pref = false;
+std::array<bool, 4> g_workspace_hint_dismissed = {false, false, false, false};
+bool g_timeline_manually_cleared = false;
+TimecodeMs g_last_synced_vp_ms = -1;
+
+bool sequenceHasTrack0Video(const timeline::SequenceModel& seq) noexcept {
+    for (const auto& s : seq.strips()) {
+        if (s.type == timeline::StripType::Video && s.track_index == timeline::kTrackVideo) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void ensureFullVideoOnTrack0(
+    timeline::SequenceModel& seq,
+    telestration::SceneGraph& scene_graph,
+    TimelinePanel& tl_panel,
+    const ViewportCanvas& vp,
+    const std::string& media_id,
+    ProjectDatabase* db,
+    bool force_add
+) {
+    if (!vp.hasVideo()) {
+        return;
+    }
+    if (sequenceHasTrack0Video(seq)) {
+        return;
+    }
+    if (!force_add && g_timeline_manually_cleared) {
+        return;
+    }
+    if (scene_graph.scene().id.empty()) {
+        scene_graph.scene().id = "editor_scene_default";
+    }
+    const TimecodeMs dur_ms = std::max<TimecodeMs>(1000, vp.durationMs());
+    timeline::TimelineStrip strip;
+    strip.id = seq.generateUniqueStripId("vid");
+    strip.sequence_id = seq.metadata().id;
+    strip.type = timeline::StripType::Video;
+    strip.track_index = timeline::kTrackVideo;
+    strip.timeline_start_ms = 0;
+    strip.media_id = media_id;
+    strip.media_duration_ms = dur_ms;
+    strip.source_in_ms = 0;
+    strip.source_out_ms = dur_ms;
+    strip.drawing_scene_id = scene_graph.scene().id;
+    strip.timeline_duration_ms = dur_ms;
+    const std::string new_id = strip.id;
+    seq.addStrip(std::move(strip));
+    tl_panel.setSelectedStripId(new_id);
+    if (db != nullptr && db->isOpen()) {
+        (void)seq.saveToDatabase(*db);
+    }
+    g_timeline_manually_cleared = false;
+}
+
+TimecodeMs mapSourceMsToTimeline(const timeline::SequenceModel& seq, TimecodeMs src_ms) noexcept {
+    for (const auto& s : seq.strips()) {
+        if (s.type != timeline::StripType::Video) {
+            continue;
+        }
+        if (src_ms >= s.source_in_ms && src_ms <= s.source_out_ms) {
+            TimecodeMs extra_hold = 0;
+            for (const auto& sf : s.stop_frames) {
+                if (sf.anchor_src_ms < src_ms) {
+                    extra_hold += sf.hold_duration_ms;
+                }
+            }
+            return s.timeline_start_ms + (src_ms - s.source_in_ms) + extra_hold;
+        }
+    }
+    return std::max<TimecodeMs>(0, src_ms);
+}
+
+std::string localizedObjectTypeName(telestration::GraphicObjectType t, const LocalizationManager& i18n) {
+    switch (t) {
+        case telestration::GraphicObjectType::PlayerRing:    return i18n.tr("toolbar.tool_player_ring");
+        case telestration::GraphicObjectType::Spotlight:     return i18n.tr("toolbar.tool_spotlight");
+        case telestration::GraphicObjectType::ArrowPath:     return i18n.tr("toolbar.tool_arrow_path");
+        case telestration::GraphicObjectType::ZonePolygon:   return i18n.tr("toolbar.tool_zone_polygon");
+        case telestration::GraphicObjectType::RulerMeasure:  return i18n.tr("toolbar.tool_ruler_measure");
+        case telestration::GraphicObjectType::OffsideLine:   return i18n.tr("toolbar.tool_offside_line");
+        case telestration::GraphicObjectType::ConnectedLine: return i18n.tr("toolbar.tool_connected_line");
+        case telestration::GraphicObjectType::TextCallout:   return i18n.tr("toolbar.tool_text_callout");
+    }
+    return telestration::objectTypeToString(t);
+}
+
+// Compact, subtle, dismissible 1-line workflow hint bar at top of each workspace.
+void renderWorkspaceHintBanner(
+    const ThemeManager& theme,
+    const LocalizationManager& i18n,
+    size_t tab_index,
+    const char* hint_key
+) {
+    if (tab_index >= g_workspace_hint_dismissed.size() || g_workspace_hint_dismissed[tab_index]) {
+        return;
+    }
+    const ThemePalette& pal = theme.palette();
+    const UiMetrics& m = theme.metrics();
+    const float bar_h = std::max(
+        std::round(32.0f * theme.dpiScale()),
+        std::ceil(ImGui::GetFrameHeight() + 12.0f)
+    );
+
+    ImGui::PushID(static_cast<int>(900 + tab_index));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.bg_card);
+    ImGui::PushStyleColor(ImGuiCol_Border, pal.border);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(std::max(12.0f, m.sp_12), 6.0f));
+    if (ImGui::BeginChild(
+            "##WorkspaceHintBar",
+            ImVec2(-1.0f, bar_h),
+            ImGuiChildFlags_Border,
+            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const ImVec2 wpos = ImGui::GetWindowPos();
+        const float badge_px = theme.fontCaption()->FontSize;
+        const std::string tip_lbl = i18n.tr("hints.badge_tip");
+        const ImVec2 tsz = theme.fontCaption()->CalcTextSizeA(badge_px, FLT_MAX, 0.0f, tip_lbl.c_str());
+        const float pill_w = tsz.x + 14.0f;
+        const float pill_h = 18.0f;
+        const float pill_x = wpos.x + m.sp_12;
+        const float pill_y = wpos.y + (bar_h - pill_h) * 0.5f;
+        const ImVec4 pill_bg(pal.accent.x, pal.accent.y, pal.accent.z, 0.16f);
+        dl->AddRectFilled(
+            ImVec2(pill_x, pill_y),
+            ImVec2(pill_x + pill_w, pill_y + pill_h),
+            ThemePalette::toU32(pill_bg),
+            9.0f
+        );
+        dl->AddText(
+            theme.fontCaption(),
+            badge_px,
+            ImVec2(pill_x + 7.0f, pill_y + (pill_h - tsz.y) * 0.5f),
+            ThemePalette::toU32(pal.accent),
+            tip_lbl.c_str()
+        );
+
+        const float text_x = m.sp_12 + pill_w + m.sp_8;
+        const float close_sz = 20.0f;
+        const float right_x = ImGui::GetWindowContentRegionMax().x - close_sz;
+        const std::string hint_text = i18n.tr(hint_key);
+
+        ImGui::PushFont(theme.fontCaption());
+        const float ty = (bar_h - ImGui::GetTextLineHeight()) * 0.5f;
+        ImGui::SetCursorPos(ImVec2(text_x, ty));
+        const ImVec2 t_screen = ImGui::GetCursorScreenPos();
+        dl->PushClipRect(t_screen, ImVec2(wpos.x + right_x - 6.0f, wpos.y + bar_h), true);
+        ImGui::TextColored(pal.text_secondary, "%s", hint_text.c_str());
+        dl->PopClipRect();
+        ImGui::PopFont();
+
+        ImGui::SetCursorPos(ImVec2(right_x, (bar_h - close_sz) * 0.5f));
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal.bg_control_hover);
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+        if (Ui::IconButton((std::string(icons::kX) + "##DismissHint").c_str(), theme, close_sz)) {
+            g_workspace_hint_dismissed[tab_index] = true;
+        }
+        ImGui::PopStyleColor(3);
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+            ImGui::SetTooltip("%s", i18n.tr("hints.dismiss_hint").c_str());
+        }
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor(2);
+    ImGui::PopID();
+
+    const float extra_gap = std::max(0.0f, m.sp_8 - ImGui::GetStyle().ItemSpacing.y);
+    if (extra_gap > 0.0f) {
+        ImGui::Dummy(ImVec2(0.0f, extra_gap));
+    }
 }
 
 // RAII Win32 IFileSaveDialog helper with NTFS filename sanitization (Audit Gates A1 & A4).
@@ -190,6 +369,15 @@ Result<void> AppShell::initialize(
     glfwSetWindowUserPointer(gl_ctx_.window(), this);
     glfwSetDropCallback(gl_ctx_.window(), &AppShell::onFilesDropped);
 
+    // Load Quick Start onboarding preference; show on first real GUI launch.
+    g_hide_quick_start_pref = QuickStartModal::loadDismissedFlag(paths.settingsPath());
+    g_workspace_hint_dismissed = {false, false, false, false};
+    if (!hidden_headless && !g_hide_quick_start_pref) {
+        g_quick_start_modal.open(false);
+    } else {
+        g_quick_start_modal.close();
+    }
+
     return Result<void>::success();
 }
 
@@ -211,7 +399,7 @@ void AppShell::openVideoFile(const std::filesystem::path& path) {
     opened_video_path_ = path;
     const auto vp_res = viewport_.openVideo(path, *hw_, settings_mgr_->settings(), paths_->cacheDir());
     if (!vp_res.ok()) {
-        showToast("Gagal membuka video: " + vp_res.error().message, ToastKind::Error);
+        showToast(i18n_->tr("toasts.video_open_failed") + ": " + vp_res.error().message, ToastKind::Error);
         return;
     }
 
@@ -219,6 +407,9 @@ void AppShell::openVideoFile(const std::filesystem::path& path) {
     command_stack_.clear();
     project_db_.close();
     active_project_media_id_.clear();
+    editor_sequence_ = timeline::SequenceModel();
+    g_timeline_manually_cleared = false;
+    g_last_synced_vp_ms = -1;
 
     const std::string project_name = PortablePaths::wideToUtf8(path.stem().wstring());
     const std::filesystem::path boards_dir =
@@ -246,9 +437,21 @@ void AppShell::openVideoFile(const std::filesystem::path& path) {
         (void)settings_mgr_->save(paths_->settingsPath());
     }
 
+    // Auto-populate Track 0 (Video) on the Editor Timeline so Split / Stop-Frame / Render work immediately.
+    ensureFullVideoOnTrack0(
+        editor_sequence_,
+        editor_scene_graph_,
+        timeline_panel_,
+        viewport_,
+        active_project_media_id_,
+        project_db_.isOpen() ? &project_db_ : nullptr,
+        true
+    );
+    timeline_panel_.setPlayheadMs(0);
+
     clip_list_panel_.setActiveVideoSource(path, paths_->cacheDir());
     showToast(
-        "Video dimuat: " + PortablePaths::wideToUtf8(path.filename().wstring()),
+        i18n_->tr("toasts.video_loaded") + ": " + PortablePaths::wideToUtf8(path.filename().wstring()),
         ToastKind::Success
     );
 }
@@ -311,9 +514,23 @@ Result<void> AppShell::openExistingProjectDir(const std::filesystem::path& proje
     board2d_panel_.resetSelection();
     board2d_panel_.stopPlayback();
 
+    g_timeline_manually_cleared = false;
+    g_last_synced_vp_ms = -1;
+    if (viewport_.hasVideo()) {
+        ensureFullVideoOnTrack0(
+            editor_sequence_,
+            editor_scene_graph_,
+            timeline_panel_,
+            viewport_,
+            active_project_media_id_,
+            project_db_.isOpen() ? &project_db_ : nullptr,
+            false
+        );
+    }
+
     active_tab_ = WorkspaceTab::Tagging;
     showToast(
-        "Proyek dibuka: " + PortablePaths::wideToUtf8(project_dir.filename().wstring()),
+        i18n_->tr("toasts.project_opened") + ": " + PortablePaths::wideToUtf8(project_dir.filename().wstring()),
         ToastKind::Success
     );
     return Result<void>::success();
@@ -337,6 +554,9 @@ void AppShell::closeProject() {
     opened_video_path_.clear();
     active_project_dir_.clear();
     active_project_media_id_.clear();
+    editor_sequence_ = timeline::SequenceModel();
+    g_timeline_manually_cleared = false;
+    g_last_synced_vp_ms = -1;
     if (clip_manager_) {
         clip_manager_->clearSelection();
     }
@@ -444,12 +664,13 @@ bool AppShell::renderOneFrame() {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const float w = vp->Size.x;
     const float h = vp->Size.y;
-    const UiMetrics& m = theme_.metrics();
+    const float top_chrome_h = Ui::NavBarHeight();
+    const float status_h = Ui::StatusBarHeight(theme_);
 
     renderTopBar(w);
 
-    const float work_y = m.header_h;
-    const float work_h = std::max(100.0f, h - m.header_h - m.status_bar_h);
+    const float work_y = top_chrome_h;
+    const float work_h = std::max(100.0f, h - top_chrome_h - status_h);
 
     switch (active_tab_) {
         case WorkspaceTab::Tagging:
@@ -491,7 +712,7 @@ bool AppShell::renderOneFrame() {
         viewport_.formattedTimecode(),
         viewport_.activeDecoderLabel(*hw_),
         w,
-        h - m.status_bar_h
+        h - status_h
     );
 
     if (active_tab_ == WorkspaceTab::Tagging) {
@@ -500,6 +721,16 @@ bool AppShell::renderOneFrame() {
     renderNewProjectModal();
     renderRelinkVideoModal();
     renderAboutModal();
+
+    if (paths_ != nullptr) {
+        QuickStartCallbacks qs_cb;
+        qs_cb.on_open_project = [this]() { promptOpenProjectDialog(); };
+        qs_cb.on_import_video = [this]() { promptOpenVideoDialog(); };
+        qs_cb.on_dismissed_flag_changed = [](bool dismissed) {
+            g_hide_quick_start_pref = dismissed;
+        };
+        g_quick_start_modal.render(theme_, *i18n_, paths_->settingsPath(), qs_cb);
+    }
 
     if (render_export_dialog_.isOpen()) {
         const render::OffscreenRenderContext rctx = buildOffscreenRenderContext();
@@ -565,10 +796,11 @@ bool AppShell::renderOneFrame() {
 void AppShell::renderTopBar(float width) {
     const ThemePalette& pal = theme_.palette();
     const UiMetrics& m = theme_.metrics();
-    const float bar_h = m.header_h;
+    const float s = theme_.dpiScale();
+    const float nav_bar_h = Ui::NavBarHeight();
 
     ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
-    ImGui::SetNextWindowSize(ImVec2(width, bar_h));
+    ImGui::SetNextWindowSize(ImVec2(width, nav_bar_h));
 
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
@@ -583,62 +815,262 @@ void AppShell::renderTopBar(float width) {
         ImGuiWindowFlags_NoScrollWithMouse |
         ImGuiWindowFlags_NoSavedSettings;
 
-    if (ImGui::Begin("##TopBar", nullptr, kBarFlags)) {
-        // Bottom hairline divider
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        dl->AddLine(
-            ImVec2(0.0f, bar_h - 1.0f),
-            ImVec2(width, bar_h - 1.0f),
-            ThemePalette::toU32(pal.border),
-            1.0f
-        );
+    const bool host_open = ImGui::Begin("##TopBar", nullptr, kBarFlags);
+    // Pop host (0, 0) padding immediately after Begin() so NO child bar, popup, or submenu can inherit it.
+    ImGui::PopStyleVar(3);
 
-        // ---------------------------------------------------------------------
-        // LEFT: Logo mark (rendered once) + lowercase "replaylark" + menus
-        // ---------------------------------------------------------------------
-        float cur_x = m.topbar_inset_x;
-        const ImTextureID logo_id = theme_.activeLogoTextureId();
-        if (logo_id != 0) {
-            const float logo_sz = std::round(22.0f * theme_.dpiScale());
-            ImGui::SetCursorPos(ImVec2(cur_x, (bar_h - logo_sz) * 0.5f));
-            ImGui::Image(logo_id, ImVec2(logo_sz, logo_sz));
-            cur_x += logo_sz + m.sp_8;
+    if (host_open) {
+        constexpr ImGuiWindowFlags kRowChildFlags =
+            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
+
+        // =====================================================================
+        // UNIFIED STUDIO HEADER: Logo + Inline Menu | Segmented Tabs | Actions
+        // =====================================================================
+        std::array<float, 5> menu_item_x{};
+        float header_bottom_y = nav_bar_h;
+        const char* pending_popup_id = nullptr;
+
+        const float inset_x = std::max(std::round(14.0f * s), m.topbar_inset_x);
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(inset_x, 0.0f));
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.bg_panel);
+        if (ImGui::BeginChild("##WorkspaceNavBar", ImVec2(width, nav_bar_h), ImGuiChildFlags_None, kRowChildFlags)) {
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            const ImVec2 win_pos = ImGui::GetWindowPos();
+            header_bottom_y = win_pos.y + nav_bar_h;
+
+            // Bottom hairline divider
+            dl->AddLine(
+                ImVec2(win_pos.x, header_bottom_y - 1.0f),
+                ImVec2(win_pos.x + width, header_bottom_y - 1.0f),
+                ThemePalette::toU32(pal.border),
+                1.0f
+            );
+
+            // Unified vertical metrics for inline menu, segmented tabs & right-hand action buttons
+            const float ctrl_h = std::min(
+                nav_bar_h - std::round(10.0f * s),
+                std::max(m.control_h, std::ceil(ImGui::GetTextLineHeight() + 12.0f))
+            );
+            const float ctrl_y = std::floor((nav_bar_h - ctrl_h) * 0.5f);
+
+            // LEFT: Logo mark + lowercase "replaylark"
+            float cur_x = inset_x;
+            const ImTextureID logo_id = theme_.activeLogoTextureId();
+            if (logo_id != 0) {
+                const float logo_sz = std::round(22.0f * s);
+                ImGui::SetCursorPos(ImVec2(cur_x, std::floor((nav_bar_h - logo_sz) * 0.5f)));
+                ImGui::Image(logo_id, ImVec2(logo_sz, logo_sz));
+                cur_x += logo_sz + m.sp_8;
+            }
+
+            ImGui::PushFont(theme_.fontPanelTitle());
+            const ImVec2 wm_sz = ImGui::CalcTextSize("replaylark");
+            ImGui::SetCursorPos(ImVec2(cur_x, std::floor((nav_bar_h - wm_sz.y) * 0.5f)));
+            ImGui::TextColored(pal.text_primary, "replaylark");
+            ImGui::PopFont();
+            cur_x += wm_sz.x + m.sp_12;
+
+            // Subtle vertical hairline separator between brand mark and inline menu strip
+            dl->AddLine(
+                ImVec2(win_pos.x + cur_x, win_pos.y + ctrl_y + 4.0f),
+                ImVec2(win_pos.x + cur_x, win_pos.y + ctrl_y + ctrl_h - 4.0f),
+                ThemePalette::toU32(pal.border),
+                1.0f
+            );
+            cur_x += m.sp_8;
+
+            // Compact inline menu strip (File | Edit | View | Tools | Help)
+            const float menu_btn_h = std::max(24.0f, ctrl_h - 4.0f);
+            const float menu_btn_y = std::floor((nav_bar_h - menu_btn_h) * 0.5f);
+            const float menu_pad_x = std::round(7.0f * s);
+            const float menu_pad_y = std::max(2.0f, std::floor((menu_btn_h - ImGui::GetTextLineHeight()) * 0.5f));
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(menu_pad_x, menu_pad_y));
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, std::round(4.0f * s));
+
+            auto menuButton = [&](size_t idx, const std::string& text, const char* id_suffix, const char* popup_id) {
+                const bool is_open = ImGui::IsPopupOpen(popup_id);
+                const float bw = ImGui::CalcTextSize(text.c_str()).x + menu_pad_x * 2.0f;
+                ImGui::SetCursorPos(ImVec2(cur_x, menu_btn_y));
+                ImGui::PushStyleColor(ImGuiCol_Button, is_open ? pal.bg_control_hover : ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal.bg_control_hover);
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, pal.bg_control);
+                ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+                ImGui::PushStyleColor(ImGuiCol_Text, is_open ? pal.text_primary : pal.text_secondary);
+                if (ImGui::Button((text + id_suffix).c_str(), ImVec2(bw, menu_btn_h))) {
+                    pending_popup_id = popup_id;
+                }
+                menu_item_x[idx] = ImGui::GetItemRectMin().x;
+                ImGui::PopStyleColor(5);
+                cur_x += bw + 2.0f;
+            };
+
+            menuButton(0, i18n_->tr("menus.file"), "##MenuFile", "##PopupFile");
+            menuButton(1, i18n_->tr("menus.edit"), "##MenuEdit", "##PopupEdit");
+            menuButton(2, i18n_->tr("menus.view"), "##MenuView", "##PopupView");
+            menuButton(3, i18n_->tr("menus.tools"), "##MenuTools", "##PopupTools");
+            menuButton(4, i18n_->tr("menus.help"), "##MenuHelp", "##PopupHelp");
+
+            ImGui::PopStyleVar(2);
+
+            const float seg_pad = 3.0f;
+            const float seg_tab_h = std::max(24.0f, ctrl_h - seg_pad * 2.0f);
+            const float seg_tab_y = ctrl_y + seg_pad;
+            const float tab_gap = 3.0f;
+            const float nav_frame_pad_y = std::max(2.0f, std::floor((seg_tab_h - ImGui::GetTextLineHeight()) * 0.5f));
+
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(std::round(10.0f * s), nav_frame_pad_y));
+
+            struct TabDef {
+                const char* icon;
+                const char* label_key;
+                const char* full_key;
+                const char* shortcut;
+            };
+            static constexpr std::array<TabDef, 4> kTabs = {{
+                {icons::kTag,          "workspaces.tab_tagging", "workspaces.tagging", "1"},
+                {icons::kClapperboard, "workspaces.tab_editor",  "workspaces.editor",  "2"},
+                {icons::kLayoutGrid,   "workspaces.tab_tactics", "workspaces.board2d", "3"},
+                {icons::kFileText,     "workspaces.tab_report",  "workspaces.report",  "4"}
+            }};
+
+            std::array<std::string, 4> tab_texts;
+            std::array<float, 4> tab_widths{};
+            float total_tabs_w = seg_pad * 2.0f;
+            for (size_t i = 0; i < 4; ++i) {
+                tab_texts[i] = std::string(kTabs[i].icon) + "  " + i18n_->tr(kTabs[i].label_key);
+                tab_widths[i] = ImGui::CalcTextSize(tab_texts[i].c_str()).x + m.sp_24;
+                total_tabs_w += tab_widths[i];
+                if (i > 0) total_tabs_w += tab_gap;
+            }
+
+            // RIGHT: Dual-Screen & Settings buttons with >= 14 px horizontal inset
+            const std::string dual_txt = std::string(icons::kMonitor) + "  " + i18n_->tr("toolbar.dual_screen");
+            const std::string set_txt = std::string(icons::kSettings) + "  " + i18n_->tr("toolbar.settings");
+            const float dual_w = ImGui::CalcTextSize(dual_txt.c_str()).x + m.sp_24;
+            const float set_w = ImGui::CalcTextSize(set_txt.c_str()).x + m.sp_24;
+            const float right_gap = m.sp_8;
+            const float right_total_w = dual_w + right_gap + set_w;
+            const float right_start_x = width - inset_x - right_total_w;
+
+            const float seg_track_x = std::clamp(
+                (width - total_tabs_w) * 0.5f,
+                cur_x + m.sp_8,
+                std::max(cur_x + m.sp_8, right_start_x - m.sp_8 - total_tabs_w)
+            );
+
+            // Rounded segmented workspace tab container
+            dl->AddRectFilled(
+                ImVec2(win_pos.x + seg_track_x, win_pos.y + ctrl_y),
+                ImVec2(win_pos.x + seg_track_x + total_tabs_w, win_pos.y + ctrl_y + ctrl_h),
+                ThemePalette::toU32(pal.bg_app),
+                m.radius_panel
+            );
+            dl->AddRect(
+                ImVec2(win_pos.x + seg_track_x, win_pos.y + ctrl_y),
+                ImVec2(win_pos.x + seg_track_x + total_tabs_w, win_pos.y + ctrl_y + ctrl_h),
+                ThemePalette::toU32(pal.border),
+                m.radius_panel,
+                0,
+                1.0f
+            );
+
+            float tab_x = seg_track_x + seg_pad;
+            for (size_t i = 0; i < 4; ++i) {
+                const bool active = (static_cast<int>(active_tab_) == static_cast<int>(i));
+                ImGui::SetCursorPos(ImVec2(tab_x, seg_tab_y));
+                ImGui::PushID(static_cast<int>(i + 100));
+                ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, std::max(4.0f, m.radius_control - 1.0f));
+                if (active) {
+                    pushAccentButton(pal);
+                    ImGui::PushStyleColor(ImGuiCol_Border, pal.accent);
+                } else {
+                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal.bg_control_hover);
+                    ImGui::PushStyleColor(ImGuiCol_ButtonActive, pal.bg_control);
+                    ImGui::PushStyleColor(ImGuiCol_Text, pal.text_secondary);
+                    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+                }
+                if (ImGui::Button(tab_texts[i].c_str(), ImVec2(tab_widths[i], seg_tab_h))) {
+                    active_tab_ = static_cast<WorkspaceTab>(i);
+                }
+                if (active) {
+                    const float ind_inset = 10.0f;
+                    dl->AddRectFilled(
+                        ImVec2(win_pos.x + tab_x + ind_inset, win_pos.y + seg_tab_y + seg_tab_h - 2.5f),
+                        ImVec2(win_pos.x + tab_x + tab_widths[i] - ind_inset, win_pos.y + seg_tab_y + seg_tab_h - 0.5f),
+                        ThemePalette::toU32(ImVec4(1.0f, 1.0f, 1.0f, 0.72f)),
+                        2.0f
+                    );
+                    ImGui::PopStyleColor();
+                    popAccentButton();
+                } else {
+                    ImGui::PopStyleColor(5);
+                }
+                ImGui::PopStyleVar();
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                    ImGui::SetTooltip("%s (%s)", i18n_->tr(kTabs[i].full_key).c_str(), kTabs[i].shortcut);
+                }
+                ImGui::PopID();
+                tab_x += tab_widths[i] + tab_gap;
+            }
+
+            // Right buttons locked to exact ctrl_y with clean borders
+            ImGui::SetCursorPos(ImVec2(right_start_x, ctrl_y));
+            if (dual_screen_active_) {
+                pushAccentButton(pal);
+                ImGui::PushStyleColor(ImGuiCol_Border, pal.accent);
+            } else {
+                ImGui::PushStyleColor(ImGuiCol_Button, pal.bg_card);
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal.bg_control_hover);
+                ImGui::PushStyleColor(ImGuiCol_Border, pal.border);
+            }
+            if (ImGui::Button((dual_txt + "##TopDual").c_str(), ImVec2(dual_w, ctrl_h))) {
+                (void)toggleDualScreenPresenter();
+            }
+            if (dual_screen_active_) {
+                ImGui::PopStyleColor();
+                popAccentButton();
+            } else {
+                ImGui::PopStyleColor(3);
+            }
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                if (dual_screen_active_) {
+                    ImGui::SetTooltip(
+                        "%s (%s)",
+                        i18n_->tr("dual_screen.tooltip_active").c_str(),
+                        dual_screen_presenter_.activeMonitorLabel().c_str()
+                    );
+                } else {
+                    ImGui::SetTooltip("%s", i18n_->tr("dual_screen.tooltip_open").c_str());
+                }
+            }
+
+            ImGui::SetCursorPos(ImVec2(right_start_x + dual_w + right_gap, ctrl_y));
+            ImGui::PushStyleColor(ImGuiCol_Button, pal.bg_card);
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal.bg_control_hover);
+            ImGui::PushStyleColor(ImGuiCol_Border, pal.border);
+            if (ImGui::Button((set_txt + "##TopSettings").c_str(), ImVec2(set_w, ctrl_h))) {
+                settings_modal_.open();
+            }
+            ImGui::PopStyleColor(3);
+
+            ImGui::PopStyleVar(); // FramePadding
+        }
+        ImGui::EndChild();
+        ImGui::PopStyleColor();
+        ImGui::PopStyleVar(2); // ##WorkspaceNavBar WindowPadding + host ItemSpacing
+
+        if (pending_popup_id != nullptr) {
+            ImGui::OpenPopup(pending_popup_id);
         }
 
-        ImGui::PushFont(theme_.fontPanelTitle());
-        const ImVec2 wm_sz = ImGui::CalcTextSize("replaylark");
-        ImGui::SetCursorPos(ImVec2(cur_x, (bar_h - wm_sz.y) * 0.5f));
-        ImGui::TextColored(pal.text_primary, "replaylark");
-        ImGui::PopFont();
-        cur_x += wm_sz.x + m.sp_12;
+        // Render menu popups cleanly outside ##WorkspaceNavBar with unified comfortable padding & anchoring.
+        const float popup_y = header_bottom_y + 3.0f;
 
-        // Subtle vertical divider between brand mark and menu bar items
-        dl->AddLine(
-            ImVec2(cur_x, bar_h * 0.28f),
-            ImVec2(cur_x, bar_h * 0.72f),
-            ThemePalette::toU32(pal.border),
-            1.0f
-        );
-        cur_x += m.sp_12;
-
-        const float menu_h = m.control_h_sm;
-        const float menu_y = (bar_h - menu_h) * 0.5f;
-        auto menuButton = [&](const std::string& text, const char* id_suffix, const char* popup_id) {
-            const float btn_w = ImGui::CalcTextSize(text.c_str()).x + m.sp_16;
-            ImGui::SetCursorPos(ImVec2(cur_x, menu_y));
-            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal.bg_control_hover);
-            ImGui::PushStyleColor(ImGuiCol_ButtonActive, pal.bg_control);
-            ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-            ImGui::PushStyleColor(ImGuiCol_Text, pal.text_secondary);
-            if (ImGui::Button((text + id_suffix).c_str(), ImVec2(btn_w, menu_h))) {
-                ImGui::OpenPopup(popup_id);
-            }
-            ImGui::PopStyleColor(5);
-            cur_x += btn_w + m.sp_4;
-        };
-
-        menuButton(i18n_->tr("menus.file"), "##MenuFile", "##PopupFile");
+        ImGui::SetNextWindowPos(ImVec2(menu_item_x[0], popup_y), ImGuiCond_Always);
+        ImGui::SetNextWindowSizeConstraints(ImVec2(std::round(220.0f * s), 0.0f), ImVec2(FLT_MAX, FLT_MAX));
+        Ui::PushPopupStyle(theme_);
         if (ImGui::BeginPopup("##PopupFile")) {
             if (ImGui::MenuItem((i18n_->tr("menus.file_new_project") + "...").c_str())) {
                 new_project_modal_open_ = true;
@@ -648,6 +1080,7 @@ void AppShell::renderTopBar(float width) {
             if (ImGui::MenuItem((i18n_->tr("menus.file_open_project") + "...").c_str())) {
                 promptOpenProjectDialog();
             }
+            Ui::PushPopupStyle(theme_);
             if (ImGui::BeginMenu(i18n_->tr("tagging.recent_projects").c_str())) {
                 const auto& recents = settings_mgr_->settings().recent_projects;
                 if (recents.empty()) {
@@ -664,13 +1097,14 @@ void AppShell::renderTopBar(float width) {
                 }
                 ImGui::EndMenu();
             }
+            Ui::PopPopupStyle();
             if (ImGui::MenuItem(i18n_->tr("menus.file_save_project").c_str(), "Ctrl+S", false, project_db_.isOpen() || settings_mgr_ != nullptr)) {
                 saveActiveProjectAndSettings();
             }
             const bool proj_open = project_db_.isOpen();
             if (ImGui::MenuItem(i18n_->tr("tagging.close_project").c_str(), nullptr, false, proj_open)) {
                 closeProject();
-                showToast("Proyek ditutup", ToastKind::Info);
+                showToast(i18n_->tr("toasts.project_closed"), ToastKind::Info);
             }
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !proj_open) {
                 ImGui::SetTooltip("%s", i18n_->tr("tooltips.no_active_project").c_str());
@@ -686,6 +1120,7 @@ void AppShell::renderTopBar(float width) {
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !has_project) {
                 ImGui::SetTooltip("%s", i18n_->tr("tooltips.import_video_or_project").c_str());
             }
+            Ui::PushPopupStyle(theme_);
             if (ImGui::BeginMenu(i18n_->tr("menus.file_export_tags").c_str(), has_project)) {
                 const bool has_sel = clip_manager_ && !clip_manager_->selectedClipIds().empty();
                 const bool has_any_clips = clip_manager_ && !clip_manager_->clips().empty();
@@ -704,6 +1139,7 @@ void AppShell::renderTopBar(float width) {
                 }
                 ImGui::EndMenu();
             }
+            Ui::PopPopupStyle();
             ImGui::Separator();
             const bool can_export_video = !editor_sequence_.strips().empty();
             const bool can_export_still = !editor_sequence_.strips().empty() || viewport_.hasVideo();
@@ -750,8 +1186,11 @@ void AppShell::renderTopBar(float width) {
             }
             ImGui::EndPopup();
         }
+        Ui::PopPopupStyle();
 
-        menuButton(i18n_->tr("menus.edit"), "##MenuEdit", "##PopupEdit");
+        ImGui::SetNextWindowPos(ImVec2(menu_item_x[1], popup_y), ImGuiCond_Always);
+        ImGui::SetNextWindowSizeConstraints(ImVec2(std::round(175.0f * s), 0.0f), ImVec2(FLT_MAX, FLT_MAX));
+        Ui::PushPopupStyle(theme_);
         if (ImGui::BeginPopup("##PopupEdit")) {
             const bool can_undo = command_stack_.canUndo();
             if (ImGui::MenuItem(i18n_->tr("menus.edit_undo").c_str(), "Ctrl+Z", false, can_undo)) {
@@ -769,18 +1208,21 @@ void AppShell::renderTopBar(float width) {
             }
             ImGui::EndPopup();
         }
+        Ui::PopPopupStyle();
 
-        menuButton(i18n_->tr("menus.view"), "##MenuView", "##PopupView");
+        ImGui::SetNextWindowPos(ImVec2(menu_item_x[2], popup_y), ImGuiCond_Always);
+        ImGui::SetNextWindowSizeConstraints(ImVec2(std::round(195.0f * s), 0.0f), ImVec2(FLT_MAX, FLT_MAX));
+        Ui::PushPopupStyle(theme_);
         if (ImGui::BeginPopup("##PopupView")) {
             if (ImGui::MenuItem(i18n_->tr("menus.view_coding_board").c_str(), nullptr, &show_coding_panel_)) {
                 showToast(
-                    show_coding_panel_ ? "Panel Papan Tagging ditampilkan" : "Panel Papan Tagging disembunyikan",
+                    i18n_->tr(show_coding_panel_ ? "toasts.panel_coding_shown" : "toasts.panel_coding_hidden"),
                     ToastKind::Info
                 );
             }
             if (ImGui::MenuItem(i18n_->tr("menus.view_clip_manager").c_str(), nullptr, &show_clip_panel_)) {
                 showToast(
-                    show_clip_panel_ ? "Panel Daftar Klip ditampilkan" : "Panel Daftar Klip disembunyikan",
+                    i18n_->tr(show_clip_panel_ ? "toasts.panel_clips_shown" : "toasts.panel_clips_hidden"),
                     ToastKind::Info
                 );
             }
@@ -791,8 +1233,11 @@ void AppShell::renderTopBar(float width) {
             }
             ImGui::EndPopup();
         }
+        Ui::PopPopupStyle();
 
-        menuButton(i18n_->tr("menus.tools"), "##MenuTools", "##PopupTools");
+        ImGui::SetNextWindowPos(ImVec2(menu_item_x[3], popup_y), ImGuiCond_Always);
+        ImGui::SetNextWindowSizeConstraints(ImVec2(std::round(195.0f * s), 0.0f), ImVec2(FLT_MAX, FLT_MAX));
+        Ui::PushPopupStyle(theme_);
         if (ImGui::BeginPopup("##PopupTools")) {
             if (ImGui::MenuItem(i18n_->tr("menus.view_dual_screen").c_str(), "F11")) {
                 (void)toggleDualScreenPresenter();
@@ -802,7 +1247,7 @@ void AppShell::renderTopBar(float width) {
                 active_tab_ = WorkspaceTab::VideoEditor;
                 is_calibrating_pitch_ = true;
                 active_tool_ = DrawingTool::Select;
-                showToast("Mode kalibrasi lapangan aktif - klik 4 titik di lapangan", ToastKind::Info);
+                showToast(i18n_->tr("toasts.pitch_calib_started"), ToastKind::Info);
             }
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !has_vid) {
                 ImGui::SetTooltip("%s", i18n_->tr("tooltips.import_video_first").c_str());
@@ -813,9 +1258,16 @@ void AppShell::renderTopBar(float width) {
             }
             ImGui::EndPopup();
         }
+        Ui::PopPopupStyle();
 
-        menuButton(i18n_->tr("menus.help"), "##MenuHelp", "##PopupHelp");
+        ImGui::SetNextWindowPos(ImVec2(menu_item_x[4], popup_y), ImGuiCond_Always);
+        ImGui::SetNextWindowSizeConstraints(ImVec2(std::round(175.0f * s), 0.0f), ImVec2(FLT_MAX, FLT_MAX));
+        Ui::PushPopupStyle(theme_);
         if (ImGui::BeginPopup("##PopupHelp")) {
+            if (ImGui::MenuItem((i18n_->tr("menus.help_quick_start") + "...").c_str())) {
+                g_quick_start_modal.open(g_hide_quick_start_pref);
+            }
+            ImGui::Separator();
             if (ImGui::MenuItem((i18n_->tr("menus.help_shortcuts") + "...").c_str())) {
                 openSettingsTab(4);
             }
@@ -829,158 +1281,11 @@ void AppShell::renderTopBar(float width) {
             }
             ImGui::EndPopup();
         }
-
-        // ---------------------------------------------------------------------
-        // DEAD-CENTER: 4 equal-height 32 px workspace tabs with 16 px Lucide icons
-        // ---------------------------------------------------------------------
-        struct TabDef {
-            const char* icon;
-            const char* label_key;
-            const char* full_key;
-            const char* shortcut;
-        };
-        static constexpr std::array<TabDef, 4> kTabs = {{
-            {icons::kTag,          "workspaces.tab_tagging", "workspaces.tagging", "1"},
-            {icons::kClapperboard, "workspaces.tab_editor",  "workspaces.editor",  "2"},
-            {icons::kLayoutGrid,   "workspaces.tab_tactics", "workspaces.board2d", "3"},
-            {icons::kFileText,     "workspaces.tab_report",  "workspaces.report",  "4"}
-        }};
-
-        const float ctrl_h = m.control_h;
-        const float ctrl_y = (bar_h - ctrl_h) * 0.5f;
-        const float seg_pad = 3.0f;
-        const float seg_tab_h = std::max(24.0f, ctrl_h - seg_pad * 2.0f);
-        const float seg_tab_y = ctrl_y + seg_pad;
-        const float tab_gap = 3.0f;
-
-        std::array<std::string, 4> tab_texts;
-        std::array<float, 4> tab_widths{};
-        float total_tabs_w = seg_pad * 2.0f;
-        for (size_t i = 0; i < 4; ++i) {
-            tab_texts[i] = std::string(kTabs[i].icon) + "  " + i18n_->tr(kTabs[i].label_key);
-            tab_widths[i] = ImGui::CalcTextSize(tab_texts[i].c_str()).x + m.sp_24;
-            total_tabs_w += tab_widths[i];
-            if (i > 0) total_tabs_w += tab_gap;
-        }
-
-        // ---------------------------------------------------------------------
-        // RIGHT: Dual-Screen & Settings buttons with generous horizontal inset
-        // ---------------------------------------------------------------------
-        const std::string dual_txt = std::string(icons::kMonitor) + "  " + i18n_->tr("toolbar.dual_screen");
-        const std::string set_txt = std::string(icons::kSettings) + "  " + i18n_->tr("toolbar.settings");
-        const float dual_w = ImGui::CalcTextSize(dual_txt.c_str()).x + m.sp_24;
-        const float set_w = ImGui::CalcTextSize(set_txt.c_str()).x + m.sp_24;
-        const float right_gap = m.sp_8;
-        const float right_total_w = dual_w + right_gap + set_w;
-        const float right_start_x = width - m.topbar_inset_x - right_total_w;
-
-        const float seg_track_x = std::clamp(
-            (width - total_tabs_w) * 0.5f,
-            cur_x + m.sp_12,
-            std::max(cur_x + m.sp_12, right_start_x - m.sp_12 - total_tabs_w)
-        );
-
-        // Rounded segmented workspace tab container
-        dl->AddRectFilled(
-            ImVec2(seg_track_x, ctrl_y),
-            ImVec2(seg_track_x + total_tabs_w, ctrl_y + ctrl_h),
-            ThemePalette::toU32(pal.bg_app),
-            m.radius_panel
-        );
-        dl->AddRect(
-            ImVec2(seg_track_x, ctrl_y),
-            ImVec2(seg_track_x + total_tabs_w, ctrl_y + ctrl_h),
-            ThemePalette::toU32(pal.border),
-            m.radius_panel,
-            0,
-            1.0f
-        );
-
-        float tab_x = seg_track_x + seg_pad;
-        for (size_t i = 0; i < 4; ++i) {
-            const bool active = (static_cast<int>(active_tab_) == static_cast<int>(i));
-            ImGui::SetCursorPos(ImVec2(tab_x, seg_tab_y));
-            ImGui::PushID(static_cast<int>(i + 100));
-            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, std::max(4.0f, m.radius_control - 1.0f));
-            if (active) {
-                pushAccentButton(pal);
-                ImGui::PushStyleColor(ImGuiCol_Border, pal.accent);
-            } else {
-                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal.bg_control_hover);
-                ImGui::PushStyleColor(ImGuiCol_ButtonActive, pal.bg_control);
-                ImGui::PushStyleColor(ImGuiCol_Text, pal.text_secondary);
-                ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-            }
-            if (ImGui::Button(tab_texts[i].c_str(), ImVec2(tab_widths[i], seg_tab_h))) {
-                active_tab_ = static_cast<WorkspaceTab>(i);
-            }
-            if (active) {
-                // Crisp unmistakable active bottom indicator pill inside the segmented tab
-                const float ind_inset = 10.0f;
-                dl->AddRectFilled(
-                    ImVec2(tab_x + ind_inset, seg_tab_y + seg_tab_h - 2.5f),
-                    ImVec2(tab_x + tab_widths[i] - ind_inset, seg_tab_y + seg_tab_h - 0.5f),
-                    ThemePalette::toU32(ImVec4(1.0f, 1.0f, 1.0f, 0.72f)),
-                    2.0f
-                );
-                ImGui::PopStyleColor();
-                popAccentButton();
-            } else {
-                ImGui::PopStyleColor(5);
-            }
-            ImGui::PopStyleVar();
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-                ImGui::SetTooltip("%s (%s)", i18n_->tr(kTabs[i].full_key).c_str(), kTabs[i].shortcut);
-            }
-            ImGui::PopID();
-            tab_x += tab_widths[i] + tab_gap;
-        }
-
-        // Right buttons locked to exact ctrl_y with clean borders
-        ImGui::SetCursorPos(ImVec2(right_start_x, ctrl_y));
-        if (dual_screen_active_) {
-            pushAccentButton(pal);
-            ImGui::PushStyleColor(ImGuiCol_Border, pal.accent);
-        } else {
-            ImGui::PushStyleColor(ImGuiCol_Button, pal.bg_card);
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal.bg_control_hover);
-            ImGui::PushStyleColor(ImGuiCol_Border, pal.border);
-        }
-        if (ImGui::Button((dual_txt + "##TopDual").c_str(), ImVec2(dual_w, ctrl_h))) {
-            (void)toggleDualScreenPresenter();
-        }
-        if (dual_screen_active_) {
-            ImGui::PopStyleColor();
-            popAccentButton();
-        } else {
-            ImGui::PopStyleColor(3);
-        }
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            if (dual_screen_active_) {
-                ImGui::SetTooltip(
-                    "%s (%s)",
-                    i18n_->tr("dual_screen.tooltip_active").c_str(),
-                    dual_screen_presenter_.activeMonitorLabel().c_str()
-                );
-            } else {
-                ImGui::SetTooltip("%s", i18n_->tr("dual_screen.tooltip_open").c_str());
-            }
-        }
-
-        ImGui::SetCursorPos(ImVec2(right_start_x + dual_w + right_gap, ctrl_y));
-        ImGui::PushStyleColor(ImGuiCol_Button, pal.bg_card);
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal.bg_control_hover);
-        ImGui::PushStyleColor(ImGuiCol_Border, pal.border);
-        if (ImGui::Button((set_txt + "##TopSettings").c_str(), ImVec2(set_w, ctrl_h))) {
-            settings_modal_.open();
-        }
-        ImGui::PopStyleColor(3);
+        Ui::PopPopupStyle();
     }
     ImGui::End();
 
     ImGui::PopStyleColor();
-    ImGui::PopStyleVar(3);
 }
 
 void AppShell::renderWorkspaceTagging(float x, float y, float w, float h) {
@@ -1000,6 +1305,9 @@ void AppShell::renderWorkspaceTagging(float x, float y, float w, float h) {
         ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoSavedSettings;
 
     if (ImGui::Begin("##WorkspaceTagging", nullptr, kHostFlags)) {
+        if (!viewport_.hasVideo()) {
+            renderWorkspaceHintBanner(theme_, *i18n_, 0, "hints.workspace_tagging");
+        }
         const ImVec2 avail = ImGui::GetContentRegionAvail();
         const float gap = m.panel_gap;
         const float inner_h = avail.y;
@@ -1152,20 +1460,62 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
         ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoSavedSettings;
 
     if (ImGui::Begin("##WorkspaceEditor", nullptr, kHostFlags)) {
+        // Auto-populate Track 0 with full video on Editor open unless manually cleared.
+        if (viewport_.hasVideo() && !g_timeline_manually_cleared && !sequenceHasTrack0Video(editor_sequence_)) {
+            ensureFullVideoOnTrack0(
+                editor_sequence_,
+                editor_scene_graph_,
+                timeline_panel_,
+                viewport_,
+                active_project_media_id_,
+                project_db_.isOpen() ? &project_db_ : nullptr,
+                false
+            );
+        }
+
+        // Keep Timeline playhead synchronized with Viewport playback / scrubbing.
+        if (viewport_.hasVideo() && !timeline_panel_.isScrubbing() && sequenceHasTrack0Video(editor_sequence_)) {
+            const TimecodeMs vp_ms = viewport_.currentTimeMs();
+            if (vp_ms != g_last_synced_vp_ms) {
+                timeline_panel_.setPlayheadMs(mapSourceMsToTimeline(editor_sequence_, vp_ms));
+                g_last_synced_vp_ms = vp_ms;
+            }
+        }
+
+        if (!viewport_.hasVideo()) {
+            renderWorkspaceHintBanner(theme_, *i18n_, 1, "hints.workspace_editor");
+        }
         const ImVec2 avail = ImGui::GetContentRegionAvail();
         const float kGap = m.panel_gap;
-        const float top_h = std::max(200.0f, avail.y - timeline_height_ - kGap);
+        const float min_tl_h = 130.0f;
+        const float max_tl_h = std::max(min_tl_h, std::min(420.0f, avail.y * 0.52f));
+        timeline_height_ = std::clamp(timeline_height_, min_tl_h, max_tl_h);
+        const float splitter_h = 6.0f;
+        const float top_h = std::max(180.0f, avail.y - timeline_height_ - splitter_h - 4.0f);
         const float rail_w = m.tool_rail_w;
         const float insp_w = m.right_panel_w;
         const float vp_w = std::max(260.0f, avail.x - rail_w - insp_w - kGap * 2.0f);
 
-        // Keyboard tool shortcuts (V = Select, 1..8 = Drawing Tools, Delete = Delete selected graphic).
+        // Keyboard tool shortcuts (V/Esc = Select, 1..8 = Drawing Tools, Delete/Backspace = Delete selected graphic).
         // Note: Global Ctrl+Z / Ctrl+Y / Ctrl+S / F11 are handled once in handleTaggingHotkeys().
         if (!ImGui::GetIO().WantTextInput && !settings_modal_.isOpen() && !render_export_dialog_.isOpen()) {
             const ImGuiIO& eio = ImGui::GetIO();
             if (!eio.KeyCtrl && !eio.KeyAlt) {
                 if (ImGui::IsKeyPressed(ImGuiKey_V, false)) {
+                    viewport_.cancelDraft();
+                    is_correcting_position_ = false;
+                    correcting_obj_id_.clear();
                     active_tool_ = DrawingTool::Select;
+                }
+                if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+                    if (is_correcting_position_) {
+                        is_correcting_position_ = false;
+                        correcting_obj_id_.clear();
+                    } else if (viewport_.isDraftingMultiPoint()) {
+                        viewport_.cancelDraft();
+                    } else if (active_tool_ != DrawingTool::Select) {
+                        active_tool_ = DrawingTool::Select;
+                    }
                 }
                 if (viewport_.hasVideo()) {
                     static constexpr std::array<std::pair<ImGuiKey, DrawingTool>, 8> kNumTools = {{
@@ -1184,7 +1534,8 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
                         }
                     }
                 }
-                if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) && !selected_editor_obj_id_.empty()) {
+                if ((ImGui::IsKeyPressed(ImGuiKey_Delete, false) || ImGui::IsKeyPressed(ImGuiKey_Backspace, false)) &&
+                    !selected_editor_obj_id_.empty()) {
                     deleteEditorObjectCommand(selected_editor_obj_id_);
                 }
             }
@@ -1199,22 +1550,28 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
             tb_cb.on_mode_changed = [this](telestration::DrawMode m_new) {
                 draw_mode_idx_ = static_cast<int>(m_new);
                 persistEditorScene();
-                const char* mode_name = (m_new == telestration::DrawMode::Static) ? "Static 2D"
-                    : (m_new == telestration::DrawMode::Hybrid3D ? "Hybrid 3D" : "Dynamic 3D");
-                showToast(std::string("Mode gambar: ") + mode_name, ToastKind::Info);
+                const std::string mode_name = (m_new == telestration::DrawMode::Static)
+                    ? i18n_->tr("telestration.mode_static")
+                    : (m_new == telestration::DrawMode::Hybrid3D
+                        ? i18n_->tr("telestration.mode_hybrid_3d")
+                        : i18n_->tr("telestration.mode_dynamic_3d"));
+                showToast(i18n_->tr("toasts.draw_mode_changed") + ": " + mode_name, ToastKind::Info);
             };
             tb_cb.on_toggle_calibration = [this]() {
                 is_calibrating_pitch_ = !is_calibrating_pitch_;
                 if (is_calibrating_pitch_) {
                     active_tool_ = DrawingTool::Select;
-                    showToast("Mode kalibrasi lapangan aktif - klik 4 titik referensi", ToastKind::Info);
+                    showToast(i18n_->tr("toasts.pitch_calib_started"), ToastKind::Info);
                 } else {
-                    showToast("Mode kalibrasi lapangan selesai", ToastKind::Info);
+                    showToast(i18n_->tr("toasts.pitch_calib_done"), ToastKind::Info);
                 }
             };
             tb_cb.on_toggle_turf_keying = [this](bool enabled) {
                 persistEditorScene();
-                showToast(enabled ? "Turf Keying (overlay di bawah pemain) aktif" : "Turf Keying nonaktif", ToastKind::Info);
+                showToast(
+                    i18n_->tr(enabled ? "toasts.turf_keying_on" : "toasts.turf_keying_off"),
+                    ToastKind::Info
+                );
             };
 
             const int64_t clip_dur_ms = viewport_.hasVideo() ? viewport_.durationMs() : 0;
@@ -1242,8 +1599,18 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
         {
             const int64_t clip_dur_ms = viewport_.hasVideo() ? viewport_.durationMs() : 0;
             if (drawing_toolbar_.shouldShowLongClipBanner(editor_scene_graph_.scene().mode, clip_dur_ms)) {
+                const float tip_bar_h = std::max(
+                    std::round(34.0f * theme_.dpiScale()),
+                    std::ceil(ImGui::GetFrameHeight() + 12.0f)
+                );
                 ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.card);
-                if (ImGui::BeginChild("##LongClipTipBanner", ImVec2(-1.0f, 32.0f), ImGuiChildFlags_Border)) {
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 6.0f));
+                if (ImGui::BeginChild(
+                        "##LongClipTipBanner",
+                        ImVec2(-1.0f, tip_bar_h),
+                        ImGuiChildFlags_Border,
+                        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+                    ImGui::AlignTextToFramePadding();
                     ImGui::TextColored(pal.warning, "%s", i18n_->tr("telestration.dynamic_long_clip_tip").c_str());
                     ImGui::SameLine(ImGui::GetContentRegionAvail().x - 24.0f);
                     if (Ui::IconButton((std::string(icons::kX) + "##DismissTip").c_str(), theme_, 22.0f)) {
@@ -1251,6 +1618,7 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
                     }
                 }
                 ImGui::EndChild();
+                ImGui::PopStyleVar();
                 ImGui::PopStyleColor();
             }
 
@@ -1278,26 +1646,66 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
             tele.on_create_object = [this](telestration::GraphicObjectType t, Vec2 s_px, Vec2 e_px) {
                 createEditorObjectCommand(t, s_px, e_px);
             };
+            tele.on_create_poly_object = [this](telestration::GraphicObjectType t, const std::vector<Vec2>& pts_px) {
+                createEditorPolyObjectCommand(t, pts_px);
+            };
             tele.on_move_object_delta = [this](const std::string& id, Vec2 delta) {
                 if (auto* obj = editor_scene_graph_.findObject(id)) {
                     obj->offsetPosition(delta);
                 }
             };
+            tele.on_commit_object_edit = [this](
+                const std::string& id,
+                const nlohmann::json& before_json,
+                const nlohmann::json& after_json
+            ) {
+                commitEditorObjectEditCommand(id, before_json, after_json);
+            };
             tele.on_scene_committed = [this]() { persistEditorScene(); };
             tele.on_duplicate_object = [this](const std::string& id) { duplicateEditorObjectCommand(id); };
             tele.on_delete_object = [this](const std::string& id) { deleteEditorObjectCommand(id); };
             tele.on_correct_position = [this](const std::string& id) {
-                if (auto* obj = editor_scene_graph_.findObject(id)) {
+                if (editor_scene_graph_.findObject(id) != nullptr) {
+                    is_correcting_position_ = true;
+                    correcting_obj_id_ = id;
+                    active_tool_ = DrawingTool::Select;
+                    viewport_.cancelDraft();
+                }
+            };
+            tele.is_correcting_position = &is_correcting_position_;
+            tele.on_correct_position_click = [this](Vec2 clicked_video_px) {
+                if (auto* obj = editor_scene_graph_.findObject(correcting_obj_id_)) {
+                    if (obj->linked_entity_id.empty()) {
+                        obj->linked_entity_id = "ent_" + obj->id;
+                    }
                     const int64_t f_idx = static_cast<int64_t>(
                         (static_cast<double>(viewport_.currentTimeMs()) * std::max(1.0, viewport_.videoFps())) / 1000.0
                     );
-                    if (!obj->linked_entity_id.empty()) {
-                        auto& ed = entity_tracks_[obj->linked_entity_id];
-                        const auto cur = ed.sampleEntityPosition(f_idx).value_or(Vec2{640.0f, 360.0f});
-                        ed.correctPosition(f_idx, cur, std::nullopt, viewport_.currentTimeMs());
+                    auto& ed = entity_tracks_[obj->linked_entity_id];
+                    ed.mutableTrack().entity_id = obj->linked_entity_id;
+                    ed.mutableTrack().detached = false;
+                    ed.correctPosition(f_idx, clicked_video_px, std::nullopt, viewport_.currentTimeMs());
+
+                    telestration::EvaluationContext ectx;
+                    ectx.scene_mode = editor_scene_graph_.scene().mode;
+                    ectx.video_width = std::max(1, viewport_.videoFrameWidth());
+                    ectx.video_height = std::max(1, viewport_.videoFrameHeight());
+                    ectx.H_img_to_pitch = has_editor_homography_ ? &editor_H_img_to_pitch_ : nullptr;
+                    ectx.H_pitch_to_img = has_editor_homography_ ? &editor_H_pitch_to_img_ : nullptr;
+                    ectx.pitch = &editor_pitch_model_;
+
+                    Vec2 native_pos = clicked_video_px;
+                    if (!obj->usesScreenSpaceHandles() && ectx.has3DHomography()) {
+                        if (const auto p = ectx.screenToPitch(clicked_video_px); p.has_value()) {
+                            native_pos = *p;
+                        }
                     }
-                    showToast(i18n_->tr("telestration.correct_position"));
+                    obj->setControlHandle(0, native_pos, ectx);
+                    persistEditorScene();
+                    showToast(i18n_->tr("telestration.correct_position"), ToastKind::Success);
                 }
+                is_correcting_position_ = false;
+                correcting_obj_id_.clear();
             };
             tele.on_toggle_manual_mode = [this](const std::string& id, bool enabled) {
                 if (auto* obj = editor_scene_graph_.findObject(id)) {
@@ -1327,6 +1735,7 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
             tele.on_switch_pitch_blueprint = [this](const std::string& bp_id) { switchEditorPitchBlueprint(bp_id); };
 
             pollAsyncAiTracking();
+            pollAsyncSinglePlayerTrack();
             const int64_t cur_vid_frame = static_cast<int64_t>(
                 (static_cast<double>(viewport_.currentTimeMs()) * std::max(1.0, viewport_.videoFps())) / 1000.0
             );
@@ -1364,22 +1773,24 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
         {
             InspectorCallbacks insp_cb;
             insp_cb.on_scene_modified = [this]() { persistEditorScene(); };
+            insp_cb.on_select_object = [this](const std::string& id) {
+                selected_editor_obj_id_ = id;
+                if (const auto* gobj = editor_scene_graph_.findObject(id)) {
+                    const TimecodeMs tl_ms = mapSourceMsToTimeline(editor_sequence_, gobj->start_offset_ms);
+                    timeline_panel_.setPlayheadMs(tl_ms);
+                    updateViewportForTimelinePlayhead(tl_ms);
+                    g_last_synced_vp_ms = viewport_.currentTimeMs();
+                }
+            };
             insp_cb.on_duplicate_object = [this](const std::string& id) { duplicateEditorObjectCommand(id); };
             insp_cb.on_delete_object = [this](const std::string& id) { deleteEditorObjectCommand(id); };
             insp_cb.on_start_player_tracking = [this](const std::string& id) {
-                if (auto* obj = editor_scene_graph_.findObject(id)) {
-                    if (obj->linked_entity_id.empty()) {
-                        obj->linked_entity_id = "ent_" + obj->id;
-                    }
-                    tracking_ui_state_.is_tracking_async = false;
-                    tracking_ui_state_.progress = 1.0f;
-                    tracking_ui_state_.status_text = "0 MB VRAM Classical KCF Ready";
-                    showToast(i18n_->tr("telestration.track_player"));
-                    persistEditorScene();
-                }
+                startSinglePlayerTrackAsync(id);
             };
             insp_cb.on_cancel_player_tracking = [this]() {
+                cancelSinglePlayerTrack();
                 cancelAutoTrackAllPlayers();
+                showToast(i18n_->tr("telestration.tracking_canceled"), ToastKind::Info);
             };
             insp_cb.on_auto_track_all_players = [this]() {
                 startAutoTrackAllPlayersAsync();
@@ -1391,16 +1802,11 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
                 tracking_ui_state_.show_ai_boxes = show;
             };
             insp_cb.on_correct_player_position = [this](const std::string& id) {
-                if (auto* obj = editor_scene_graph_.findObject(id)) {
-                    const int64_t f_idx = static_cast<int64_t>(
-                        (static_cast<double>(viewport_.currentTimeMs()) * std::max(1.0, viewport_.videoFps())) / 1000.0
-                    );
-                    if (!obj->linked_entity_id.empty()) {
-                        auto& ed = entity_tracks_[obj->linked_entity_id];
-                        const auto cur = ed.sampleEntityPosition(f_idx).value_or(Vec2{640.0f, 360.0f});
-                        ed.correctPosition(f_idx, cur, std::nullopt, viewport_.currentTimeMs());
-                    }
-                    showToast(i18n_->tr("telestration.correct_position"));
+                if (editor_scene_graph_.findObject(id) != nullptr) {
+                    is_correcting_position_ = true;
+                    correcting_obj_id_ = id;
+                    active_tool_ = DrawingTool::Select;
+                    viewport_.cancelDraft();
                 }
             };
             insp_cb.on_toggle_manual_mode = [this](const std::string& id, bool enabled) {
@@ -1427,17 +1833,41 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
         }
         ImGui::EndChild();
 
-        const float v_extra = std::max(0.0f, kGap - ImGui::GetStyle().ItemSpacing.y);
-        if (v_extra > 0.0f) {
-            ImGui::Dummy(ImVec2(0.0f, v_extra));
+        // Interactive 6 px horizontal resizable Timeline Splitter with centered grab-pill
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 2.0f));
+        const ImVec2 sp_pos = ImGui::GetCursorScreenPos();
+        ImGui::InvisibleButton("##TimelineSplitter", ImVec2(avail.x, splitter_h));
+        const bool sp_hovered = ImGui::IsItemHovered();
+        const bool sp_active = ImGui::IsItemActive();
+        if (sp_hovered || sp_active) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
         }
+        if (sp_active && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+            timeline_height_ = std::clamp(timeline_height_ - ImGui::GetIO().MouseDelta.y, min_tl_h, max_tl_h);
+        }
+        {
+            ImDrawList* sdl = ImGui::GetWindowDrawList();
+            const ImVec4 pill_col = (sp_hovered || sp_active) ? pal.accent : pal.border;
+            const float pill_w = 44.0f;
+            const float pill_h = 3.0f;
+            const float pill_x = sp_pos.x + (avail.x - pill_w) * 0.5f;
+            const float pill_y = sp_pos.y + (splitter_h - pill_h) * 0.5f;
+            sdl->AddRectFilled(
+                ImVec2(pill_x, pill_y),
+                ImVec2(pill_x + pill_w, pill_y + pill_h),
+                ThemePalette::toU32(pill_col),
+                2.0f
+            );
+        }
+        ImGui::PopStyleVar();
 
-        // Bottom Interactive Multi-Track NLE Timeline (210 px default)
+        // Bottom Interactive Multi-Track NLE Timeline (resizable 130..420 px)
         ImGui::BeginChild("##EditorTimeline", ImVec2(avail.x, timeline_height_), ImGuiChildFlags_Border);
         {
             TimelinePanelCallbacks tl_cb;
             tl_cb.on_playhead_changed = [this](TimecodeMs tl_ms) {
                 updateViewportForTimelinePlayhead(tl_ms);
+                g_last_synced_vp_ms = viewport_.currentTimeMs();
             };
             tl_cb.on_open_render_dialog = [this]() {
                 render_export_dialog_.openForMontage(
@@ -1453,6 +1883,42 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
             tl_cb.on_toast = [this](const std::string& msg) {
                 showToast(msg, false);
             };
+            tl_cb.on_add_full_video = [this]() {
+                ensureFullVideoOnTrack0(
+                    editor_sequence_,
+                    editor_scene_graph_,
+                    timeline_panel_,
+                    viewport_,
+                    active_project_media_id_,
+                    project_db_.isOpen() ? &project_db_ : nullptr,
+                    true
+                );
+                timeline_panel_.setPlayheadMs(0);
+                updateViewportForTimelinePlayhead(0);
+                g_last_synced_vp_ms = viewport_.currentTimeMs();
+                showToast(i18n_->tr("toasts.timeline_full_video_added"), ToastKind::Success);
+            };
+            tl_cb.on_go_to_tagging = [this]() {
+                if (clip_manager_ && !clip_manager_->clips().empty()) {
+                    appendClipsToEditorSequence();
+                    g_timeline_manually_cleared = false;
+                    showToast(i18n_->tr("toasts.clips_sent_to_timeline"), ToastKind::Success);
+                } else {
+                    active_tab_ = WorkspaceTab::Tagging;
+                }
+            };
+            tl_cb.on_graphic_selected = [this](const std::string& obj_id) {
+                selected_editor_obj_id_ = obj_id;
+            };
+            tl_cb.on_graphic_deleted = [this](const std::string& obj_id) {
+                deleteEditorObjectCommand(obj_id);
+            };
+            tl_cb.on_scene_modified = [this]() {
+                persistEditorScene();
+            };
+            tl_cb.on_timeline_cleared_by_user = []() {
+                g_timeline_manually_cleared = true;
+            };
 
             timeline_panel_.render(
                 editor_sequence_,
@@ -1462,7 +1928,10 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
                 theme_,
                 *i18n_,
                 tl_cb,
-                !settings_modal_.isOpen() && !render_export_dialog_.isOpen()
+                !settings_modal_.isOpen() && !render_export_dialog_.isOpen(),
+                &editor_scene_graph_,
+                &selected_editor_obj_id_,
+                viewport_.hasVideo()
             );
         }
         ImGui::EndChild();
@@ -1490,6 +1959,7 @@ void AppShell::renderWorkspaceBoard2D(float x, float y, float w, float h) {
         ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoSavedSettings;
 
     if (ImGui::Begin("##WorkspaceBoard2D", nullptr, kHostFlags)) {
+        renderWorkspaceHintBanner(theme_, *i18n_, 2, "hints.workspace_board2d");
         Board2DPanelCallbacks bcb;
         bcb.on_insert_into_timeline = [this](const board2d::BoardDocument& doc) {
             if (project_db_.isOpen()) {
@@ -1605,6 +2075,7 @@ void AppShell::renderWorkspaceReport(float x, float y, float w, float h) {
         ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoSavedSettings;
 
     if (ImGui::Begin("##WorkspaceReport", nullptr, kHostFlags)) {
+        renderWorkspaceHintBanner(theme_, *i18n_, 3, "hints.workspace_report");
         PdfReportPanelCallbacks rcb;
         rcb.video_frame_provider = [this](
             const report::ReportItem& item,
@@ -1730,8 +2201,9 @@ void AppShell::saveActiveProjectAndSettings() {
     }
     if (settings_mgr_ != nullptr && paths_ != nullptr) {
         (void)settings_mgr_->save(paths_->settingsPath());
+        QuickStartModal::saveDismissedFlag(paths_->settingsPath(), g_hide_quick_start_pref);
     }
-    showToast("Proyek & pengaturan tersimpan", ToastKind::Success);
+    showToast(i18n_->tr("toasts.project_saved"), ToastKind::Success);
 }
 
 void AppShell::executeUndoWithToast() {
@@ -1741,7 +2213,7 @@ void AppShell::executeUndoWithToast() {
     const std::string lbl = command_stack_.undoLabel();
     if (command_stack_.undo()) {
         persistEditorScene();
-        showToast("Undo: " + lbl, ToastKind::Info);
+        showToast(i18n_->tr("menus.edit_undo") + ": " + lbl, ToastKind::Info);
     }
 }
 
@@ -1752,7 +2224,7 @@ void AppShell::executeRedoWithToast() {
     const std::string lbl = command_stack_.redoLabel();
     if (command_stack_.redo()) {
         persistEditorScene();
-        showToast("Redo: " + lbl, ToastKind::Info);
+        showToast(i18n_->tr("menus.edit_redo") + ": " + lbl, ToastKind::Info);
     }
 }
 
@@ -1761,7 +2233,7 @@ void AppShell::renderAboutModal() {
         return;
     }
     const ThemePalette& pal = theme_.palette();
-    const std::string popup_id = i18n_->tr("about.title") + "##AboutModal";
+    const std::string popup_id = i18n_->tr("about.title") + "###AboutModal";
     if (about_popup_req_) {
         ImGui::OpenPopup(popup_id.c_str());
         about_popup_req_ = false;
@@ -1776,7 +2248,7 @@ void AppShell::renderAboutModal() {
     if (ImGui::BeginPopupModal(popup_id.c_str(), &open_flag,
                                ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
         ImGui::PushFont(theme_.fontPanelTitle());
-        ImGui::TextColored(pal.text_primary, "Replaylark v1.0.0");
+        ImGui::TextColored(pal.text_primary, "Replaylark v1.1.0");
         ImGui::PopFont();
         ImGui::TextWrapped("%s", i18n_->tr("app.tagline").c_str());
         ImGui::Spacing();
@@ -1876,7 +2348,7 @@ void AppShell::presentDualScreenFrame() {
         if (dual_screen_presenter_.wasHotUnplugged()) {
             showToast(i18n_->tr("dual_screen.hot_unplug_toast"), ToastKind::Warning);
         } else {
-            showToast("Layar Ganda ditutup", ToastKind::Info);
+            showToast(i18n_->tr("toasts.dual_screen_closed"), ToastKind::Info);
         }
     }
     dual_screen_active_ = dual_screen_presenter_.isOpen();
@@ -1886,6 +2358,7 @@ void AppShell::handleTaggingHotkeys() {
     const ImGuiIO& io = ImGui::GetIO();
     const bool modal_open =
         settings_modal_.isOpen() ||
+        g_quick_start_modal.isOpen() ||
         new_project_modal_open_ ||
         relink_modal_open_ ||
         about_modal_open_ ||
@@ -2016,7 +2489,7 @@ void AppShell::renderNewProjectModal() {
     }
 
     const ThemePalette& pal = theme_.palette();
-    const std::string popup_id = i18n_->tr("tagging.new_project_title") + "##NewProjectModal";
+    const std::string popup_id = i18n_->tr("tagging.new_project_title") + "###NewProjectModal";
     if (new_project_popup_req_) {
         ImGui::OpenPopup(popup_id.c_str());
         new_project_popup_req_ = false;
@@ -2165,7 +2638,7 @@ void AppShell::renderRelinkVideoModal() {
     }
 
     const ThemePalette& pal = theme_.palette();
-    const std::string popup_id = i18n_->tr("tagging.relink_title") + "##RelinkVideoModal";
+    const std::string popup_id = i18n_->tr("tagging.relink_title") + "###RelinkVideoModal";
     if (relink_popup_req_) {
         ImGui::OpenPopup(popup_id.c_str());
         relink_popup_req_ = false;
@@ -2309,7 +2782,7 @@ void AppShell::promptExportInterchange(bool is_xml, bool selected_only) {
     }
 
     if (rows.empty()) {
-        showToast("Belum ada klip untuk diekspor", ToastKind::Warning);
+        showToast(i18n_->tr("toasts.no_clips_to_export"), ToastKind::Warning);
         return;
     }
 
@@ -2402,7 +2875,141 @@ private:
     nlohmann::json obj_json_;
 };
 
+class ModifyGraphicObjectCommand final : public ICommand {
+public:
+    ModifyGraphicObjectCommand(
+        telestration::SceneGraph& sg,
+        std::string& selected_id,
+        nlohmann::json before_json,
+        nlohmann::json after_json
+    ) : sg_(sg),
+        selected_id_(selected_id),
+        before_json_(std::move(before_json)),
+        after_json_(std::move(after_json)) {}
+
+    void execute() override { apply(after_json_); }
+    void undo() override { apply(before_json_); }
+    std::string label() const override { return "Modify Graphic Object"; }
+
+private:
+    void apply(const nlohmann::json& j) {
+        const std::string id = j.value("id", std::string{});
+        if (auto* obj = sg_.findObject(id)) {
+            if (j.contains("style")) {
+                obj->style = telestration::StyleProps::fromJson(j["style"]);
+            }
+            if (j.contains("geometry")) {
+                (void)obj->deserializeGeometry(j["geometry"]);
+            }
+            selected_id_ = id;
+        }
+    }
+
+    telestration::SceneGraph& sg_;
+    std::string& selected_id_;
+    nlohmann::json before_json_;
+    nlohmann::json after_json_;
+};
+
 } // namespace
+
+void AppShell::commitEditorObjectEditCommand(
+    const std::string& /*obj_id*/,
+    const nlohmann::json& before_json,
+    const nlohmann::json& after_json
+) {
+    command_stack_.pushAndExecute(
+        std::make_unique<ModifyGraphicObjectCommand>(
+            editor_scene_graph_,
+            selected_editor_obj_id_,
+            before_json,
+            after_json
+        )
+    );
+    persistEditorScene();
+}
+
+void AppShell::createEditorPolyObjectCommand(
+    telestration::GraphicObjectType type,
+    const std::vector<Vec2>& points_px
+) {
+    if (points_px.size() < 2) {
+        return;
+    }
+    const bool use_3d = (editor_scene_graph_.scene().mode != telestration::DrawMode::Static) &&
+                        has_editor_homography_;
+    auto toCoord = [&](Vec2 px) -> Vec2 {
+        if (use_3d) {
+            const auto p = vision::HomographySolver::imageToPitch(editor_H_img_to_pitch_, px);
+            if (p.has_value()) {
+                return *p;
+            }
+        }
+        return px;
+    };
+
+    const std::string new_id = "gobj_" + std::to_string(next_editor_obj_counter_++);
+    const int64_t t_ms = std::max<int64_t>(0, viewport_.currentTimeMs());
+
+    std::unique_ptr<telestration::GraphicObject> obj;
+    if (type == telestration::GraphicObjectType::ZonePolygon) {
+        if (points_px.size() < 3) {
+            return;
+        }
+        auto z = std::make_unique<telestration::ZonePolygonObject>();
+        z->points.clear();
+        z->points.reserve(points_px.size());
+        for (const auto& px : points_px) {
+            z->points.push_back(toCoord(px));
+        }
+        obj = std::move(z);
+    } else if (type == telestration::GraphicObjectType::ConnectedLine) {
+        auto cl = std::make_unique<telestration::ConnectedLineObject>();
+        cl->nodes.clear();
+        cl->nodes.reserve(points_px.size());
+        for (const auto& px : points_px) {
+            cl->nodes.push_back(telestration::ConnectedNode{toCoord(px), ""});
+        }
+        obj = std::move(cl);
+    } else {
+        return;
+    }
+
+    obj->id = new_id;
+    obj->start_offset_ms = t_ms;
+    obj->duration_ms = 4000;
+    obj->z_order = static_cast<int>(editor_scene_graph_.objects().size());
+
+    const std::string t_str = telestration::objectTypeToString(type);
+    if (StatePresetStore::isValidObjectType(t_str)) {
+        const auto def_st = state_store_.getDefaultState(t_str);
+        if (def_st.ok()) {
+            obj->applyStyleJson(def_st.value());
+        }
+    }
+
+    if (viewport_.hasVideo() && !sequenceHasTrack0Video(editor_sequence_)) {
+        ensureFullVideoOnTrack0(
+            editor_sequence_,
+            editor_scene_graph_,
+            timeline_panel_,
+            viewport_,
+            active_project_media_id_,
+            project_db_.isOpen() ? &project_db_ : nullptr,
+            true
+        );
+    }
+
+    command_stack_.pushAndExecute(
+        std::make_unique<AddGraphicObjectCommand>(editor_scene_graph_, selected_editor_obj_id_, obj->toJson())
+    );
+    persistEditorScene();
+    showToast(
+        i18n_->tr("toasts.graphic_added") + " (" + localizedObjectTypeName(type, *i18n_) + ")",
+        ToastKind::Success,
+        true
+    );
+}
 
 void AppShell::createEditorObjectCommand(
     telestration::GraphicObjectType type,
@@ -2423,6 +3030,7 @@ void AppShell::createEditorObjectCommand(
 
     const Vec2 a = toCoord(start_px);
     const Vec2 b = toCoord(end_px);
+    const float drag_px = std::hypot(end_px.x - start_px.x, end_px.y - start_px.y);
     const std::string new_id = "gobj_" + std::to_string(next_editor_obj_counter_++);
     const int64_t t_ms = std::max<int64_t>(0, viewport_.currentTimeMs());
 
@@ -2443,7 +3051,9 @@ void AppShell::createEditorObjectCommand(
         case telestration::GraphicObjectType::ArrowPath: {
             auto ar = std::make_unique<telestration::ArrowPathObject>();
             ar->start_pt = a;
-            ar->end_pt = (std::hypot(b.x - a.x, b.y - a.y) > 0.5f) ? b : Vec2{a.x + (use_3d ? 10.0f : 90.0f), a.y};
+            ar->end_pt = (drag_px > 6.0f && std::hypot(b.x - a.x, b.y - a.y) > 0.5f)
+                ? b
+                : Vec2{a.x + (use_3d ? 10.0f : 90.0f), a.y};
             obj = std::move(ar);
             break;
         }
@@ -2463,13 +3073,15 @@ void AppShell::createEditorObjectCommand(
         case telestration::GraphicObjectType::RulerMeasure: {
             auto rl = std::make_unique<telestration::RulerMeasureObject>();
             rl->point_a = a;
-            rl->point_b = (std::hypot(b.x - a.x, b.y - a.y) > 0.5f) ? b : Vec2{a.x + (use_3d ? 12.0f : 110.0f), a.y};
+            rl->point_b = (drag_px > 6.0f && std::hypot(b.x - a.x, b.y - a.y) > 0.5f)
+                ? b
+                : Vec2{a.x + (use_3d ? 12.0f : 110.0f), a.y};
             obj = std::move(rl);
             break;
         }
         case telestration::GraphicObjectType::OffsideLine: {
             auto of = std::make_unique<telestration::OffsideLineObject>();
-            of->defender_x_m = a.x;
+            of->defender_x_m = b.x;
             of->manual_mode = true;
             obj = std::move(of);
             break;
@@ -2487,7 +3099,7 @@ void AppShell::createEditorObjectCommand(
         }
         case telestration::GraphicObjectType::TextCallout: {
             auto tc = std::make_unique<telestration::TextCalloutObject>();
-            tc->position_px = start_px;
+            tc->position_px = end_px;
             obj = std::move(tc);
             break;
         }
@@ -2509,12 +3121,42 @@ void AppShell::createEditorObjectCommand(
         }
     }
 
+    // Apply dragged radius for PlayerRing / Spotlight when the user dragged outward (> 6 px).
+    if (drag_px > 6.0f &&
+        (type == telestration::GraphicObjectType::PlayerRing ||
+         type == telestration::GraphicObjectType::Spotlight)) {
+        if (use_3d) {
+            const float r_m = std::hypot(b.x - a.x, b.y - a.y);
+            obj->style.diameter_m = std::clamp(2.0f * r_m, 0.5f, 25.0f);
+        } else {
+            const float scale = (type == telestration::GraphicObjectType::PlayerRing) ? 14.0f : 15.0f;
+            obj->style.diameter_m = std::clamp(drag_px / scale, 0.5f, 25.0f);
+        }
+    }
+
+    // Auto-ensure Track 0 has the active video clip so the drawn object immediately appears on
+    // Track 3 (Telestration) or Track 4 (Text / Logo) and binds to the active clip.
+    if (viewport_.hasVideo() && !sequenceHasTrack0Video(editor_sequence_)) {
+        ensureFullVideoOnTrack0(
+            editor_sequence_,
+            editor_scene_graph_,
+            timeline_panel_,
+            viewport_,
+            active_project_media_id_,
+            project_db_.isOpen() ? &project_db_ : nullptr,
+            true
+        );
+    }
+
     command_stack_.pushAndExecute(
         std::make_unique<AddGraphicObjectCommand>(editor_scene_graph_, selected_editor_obj_id_, obj->toJson())
     );
-    active_tool_ = DrawingTool::Select;
     persistEditorScene();
-    showToast("Objek gambar ditambahkan (" + t_str + ")", ToastKind::Success, true);
+    showToast(
+        i18n_->tr("toasts.graphic_added") + " (" + localizedObjectTypeName(type, *i18n_) + ")",
+        ToastKind::Success,
+        true
+    );
 }
 
 void AppShell::deleteEditorObjectCommand(const std::string& obj_id) {
@@ -2526,7 +3168,7 @@ void AppShell::deleteEditorObjectCommand(const std::string& obj_id) {
         std::make_unique<DeleteGraphicObjectCommand>(editor_scene_graph_, selected_editor_obj_id_, existing->toJson())
     );
     persistEditorScene();
-    showToast("Objek gambar dihapus", ToastKind::Info, true);
+    showToast(i18n_->tr("toasts.graphic_deleted"), ToastKind::Info, true);
 }
 
 void AppShell::duplicateEditorObjectCommand(const std::string& obj_id) {
@@ -2548,7 +3190,7 @@ void AppShell::duplicateEditorObjectCommand(const std::string& obj_id) {
         std::make_unique<AddGraphicObjectCommand>(editor_scene_graph_, selected_editor_obj_id_, copy->toJson())
     );
     persistEditorScene();
-    showToast("Objek gambar diduplikasi", ToastKind::Success, true);
+    showToast(i18n_->tr("toasts.graphic_duplicated"), ToastKind::Success, true);
 }
 
 void AppShell::recomputeEditorHomography() {
@@ -2598,7 +3240,7 @@ void AppShell::autoSampleEditorTurf() {
     int fw = 0, fh = 0;
     const auto cap = viewport_.captureCurrentFrameRgba(rgba, fw, fh);
     if (!cap.ok() || !cap.value() || fw <= 0 || fh <= 0) {
-        showToast("Impor video terlebih dahulu untuk mengambil sampel rumput", ToastKind::Warning);
+        showToast(i18n_->tr("toasts.import_video_for_turf"), ToastKind::Warning);
         return;
     }
 
@@ -2616,7 +3258,7 @@ void AppShell::autoSampleEditorTurf() {
         editor_scene_graph_.scene().turf_params = vision::TurfSegmentation::estimateFromFrame(mat_bgr);
     }
     persistEditorScene();
-    showToast("Warna rumput berhasil disampel otomatis", ToastKind::Success);
+    showToast(i18n_->tr("toasts.turf_sampled"), ToastKind::Success);
 }
 
 void AppShell::switchEditorPitchBlueprint(const std::string& blueprint_id) {
@@ -2659,20 +3301,17 @@ bool AppShell::toggleDualScreenPresenter() {
         s.dual_screen_borderless
     );
     if (!res.ok()) {
-        showToast("Gagal membuka Layar Ganda: " + res.error().message, ToastKind::Error);
+        showToast(i18n_->tr("toasts.dual_screen_failed") + ": " + res.error().message, ToastKind::Error);
         dual_screen_active_ = false;
         return false;
     }
 
     dual_screen_active_ = true;
     if (dual_screen_presenter_.isSingleMonitorPreview()) {
-        showToast(
-            "Hanya 1 monitor terdeteksi - Jendela Preview Presenter dibuka (ESC / F11 untuk tutup)",
-            ToastKind::Warning
-        );
+        showToast(i18n_->tr("toasts.dual_screen_preview"), ToastKind::Warning);
     } else {
         showToast(
-            "Layar Ganda aktif di " + dual_screen_presenter_.activeMonitorLabel() + " (ESC / F11 untuk tutup)",
+            i18n_->tr("toasts.dual_screen_active") + " " + dual_screen_presenter_.activeMonitorLabel() + " (ESC / F11)",
             ToastKind::Success
         );
     }
@@ -2683,7 +3322,7 @@ void AppShell::closeDualScreenPresenter() noexcept {
     if (dual_screen_presenter_.isOpen()) {
         dual_screen_presenter_.close();
         if (i18n_ != nullptr) {
-            showToast("Layar Ganda ditutup", ToastKind::Info);
+            showToast(i18n_->tr("toasts.dual_screen_closed"), ToastKind::Info);
         }
     }
     dual_screen_active_ = false;
@@ -2739,7 +3378,7 @@ void AppShell::appendSingleClipToEditorSequence(const TaggedClip& clip) {
     timeline_panel_.setSelectedStripId(new_id);
     timeline_panel_.setPlayheadMs(cursor_ms);
     updateViewportForTimelinePlayhead(cursor_ms);
-    showToast("Klip '" + clip.label + "' dikirim ke Timeline", ToastKind::Success);
+    showToast(i18n_->tr("toasts.clip_sent_to_timeline") + ": " + clip.label, ToastKind::Success);
 }
 
 void AppShell::appendClipsToEditorSequence() {
@@ -2851,7 +3490,283 @@ void AppShell::unloadAiModels() {
     showToast(i18n_->tr("settings.tracking.unload_ai_done"));
 }
 
+void AppShell::cancelSinglePlayerTrack() {
+    single_track_stop_source_.request_stop();
+    if (single_track_future_.valid()) {
+        try {
+            (void)single_track_future_.get();
+        } catch (...) {
+        }
+    }
+    if (!ai_track_future_.valid()) {
+        tracking_ui_state_.is_tracking_async = false;
+        tracking_ui_state_.progress = 0.0f;
+    }
+}
+
+void AppShell::startSinglePlayerTrackAsync(const std::string& obj_id) {
+    if (tracking_ui_state_.is_tracking_async || !ai_thread_pool_ ||
+        settings_mgr_ == nullptr || hw_ == nullptr) {
+        return;
+    }
+    if (!viewport_.hasVideo() || viewport_.loadedVideoPath().empty()) {
+        showToast(i18n_->tr("tagging.lineup_no_video_frame"), ToastKind::Warning);
+        return;
+    }
+    const auto* obj = editor_scene_graph_.findObject(obj_id);
+    if (obj == nullptr) {
+        return;
+    }
+
+    const int vid_w = std::max(1, viewport_.videoFrameWidth());
+    const int vid_h = std::max(1, viewport_.videoFrameHeight());
+    telestration::EvaluationContext ectx;
+    ectx.scene_mode = editor_scene_graph_.scene().mode;
+    ectx.video_width = vid_w;
+    ectx.video_height = vid_h;
+    ectx.H_img_to_pitch = has_editor_homography_ ? &editor_H_img_to_pitch_ : nullptr;
+    ectx.H_pitch_to_img = has_editor_homography_ ? &editor_H_pitch_to_img_ : nullptr;
+    ectx.pitch = &editor_pitch_model_;
+
+    Vec2 anchor_px{static_cast<float>(vid_w) * 0.5f, static_cast<float>(vid_h) * 0.5f};
+    const auto handles = obj->getControlHandles(ectx);
+    if (!handles.empty()) {
+        anchor_px = obj->usesScreenSpaceHandles() ? handles[0] : ectx.toScreenPx(handles[0]);
+    } else {
+        const RectF b = obj->screenBounds(ectx);
+        anchor_px = Vec2{b.x + b.w * 0.5f, b.y + b.h * 0.5f};
+    }
+
+    // Build clamped player bounding box centered horizontally on foot anchor, extending upward.
+    const float box_w = std::clamp(static_cast<float>(vid_w) * 0.045f, 36.0f, 84.0f);
+    const float box_h = std::clamp(static_cast<float>(vid_h) * 0.13f, 56.0f, 140.0f);
+    RectF init_roi{
+        std::clamp(anchor_px.x - box_w * 0.5f, 0.0f, static_cast<float>(std::max(1, vid_w - 16))),
+        std::clamp(anchor_px.y - box_h * 0.90f, 0.0f, static_cast<float>(std::max(1, vid_h - 16))),
+        box_w,
+        box_h
+    };
+    if (init_roi.x + init_roi.w > static_cast<float>(vid_w)) {
+        init_roi.w = std::max(12.0f, static_cast<float>(vid_w) - init_roi.x);
+    }
+    if (init_roi.y + init_roi.h > static_cast<float>(vid_h)) {
+        init_roi.h = std::max(12.0f, static_cast<float>(vid_h) - init_roi.y);
+    }
+
+    const std::string entity_id = obj->linked_entity_id.empty()
+        ? ("ent_" + obj->id)
+        : obj->linked_entity_id;
+    const std::filesystem::path video_path = viewport_.loadedVideoPath();
+    const HardwareCapabilities hw_copy = *hw_;
+    const std::string dec_backend = settings_mgr_->settings().decode_backend;
+    const double fps = std::max(1.0, viewport_.videoFps());
+    const std::string prog_prefix = i18n_->tr("telestration.tracking_progress");
+
+    TimecodeMs seg_start_ms = std::max<TimecodeMs>(0, viewport_.currentTimeMs());
+    TimecodeMs seg_end_ms = std::min<TimecodeMs>(viewport_.durationMs(), seg_start_ms + 12000);
+    for (const auto* st : editor_sequence_.stripsAtTime(timeline_panel_.playheadMs())) {
+        if (st->type == timeline::StripType::Video) {
+            seg_end_ms = std::min<TimecodeMs>(
+                viewport_.durationMs(),
+                std::min<TimecodeMs>(st->source_out_ms, seg_start_ms + 12000)
+            );
+            break;
+        }
+    }
+    if (seg_end_ms <= seg_start_ms) {
+        seg_end_ms = std::min<TimecodeMs>(viewport_.durationMs(), seg_start_ms + 4000);
+    }
+
+    single_track_stop_source_ = std::stop_source{};
+    const std::stop_token stop_tok = single_track_stop_source_.get_token();
+    tracking_ui_state_.is_tracking_async = true;
+    tracking_ui_state_.progress = 0.0f;
+    tracking_ui_state_.status_text = prog_prefix + " 0%";
+    {
+        std::lock_guard<std::mutex> lock(ai_progress_mutex_);
+        ai_progress_shared_ = 0.0f;
+        ai_status_shared_ = prog_prefix + " 0%";
+    }
+
+    single_track_future_ = ai_thread_pool_->submit(
+        [this, obj_id, entity_id, init_roi, video_path, hw_copy, dec_backend, fps, seg_start_ms, seg_end_ms, prog_prefix, stop_tok]()
+        -> Result<SinglePlayerTrackResult> {
+            media::VideoDecoder dec;
+            const auto open_res = dec.open(video_path, hw_copy, dec_backend, 12);
+            if (!open_res.ok()) {
+                return Result<SinglePlayerTrackResult>::failure(
+                    open_res.error().code,
+                    open_res.error().message
+                );
+            }
+
+            const int64_t f_start = dec.packetIndex().frameForTimeMs(seg_start_ms);
+            const int64_t f_end = std::min<int64_t>(
+                dec.totalFrames() - 1,
+                std::max<int64_t>(f_start, dec.packetIndex().frameForTimeMs(seg_end_ms))
+            );
+            const int64_t step = std::max<int64_t>(1, static_cast<int64_t>(std::llround(fps / 12.0)));
+            const int64_t total_steps = std::max<int64_t>(1, std::min<int64_t>((f_end - f_start) / step + 1, 180));
+
+            vision::ClassicalTracker tracker(vision::ClassicalTrackerAlgorithm::KCF);
+            vision::TrackedEntityTrack track;
+            track.entity_id = entity_id;
+            track.label = obj_id;
+            track.entity_type = "player";
+
+            auto decodeToBgr = [](const media::DecodedVideoFrame& df, cv::Mat& bgr) -> bool {
+                if (df.width <= 0 || df.height <= 0 || df.plane_y.empty()) {
+                    return false;
+                }
+                if (df.pixel_format == media::VideoPixelFormat::YUV420P &&
+                    !df.plane_u.empty() && !df.plane_v.empty()) {
+                    cv::Mat yuv(df.height + df.height / 2, df.width, CV_8UC1);
+                    for (int r = 0; r < df.height; ++r) {
+                        std::memcpy(yuv.ptr<uint8_t>(r), df.plane_y.data() + static_cast<size_t>(r) * static_cast<size_t>(df.stride_y), static_cast<size_t>(df.width));
+                    }
+                    const int half_w = df.width / 2;
+                    const int half_h = df.height / 2;
+                    uint8_t* u_dst = yuv.ptr<uint8_t>(df.height);
+                    for (int r = 0; r < half_h; ++r) {
+                        std::memcpy(u_dst + static_cast<size_t>(r) * static_cast<size_t>(half_w), df.plane_u.data() + static_cast<size_t>(r) * static_cast<size_t>(df.stride_u), static_cast<size_t>(half_w));
+                    }
+                    uint8_t* v_dst = u_dst + static_cast<size_t>(half_h) * static_cast<size_t>(half_w);
+                    for (int r = 0; r < half_h; ++r) {
+                        std::memcpy(v_dst + static_cast<size_t>(r) * static_cast<size_t>(half_w), df.plane_v.data() + static_cast<size_t>(r) * static_cast<size_t>(df.stride_v), static_cast<size_t>(half_w));
+                    }
+                    cv::cvtColor(yuv, bgr, cv::COLOR_YUV2BGR_I420);
+                    return true;
+                }
+                if (df.pixel_format == media::VideoPixelFormat::NV12 && !df.plane_u.empty()) {
+                    cv::Mat nv12(df.height + df.height / 2, df.width, CV_8UC1);
+                    for (int r = 0; r < df.height; ++r) {
+                        std::memcpy(nv12.ptr<uint8_t>(r), df.plane_y.data() + static_cast<size_t>(r) * static_cast<size_t>(df.stride_y), static_cast<size_t>(df.width));
+                    }
+                    const int half_h = df.height / 2;
+                    for (int r = 0; r < half_h; ++r) {
+                        std::memcpy(nv12.ptr<uint8_t>(df.height + r), df.plane_u.data() + static_cast<size_t>(r) * static_cast<size_t>(df.stride_u), static_cast<size_t>(df.width));
+                    }
+                    cv::cvtColor(nv12, bgr, cv::COLOR_YUV2BGR_NV12);
+                    return true;
+                }
+                return false;
+            };
+
+            bool tracker_ready = false;
+            bool was_canceled = false;
+            RectF cur_roi = init_roi;
+
+            for (int64_t s_idx = 0; s_idx < total_steps; ++s_idx) {
+                if (stop_tok.stop_requested()) {
+                    was_canceled = true;
+                    break;
+                }
+                auto fr = (s_idx == 0) ? dec.seekToFrame(f_start) : dec.stepFrame(step);
+                if (!fr.ok() || !fr.value()) {
+                    break;
+                }
+                const auto& df = *fr.value();
+                cv::Mat bgr;
+                if (!decodeToBgr(df, bgr)) {
+                    continue;
+                }
+
+                float conf = 1.0f;
+                if (!tracker_ready) {
+                    const auto init_res = tracker.init(bgr, cur_roi);
+                    if (!init_res.ok()) {
+                        dec.close();
+                        return Result<SinglePlayerTrackResult>::failure(
+                            init_res.error().code,
+                            init_res.error().message
+                        );
+                    }
+                    tracker_ready = true;
+                } else {
+                    RectF next_roi = cur_roi;
+                    if (tracker.update(bgr, next_roi, conf)) {
+                        cur_roi = next_roi;
+                    }
+                }
+
+                vision::TrackKeyframe kf;
+                kf.frame_index = df.frame_index;
+                kf.time_ms = df.time_ms;
+                kf.roi_px = cur_roi;
+                kf.foot_px = Vec2{cur_roi.x + cur_roi.w * 0.5f, cur_roi.y + cur_roi.h * 0.90f};
+                kf.confidence = conf;
+                kf.is_manual_anchor = (s_idx == 0);
+                track.keyframes[kf.frame_index] = kf;
+
+                const float pct = static_cast<float>(s_idx + 1) / static_cast<float>(total_steps);
+                const int pct_int = std::clamp(static_cast<int>(std::lround(pct * 100.0f)), 0, 100);
+                {
+                    std::lock_guard<std::mutex> lock(ai_progress_mutex_);
+                    ai_progress_shared_ = pct;
+                    ai_status_shared_ = prog_prefix + " " + std::to_string(pct_int) + "%";
+                }
+            }
+            dec.close();
+
+            SinglePlayerTrackResult out;
+            out.object_id = obj_id;
+            out.entity_id = entity_id;
+            out.track = std::move(track);
+            out.canceled = was_canceled;
+            return Result<SinglePlayerTrackResult>::success(std::move(out));
+        }
+    );
+}
+
+void AppShell::pollAsyncSinglePlayerTrack() {
+    if (!single_track_future_.valid()) {
+        return;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(ai_progress_mutex_);
+        tracking_ui_state_.progress = ai_progress_shared_;
+        tracking_ui_state_.status_text = ai_status_shared_;
+    }
+
+    if (single_track_future_.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
+        return;
+    }
+
+    tracking_ui_state_.is_tracking_async = false;
+    auto res = single_track_future_.get();
+    if (!res.ok()) {
+        tracking_ui_state_.progress = 0.0f;
+        tracking_ui_state_.status_text = res.error().message;
+        showToast(res.error().message, ToastKind::Warning);
+        return;
+    }
+
+    auto& data = res.value();
+    if (data.canceled) {
+        tracking_ui_state_.progress = 0.0f;
+        tracking_ui_state_.status_text = i18n_->tr("telestration.tracking_canceled");
+        showToast(i18n_->tr("telestration.tracking_canceled"), ToastKind::Info);
+        return;
+    }
+
+    const size_t kf_count = data.track.keyframes.size();
+    entity_tracks_[data.entity_id] = vision::TrackKeyframeEditor(std::move(data.track));
+    if (auto* obj = editor_scene_graph_.findObject(data.object_id)) {
+        obj->linked_entity_id = data.entity_id;
+        if (obj->object_type == telestration::GraphicObjectType::OffsideLine) {
+            static_cast<telestration::OffsideLineObject*>(obj)->manual_mode = false;
+        }
+    }
+    tracking_ui_state_.progress = 1.0f;
+    tracking_ui_state_.status_text =
+        i18n_->tr("telestration.tracking_complete_fmt") + " (" + std::to_string(kf_count) + " keyframes)";
+    persistEditorScene();
+    showToast(tracking_ui_state_.status_text, ToastKind::Success);
+}
+
 void AppShell::cancelAutoTrackAllPlayers() {
+    cancelSinglePlayerTrack();
     ai_track_stop_source_.request_stop();
     if (ai_track_future_.valid()) {
         try {
@@ -2904,7 +3819,7 @@ void AppShell::startAutoTrackAllPlayersAsync() {
     tracking_ui_state_.is_tracking_async = true;
     tracking_ui_state_.progress = 0.0f;
     tracking_ui_state_.status_text = "Loading ONNX model...";
-    showToast("Pelacakan pemain AI dimulai...", ToastKind::Info);
+    showToast(i18n_->tr("toasts.ai_tracking_started"), ToastKind::Info);
     {
         std::lock_guard<std::mutex> lock(ai_progress_mutex_);
         ai_progress_shared_ = 0.0f;

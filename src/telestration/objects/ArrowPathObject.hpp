@@ -23,6 +23,10 @@ public:
     bool deserializeGeometry(const nlohmann::json& j) override;
     bool hitTestScreen(Vec2 mouse_px, const EvaluationContext& ctx, float tolerance_px) const override;
     RectF screenBounds(const EvaluationContext& ctx) const override;
+    std::vector<Vec2> getControlHandles(const EvaluationContext& ctx) const override;
+    void setControlHandle(int index, Vec2 pos, const EvaluationContext& ctx) override;
+    std::optional<Vec2> getMidpointPromoHandle(const EvaluationContext& ctx) const override;
+    int promoteMidpointHandle(Vec2 pos, const EvaluationContext& ctx) override;
     void buildRenderCommands(
         int64_t scene_time_ms,
         const EvaluationContext& ctx,

@@ -68,6 +68,27 @@ RectF SpotlightObject::screenBounds(const EvaluationContext& ctx) const {
     return RectF{foot_px.x - half_w, foot_px.y - cone_h, half_w * 2.0f, cone_h};
 }
 
+std::vector<Vec2> SpotlightObject::getControlHandles(const EvaluationContext& ctx) const {
+    const Vec2 c = resolvedCenter(ctx);
+    const float r = ctx.has3DHomography() ? (0.5f * style.diameter_m) : std::max(22.0f, style.diameter_m * 15.0f);
+    return {c, Vec2{c.x + r, c.y}};
+}
+
+void SpotlightObject::setControlHandle(int index, Vec2 pos, const EvaluationContext& ctx) {
+    if (index == 0) {
+        center = pos;
+        linked_entity_id.clear();
+    } else if (index == 1) {
+        const Vec2 c = resolvedCenter(ctx);
+        const float new_r = std::hypot(pos.x - c.x, pos.y - c.y);
+        if (ctx.has3DHomography()) {
+            style.diameter_m = std::clamp(2.0f * new_r, 0.4f, 30.0f);
+        } else {
+            style.diameter_m = std::clamp(new_r / 15.0f, 0.4f, 30.0f);
+        }
+    }
+}
+
 bool SpotlightObject::hitTestScreen(
     Vec2 mouse_px,
     const EvaluationContext& ctx,

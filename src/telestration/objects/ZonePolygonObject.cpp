@@ -97,6 +97,16 @@ RectF ZonePolygonObject::screenBounds(const EvaluationContext& ctx) const {
     return RectF{min_x, min_y, std::max(1.0f, max_x - min_x), std::max(1.0f, max_y - min_y)};
 }
 
+std::vector<Vec2> ZonePolygonObject::getControlHandles(const EvaluationContext& /*ctx*/) const {
+    return points;
+}
+
+void ZonePolygonObject::setControlHandle(int index, Vec2 pos, const EvaluationContext& /*ctx*/) {
+    if (index >= 0 && static_cast<size_t>(index) < points.size()) {
+        points[static_cast<size_t>(index)] = pos;
+    }
+}
+
 bool ZonePolygonObject::hitTestScreen(
     Vec2 mouse_px,
     const EvaluationContext& ctx,

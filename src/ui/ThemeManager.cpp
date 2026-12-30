@@ -174,10 +174,10 @@ void ThemeManager::recomputeMetrics() {
     metrics_.control_h_sm = sc(compact ? 26.0f : 30.0f);
     metrics_.cta_h = sc(compact ? 36.0f : 40.0f);
 
-    metrics_.radius_control = sc(8.0f);
-    metrics_.radius_panel = sc(10.0f);
+    metrics_.radius_control = sc(6.0f);
+    metrics_.radius_panel = sc(8.0f);
 
-    metrics_.header_h = sc(compact ? 46.0f : 48.0f);
+    metrics_.header_h = sc(compact ? 44.0f : 48.0f);
     metrics_.status_bar_h = sc(compact ? 26.0f : 28.0f);
     metrics_.left_panel_w = sc(272.0f);
     metrics_.right_panel_w = sc(312.0f);
@@ -185,8 +185,8 @@ void ThemeManager::recomputeMetrics() {
 
     metrics_.outer_margin = sc(compact ? 14.0f : 16.0f);
     metrics_.panel_gap = sc(compact ? 10.0f : 12.0f);
-    metrics_.panel_padding = sc(compact ? 12.0f : 14.0f);
-    metrics_.topbar_inset_x = sc(compact ? 16.0f : 20.0f);
+    metrics_.panel_padding = sc(compact ? 10.0f : 12.0f);
+    metrics_.topbar_inset_x = sc(compact ? 16.0f : 18.0f);
 }
 
 void ThemeManager::recomputePalette() {
@@ -481,26 +481,24 @@ void ThemeManager::applyToFrame(const GlContextManager& gl_ctx) {
 
     ImGuiStyle& st = ImGui::GetStyle();
     const bool compact = (density_ == UiDensity::Compact);
-    const UiMetrics& m = metrics_;
     const float s = dpi_scale_;
     auto sc = [&](float px) -> float { return std::round(px * s); };
 
-    // Breathable internal panel padding (12 px Compact, 14 px Comfortable)
-    st.WindowPadding = ImVec2(m.panel_padding, m.panel_padding);
-    // Clean, tactile control padding with centered button text
-    st.FramePadding = ImVec2(compact ? sc(9.0f) : sc(11.0f), compact ? sc(4.0f) : sc(5.0f));
-    st.ItemSpacing = ImVec2(compact ? m.sp_8 : sc(10.0f), compact ? sc(6.0f) : sc(9.0f));
-    st.ItemInnerSpacing = ImVec2(sc(6.0f), sc(5.0f));
+    // Clean, non-zero global defaults scaled once by dpi_scale_ and density preset
+    st.WindowPadding = compact ? ImVec2(sc(10.0f), sc(8.0f)) : ImVec2(sc(12.0f), sc(10.0f));
+    st.FramePadding = compact ? ImVec2(sc(8.0f), sc(4.0f)) : ImVec2(sc(10.0f), sc(6.0f));
+    st.ItemSpacing = compact ? ImVec2(sc(6.0f), sc(4.0f)) : ImVec2(sc(8.0f), sc(6.0f));
+    st.ItemInnerSpacing = ImVec2(sc(6.0f), sc(4.0f));
     st.ButtonTextAlign = ImVec2(0.5f, 0.5f);
 
-    // Consistent modern rounding: 8 px controls, 10 px panels/cards/popups
-    st.WindowRounding = m.radius_panel;
-    st.ChildRounding = m.radius_panel;
-    st.PopupRounding = m.radius_panel;
-    st.FrameRounding = m.radius_control;
-    st.GrabRounding = m.radius_control;
-    st.TabRounding = m.radius_control;
-    st.ScrollbarRounding = m.radius_control;
+    // Consistent modern rounding: 8 px windows/popups, 6 px children/frames/controls
+    st.WindowRounding = sc(8.0f);
+    st.ChildRounding = sc(6.0f);
+    st.PopupRounding = sc(8.0f);
+    st.FrameRounding = sc(6.0f);
+    st.GrabRounding = sc(6.0f);
+    st.TabRounding = sc(6.0f);
+    st.ScrollbarRounding = sc(6.0f);
 
     st.WindowBorderSize = 1.0f;
     st.ChildBorderSize = 1.0f;

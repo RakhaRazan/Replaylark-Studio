@@ -1,4 +1,5 @@
 #include "ui/InspectorPanel.hpp"
+#include "ui/IconsLucide.hpp"
 
 #include "telestration/objects/ArrowPathObject.hpp"
 #include "telestration/objects/OffsideLineObject.hpp"
@@ -34,6 +35,55 @@ std::string rgbaToHex(const float col[3]) {
     char buf[16] = {};
     std::snprintf(buf, sizeof(buf), "#%02X%02X%02X", r, g, b);
     return std::string(buf);
+}
+
+const char* graphicTypeIcon(telestration::GraphicObjectType t) noexcept {
+    switch (t) {
+        case telestration::GraphicObjectType::PlayerRing:    return icons::kCircleDot;
+        case telestration::GraphicObjectType::Spotlight:     return icons::kSun;
+        case telestration::GraphicObjectType::ArrowPath:     return icons::kArrowUpRight;
+        case telestration::GraphicObjectType::ZonePolygon:   return icons::kPentagon;
+        case telestration::GraphicObjectType::RulerMeasure:  return icons::kRuler;
+        case telestration::GraphicObjectType::OffsideLine:   return icons::kSeparatorVertical;
+        case telestration::GraphicObjectType::ConnectedLine: return icons::kSpline;
+        case telestration::GraphicObjectType::TextCallout:   return icons::kType;
+    }
+    return icons::kLayers;
+}
+
+std::string localizedGraphicTypeName(telestration::GraphicObjectType t, const LocalizationManager& i18n) {
+    switch (t) {
+        case telestration::GraphicObjectType::PlayerRing:    return i18n.tr("toolbar.tool_player_ring");
+        case telestration::GraphicObjectType::Spotlight:     return i18n.tr("toolbar.tool_spotlight");
+        case telestration::GraphicObjectType::ArrowPath:     return i18n.tr("toolbar.tool_arrow_path");
+        case telestration::GraphicObjectType::ZonePolygon:   return i18n.tr("toolbar.tool_zone_polygon");
+        case telestration::GraphicObjectType::RulerMeasure:  return i18n.tr("toolbar.tool_ruler_measure");
+        case telestration::GraphicObjectType::OffsideLine:   return i18n.tr("toolbar.tool_offside_line");
+        case telestration::GraphicObjectType::ConnectedLine: return i18n.tr("toolbar.tool_connected_line");
+        case telestration::GraphicObjectType::TextCallout:   return i18n.tr("toolbar.tool_text_callout");
+    }
+    return telestration::objectTypeToString(t);
+}
+
+std::string graphicLayerSummary(const telestration::GraphicObject& obj, const LocalizationManager& i18n) {
+    std::string name = localizedGraphicTypeName(obj.object_type, i18n);
+    if (obj.object_type == telestration::GraphicObjectType::PlayerRing) {
+        const auto& ring = static_cast<const telestration::PlayerRingObject&>(obj);
+        if (!ring.jersey_number.empty()) {
+            name += " #" + ring.jersey_number;
+        }
+    } else if (obj.object_type == telestration::GraphicObjectType::TextCallout) {
+        const auto& tc = static_cast<const telestration::TextCalloutObject&>(obj);
+        if (!tc.text.empty()) {
+            name += ": " + tc.text;
+        }
+    } else if (obj.object_type == telestration::GraphicObjectType::RulerMeasure) {
+        const auto& rl = static_cast<const telestration::RulerMeasureObject&>(obj);
+        if (!rl.custom_text_override.empty()) {
+            name += ": " + rl.custom_text_override;
+        }
+    }
+    return name;
 }
 
 } // namespace
@@ -77,92 +127,109 @@ void InspectorPanel::render(
 
     bool modified = false;
 
+    // 0. Compact Active Layers / Objects List (selectable, visibility toggle, delete)
+    {
+        const auto& objs = scene_graph.objects();
+        const std::string layers_hdr =
+            i18n.tr("telestration.active_layers") + " (" + std::to_string(objs.size()) + ")###ActiveLayersHdr";
+        if (ImGui::CollapsingHeader(layers_hdr.c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (objs.empty()) {
+                ImGui::PushFont(theme.fontCaption());
+                ImGui::TextColored(pal.text_secondary, "%s", i18n.tr("telestration.no_layers_yet").c_str());
+                ImGui::PopFont();
+            } else {
+                const float row_h = std::max(26.0f, m.control_h_sm - 2.0f);
+                const float list_h = std::min(132.0f, static_cast<float>(objs.size()) * (row_h + 4.0f) + 8.0f);
+                ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.bg_app);
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f, 4.0f));
+                std::string pending_delete_id;
+                if (ImGui::BeginChild("##InspectorLayersList", ImVec2(-1.0f, list_h), ImGuiChildFlags_Border)) {
+                    const float btn_sz = 22.0f;
+                    for (size_t i = 0; i < objs.size(); ++i) {
+                        auto* item = objs[i].get();
+                        if (item == nullptr) {
+                            continue;
+                        }
+                        const bool is_sel = (item->id == selected_object_id);
+                        const bool is_hidden = (item->style.opacity <= 0.001f);
+                        ImGui::PushID(static_cast<int>(5000 + i));
+
+                        const float row_avail = ImGui::GetContentRegionAvail().x;
+                        const float sel_w = std::max(80.0f, row_avail - btn_sz * 2.0f - 8.0f);
+                        const std::string lbl =
+                            std::string(graphicTypeIcon(item->object_type)) + "  " +
+                            graphicLayerSummary(*item, i18n) + "###LayerRowSel";
+
+                        if (is_hidden) {
+                            ImGui::PushStyleColor(ImGuiCol_Text, pal.text_secondary);
+                        }
+                        if (ImGui::Selectable(lbl.c_str(), is_sel, ImGuiSelectableFlags_None, ImVec2(sel_w, btn_sz))) {
+                            if (callbacks.on_select_object) {
+                                callbacks.on_select_object(item->id);
+                            }
+                        }
+                        if (is_hidden) {
+                            ImGui::PopStyleColor();
+                        }
+
+                        ImGui::SameLine(0.0f, 4.0f);
+                        if (is_hidden) {
+                            ImGui::PushStyleColor(ImGuiCol_Text, pal.text_secondary);
+                        }
+                        if (Ui::IconButton((std::string(icons::kEye) + "###LayerEye").c_str(), theme, btn_sz)) {
+                            if (is_hidden) {
+                                const auto it = hidden_saved_opacity_.find(item->id);
+                                item->style.opacity = (it != hidden_saved_opacity_.end() && it->second > 0.05f)
+                                    ? it->second
+                                    : 0.90f;
+                                hidden_saved_opacity_.erase(item->id);
+                            } else {
+                                hidden_saved_opacity_[item->id] = item->style.opacity;
+                                item->style.opacity = 0.0f;
+                            }
+                            modified = true;
+                        }
+                        if (is_hidden) {
+                            ImGui::PopStyleColor();
+                        }
+                        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                            ImGui::SetTooltip(
+                                "%s",
+                                i18n.tr(is_hidden ? "telestration.show_layer" : "telestration.hide_layer").c_str()
+                            );
+                        }
+
+                        ImGui::SameLine(0.0f, 4.0f);
+                        if (Ui::IconButton((std::string(icons::kTrash2) + "###LayerDel").c_str(), theme, btn_sz)) {
+                            pending_delete_id = item->id;
+                        }
+                        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                            ImGui::SetTooltip("%s", i18n.tr("telestration.delete_object").c_str());
+                        }
+
+                        ImGui::PopID();
+                    }
+                }
+                ImGui::EndChild();
+                ImGui::PopStyleVar();
+                ImGui::PopStyleColor();
+
+                if (!pending_delete_id.empty()) {
+                    if (callbacks.on_delete_object) {
+                        callbacks.on_delete_object(pending_delete_id);
+                    }
+                    return;
+                }
+            }
+        }
+        ImGui::Separator();
+    }
+
     if (obj != nullptr) {
         const std::string obj_type_str = telestration::objectTypeToString(obj->object_type);
+        const bool is_static_2d = (scene_graph.scene().mode == telestration::DrawMode::Static);
 
-        // 1. Saved States Bar (Top of Inspector)
-        ImGui::TextColored(pal.muted, "%s", i18n.tr("telestration.saved_states").c_str());
-
-        std::vector<const GraphicStatePreset*> matching_presets;
-        for (const auto& p : state_store.listCustomPresets()) {
-            if (p.object_type == obj_type_str) {
-                matching_presets.push_back(&p);
-            }
-        }
-
-        const char* preview = (selected_preset_idx_ >= 0 &&
-                               selected_preset_idx_ < static_cast<int>(matching_presets.size()))
-            ? matching_presets[static_cast<size_t>(selected_preset_idx_)]->name.c_str()
-            : i18n.tr("telestration.load_state").c_str();
-
-        ImGui::SetNextItemWidth(-1.0f);
-        if (ImGui::BeginCombo("##SavedStateCombo", preview)) {
-            for (size_t i = 0; i < matching_presets.size(); ++i) {
-                const bool sel = (selected_preset_idx_ == static_cast<int>(i));
-                if (ImGui::Selectable(matching_presets[i]->name.c_str(), sel)) {
-                    selected_preset_idx_ = static_cast<int>(i);
-                    obj->applyState(*matching_presets[i]);
-                    modified = true;
-                }
-            }
-            ImGui::EndCombo();
-        }
-
-        if (ImGui::Button((i18n.tr("telestration.save_state") + "##SaveStBtn").c_str(), ImVec2(0.0f, 24.0f))) {
-            show_save_preset_input_ = !show_save_preset_input_;
-        }
-        ImGui::SameLine(0.0f, 4.0f);
-        if (ImGui::Button((i18n.tr("telestration.set_default") + "##SetDefBtn").c_str(), ImVec2(0.0f, 24.0f))) {
-            if (StatePresetStore::isValidObjectType(obj_type_str)) {
-                (void)state_store.setDefaultState(obj_type_str, obj->style.toJson());
-                if (callbacks.on_toast) {
-                    callbacks.on_toast("Gaya disimpan sebagai default alat ini");
-                }
-            }
-        }
-        ImGui::SameLine(0.0f, 4.0f);
-        const bool can_del_preset =
-            selected_preset_idx_ >= 0 &&
-            selected_preset_idx_ < static_cast<int>(matching_presets.size());
-        ImGui::BeginDisabled(!can_del_preset);
-        if (ImGui::Button((i18n.tr("telestration.delete_state") + "##DelStBtn").c_str(), ImVec2(0.0f, 24.0f))) {
-            (void)state_store.deleteState(matching_presets[static_cast<size_t>(selected_preset_idx_)]->preset_id);
-            selected_preset_idx_ = -1;
-            if (callbacks.on_toast) {
-                callbacks.on_toast("Preset gaya dihapus");
-            }
-        }
-        ImGui::EndDisabled();
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !can_del_preset) {
-            ImGui::SetTooltip("%s", i18n.tr("tooltips.select_preset_first").c_str());
-        }
-
-        if (show_save_preset_input_) {
-            ImGui::SetNextItemWidth(175.0f);
-            ImGui::InputText("##SavePresetName", save_preset_name_buf_, sizeof(save_preset_name_buf_));
-            ImGui::SameLine(0.0f, 4.0f);
-            pushAccentBtn(pal);
-            if (ImGui::Button((i18n.tr("common.save") + "##ConfirmSaveSt").c_str(), ImVec2(76.0f, 24.0f))) {
-                GraphicStatePreset preset;
-                preset.name = std::string(save_preset_name_buf_);
-                if (preset.name.empty()) {
-                    preset.name = "Preset";
-                }
-                preset.preset_id = obj_type_str + "_" + preset.name;
-                preset.object_type = obj_type_str;
-                preset.style = obj->style.toJson();
-                (void)state_store.saveState(preset);
-                show_save_preset_input_ = false;
-                if (callbacks.on_toast) {
-                    callbacks.on_toast("Preset gaya '" + preset.name + "' disimpan");
-                }
-            }
-            popAccentBtn();
-        }
-
-        ImGui::Separator();
-
-        // 2. Style & Geometry Controls
+        // 1. Style & Geometry Controls (immediately visible without scrolling)
         ImGui::TextColored(pal.muted, "%s", i18n.tr("telestration.style_section").c_str());
 
         modified |= renderHexColorEdit((i18n.tr("telestration.primary_color") + "##ColPri").c_str(), obj->style.primary_color);
@@ -183,19 +250,54 @@ void InspectorPanel::render(
         ImGui::SetNextItemWidth(-1.0f);
         modified |= ImGui::SliderFloat((i18n.tr("telestration.opacity") + "##Opac").c_str(), &obj->style.opacity, 0.05f, 1.0f, "%.2f");
         ImGui::SetNextItemWidth(-1.0f);
-        modified |= ImGui::SliderFloat((i18n.tr("telestration.stroke_width") + "##StrW").c_str(), &obj->style.stroke_width_m, 0.04f, 0.80f, "%.2f m");
+        if (is_static_2d) {
+            float stroke_px = std::clamp(obj->style.stroke_width_m * 16.0f, 1.0f, 24.0f);
+            if (ImGui::SliderFloat((i18n.tr("telestration.stroke_width") + "##StrW").c_str(), &stroke_px, 1.0f, 24.0f, "%.0f px")) {
+                obj->style.stroke_width_m = stroke_px / 16.0f;
+                modified = true;
+            }
+        } else {
+            modified |= ImGui::SliderFloat((i18n.tr("telestration.stroke_width") + "##StrW").c_str(), &obj->style.stroke_width_m, 0.04f, 0.80f, "%.2f m");
+        }
 
         if (obj->object_type == telestration::GraphicObjectType::PlayerRing ||
             obj->object_type == telestration::GraphicObjectType::Spotlight) {
             ImGui::SetNextItemWidth(-1.0f);
-            modified |= ImGui::SliderFloat((i18n.tr("telestration.diameter") + "##Diam").c_str(), &obj->style.diameter_m, 0.8f, 6.0f, "%.2f m");
+            if (is_static_2d) {
+                const float scale = (obj->object_type == telestration::GraphicObjectType::PlayerRing) ? 28.0f : 30.0f;
+                float diam_px = std::clamp(obj->style.diameter_m * scale, 24.0f, 240.0f);
+                std::string diam_lbl = i18n.tr("telestration.diameter");
+                const auto m_pos = diam_lbl.find(" (m)");
+                if (m_pos != std::string::npos) {
+                    diam_lbl.erase(m_pos, 4);
+                }
+                if (ImGui::SliderFloat((diam_lbl + "##Diam").c_str(), &diam_px, 24.0f, 240.0f, "%.0f px")) {
+                    obj->style.diameter_m = diam_px / scale;
+                    modified = true;
+                }
+            } else {
+                modified |= ImGui::SliderFloat((i18n.tr("telestration.diameter") + "##Diam").c_str(), &obj->style.diameter_m, 0.8f, 6.0f, "%.2f m");
+            }
         }
 
         if (obj->object_type == telestration::GraphicObjectType::Spotlight) {
             ImGui::SetNextItemWidth(-1.0f);
             modified |= ImGui::SliderFloat((i18n.tr("telestration.cutoff") + "##Cut").c_str(), &obj->style.cutoff, 0.05f, 0.90f, "%.2f");
             ImGui::SetNextItemWidth(-1.0f);
-            modified |= ImGui::SliderFloat((i18n.tr("telestration.height") + "##Hgt").c_str(), &obj->style.height_m, 1.5f, 8.0f, "%.1f m");
+            if (is_static_2d) {
+                float h_pct = std::clamp((obj->style.height_m / 4.2f) * 100.0f, 35.0f, 200.0f);
+                std::string h_lbl = i18n.tr("telestration.height");
+                const auto m_pos = h_lbl.find(" (m)");
+                if (m_pos != std::string::npos) {
+                    h_lbl.erase(m_pos, 4);
+                }
+                if (ImGui::SliderFloat((h_lbl + "##Hgt").c_str(), &h_pct, 35.0f, 200.0f, "%.0f%%")) {
+                    obj->style.height_m = (h_pct / 100.0f) * 4.2f;
+                    modified = true;
+                }
+            } else {
+                modified |= ImGui::SliderFloat((i18n.tr("telestration.height") + "##Hgt").c_str(), &obj->style.height_m, 1.5f, 8.0f, "%.1f m");
+            }
         }
 
         if (obj->object_type == telestration::GraphicObjectType::ArrowPath) {
@@ -261,33 +363,6 @@ void InspectorPanel::render(
             modified |= ImGui::Checkbox((i18n.tr("telestration.text_shadow") + "##TxtSh").c_str(), &callout->style.text_shadow);
         }
 
-        ImGui::Separator();
-
-        // 3. Animation & Timing Controls
-        ImGui::TextColored(pal.muted, "%s", i18n.tr("telestration.animation_section").c_str());
-        int anim_ms = static_cast<int>(obj->anim_in_ms);
-        ImGui::SetNextItemWidth(-1.0f);
-        if (ImGui::SliderInt((i18n.tr("telestration.anim_speed_ms") + "##AnimSpd").c_str(), &anim_ms, 0, 1500)) {
-            obj->anim_in_ms = anim_ms;
-            obj->anim_out_ms = anim_ms;
-            modified = true;
-        }
-
-        static constexpr const char* kEasingLabels[] = {"Linear", "Ease Out Cubic", "Ease In-Out Cubic"};
-        int easing_idx = static_cast<int>(obj->style.easing);
-        ImGui::SetNextItemWidth(-1.0f);
-        if (ImGui::Combo((i18n.tr("telestration.easing") + "##Ease").c_str(), &easing_idx, kEasingLabels, 3)) {
-            obj->style.easing = static_cast<telestration::EasingType>(easing_idx);
-            modified = true;
-        }
-
-        int dur_ms = static_cast<int>(obj->duration_ms);
-        ImGui::SetNextItemWidth(-1.0f);
-        if (ImGui::InputInt((i18n.tr("telestration.duration_ms") + "##DurMs").c_str(), &dur_ms, 250, 1000)) {
-            obj->duration_ms = std::max(200, dur_ms);
-            modified = true;
-        }
-
         ImGui::Spacing();
         if (ImGui::Button((i18n.tr("telestration.duplicate") + "##DupObj").c_str(), ImVec2(124.0f, 26.0f))) {
             if (callbacks.on_duplicate_object) {
@@ -300,6 +375,122 @@ void InspectorPanel::render(
                 callbacks.on_delete_object(obj->id);
             }
             return;
+        }
+
+        ImGui::Spacing();
+
+        // 2. Collapsible Animation & Timing Controls (collapsed by default)
+        if (ImGui::CollapsingHeader((i18n.tr("telestration.animation_section") + "###AnimSecHdr").c_str(), ImGuiTreeNodeFlags_Framed)) {
+            int anim_ms = static_cast<int>(obj->anim_in_ms);
+            ImGui::SetNextItemWidth(-1.0f);
+            if (ImGui::SliderInt((i18n.tr("telestration.anim_speed_ms") + "##AnimSpd").c_str(), &anim_ms, 0, 1500)) {
+                obj->anim_in_ms = anim_ms;
+                obj->anim_out_ms = anim_ms;
+                modified = true;
+            }
+
+            const std::string ease_lin = i18n.tr("board2d.easing_linear");
+            const std::string ease_out = i18n.tr("board2d.easing_ease_out");
+            const std::string ease_io = i18n.tr("board2d.easing_ease_in_out");
+            const char* easing_labels[3] = {ease_lin.c_str(), ease_out.c_str(), ease_io.c_str()};
+            int easing_idx = std::clamp(static_cast<int>(obj->style.easing), 0, 2);
+            ImGui::SetNextItemWidth(-1.0f);
+            Ui::PushPopupStyle(theme);
+            if (ImGui::Combo((i18n.tr("telestration.easing") + "###Ease").c_str(), &easing_idx, easing_labels, 3)) {
+                obj->style.easing = static_cast<telestration::EasingType>(easing_idx);
+                modified = true;
+            }
+            Ui::PopPopupStyle();
+
+            int dur_ms = static_cast<int>(obj->duration_ms);
+            ImGui::SetNextItemWidth(-1.0f);
+            if (ImGui::InputInt((i18n.tr("telestration.duration_ms") + "##DurMs").c_str(), &dur_ms, 250, 1000)) {
+                obj->duration_ms = std::max(200, dur_ms);
+                modified = true;
+            }
+        }
+
+        // 3. Collapsible Saved States Bar (collapsed by default)
+        if (ImGui::CollapsingHeader((i18n.tr("telestration.saved_states") + "###SavedStatesHdr").c_str(), ImGuiTreeNodeFlags_Framed)) {
+            std::vector<const GraphicStatePreset*> matching_presets;
+            for (const auto& p : state_store.listCustomPresets()) {
+                if (p.object_type == obj_type_str) {
+                    matching_presets.push_back(&p);
+                }
+            }
+
+            const std::string load_state_lbl = i18n.tr("telestration.load_state");
+            const char* preview = (selected_preset_idx_ >= 0 &&
+                                   selected_preset_idx_ < static_cast<int>(matching_presets.size()))
+                ? matching_presets[static_cast<size_t>(selected_preset_idx_)]->name.c_str()
+                : load_state_lbl.c_str();
+
+            ImGui::SetNextItemWidth(-1.0f);
+            Ui::PushPopupStyle(theme);
+            if (ImGui::BeginCombo("##SavedStateCombo", preview)) {
+                for (size_t i = 0; i < matching_presets.size(); ++i) {
+                    const bool sel = (selected_preset_idx_ == static_cast<int>(i));
+                    if (ImGui::Selectable(matching_presets[i]->name.c_str(), sel)) {
+                        selected_preset_idx_ = static_cast<int>(i);
+                        obj->applyState(*matching_presets[i]);
+                        modified = true;
+                    }
+                }
+                ImGui::EndCombo();
+            }
+            Ui::PopPopupStyle();
+
+            if (ImGui::Button((i18n.tr("telestration.save_state") + "###SaveStBtn").c_str(), ImVec2(0.0f, 24.0f))) {
+                show_save_preset_input_ = !show_save_preset_input_;
+            }
+            ImGui::SameLine(0.0f, 4.0f);
+            if (ImGui::Button((i18n.tr("telestration.set_default") + "###SetDefBtn").c_str(), ImVec2(0.0f, 24.0f))) {
+                if (StatePresetStore::isValidObjectType(obj_type_str)) {
+                    (void)state_store.setDefaultState(obj_type_str, obj->style.toJson());
+                    if (callbacks.on_toast) {
+                        callbacks.on_toast(i18n.tr("toasts.style_saved_default"));
+                    }
+                }
+            }
+            ImGui::SameLine(0.0f, 4.0f);
+            const bool can_del_preset =
+                selected_preset_idx_ >= 0 &&
+                selected_preset_idx_ < static_cast<int>(matching_presets.size());
+            ImGui::BeginDisabled(!can_del_preset);
+            if (ImGui::Button((i18n.tr("telestration.delete_state") + "###DelStBtn").c_str(), ImVec2(0.0f, 24.0f))) {
+                (void)state_store.deleteState(matching_presets[static_cast<size_t>(selected_preset_idx_)]->preset_id);
+                selected_preset_idx_ = -1;
+                if (callbacks.on_toast) {
+                    callbacks.on_toast(i18n.tr("toasts.style_preset_deleted"));
+                }
+            }
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !can_del_preset) {
+                ImGui::SetTooltip("%s", i18n.tr("tooltips.select_preset_first").c_str());
+            }
+
+            if (show_save_preset_input_) {
+                ImGui::SetNextItemWidth(175.0f);
+                ImGui::InputText("##SavePresetName", save_preset_name_buf_, sizeof(save_preset_name_buf_));
+                ImGui::SameLine(0.0f, 4.0f);
+                pushAccentBtn(pal);
+                if (ImGui::Button((i18n.tr("common.save") + "###ConfirmSaveSt").c_str(), ImVec2(76.0f, 24.0f))) {
+                    GraphicStatePreset preset;
+                    preset.name = std::string(save_preset_name_buf_);
+                    if (preset.name.empty()) {
+                        preset.name = "Preset";
+                    }
+                    preset.preset_id = obj_type_str + "_" + preset.name;
+                    preset.object_type = obj_type_str;
+                    preset.style = obj->style.toJson();
+                    (void)state_store.saveState(preset);
+                    show_save_preset_input_ = false;
+                    if (callbacks.on_toast) {
+                        callbacks.on_toast(i18n.tr("toasts.style_preset_saved") + ": " + preset.name);
+                    }
+                }
+                popAccentBtn();
+            }
         }
 
         // 4. Selected-Object Tracking Controls (Dynamic 3D mode)
@@ -351,9 +542,35 @@ void InspectorPanel::render(
             }
         }
     } else {
-        ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextColored(pal.muted, "%s", i18n.tr("telestration.no_selection").c_str());
-        ImGui::PopTextWrapPos();
+        ImGui::Dummy(ImVec2(0.0f, m.sp_8));
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.bg_card);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(m.sp_16, m.sp_16));
+        if (ImGui::BeginChild(
+                "##InspectorEmptyCard",
+                ImVec2(-1.0f, 128.0f),
+                ImGuiChildFlags_Border,
+                ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+            const float iw = ImGui::GetContentRegionAvail().x;
+            const ImVec2 isz = ImGui::CalcTextSize(icons::kMousePointer2);
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (iw - isz.x) * 0.5f));
+            ImGui::TextColored(pal.accent, "%s", icons::kMousePointer2);
+            ImGui::Dummy(ImVec2(0.0f, 4.0f));
+
+            const std::string etitle = i18n.tr("hints.inspector_empty_title");
+            ImGui::PushFont(theme.fontPanelTitle());
+            const ImVec2 tsz = ImGui::CalcTextSize(etitle.c_str());
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (iw - tsz.x) * 0.5f));
+            ImGui::TextColored(pal.text_primary, "%s", etitle.c_str());
+            ImGui::PopFont();
+
+            ImGui::Dummy(ImVec2(0.0f, 4.0f));
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextColored(pal.text_secondary, "%s", i18n.tr("telestration.no_selection").c_str());
+            ImGui::PopTextWrapPos();
+        }
+        ImGui::EndChild();
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor();
     }
 
     // 4b. Multi-Player AI Auto-Tracking (Dynamic 3D mode, available with or without selection)
@@ -426,7 +643,7 @@ void InspectorPanel::render(
     ImGui::Separator();
 
     // 5. Collapsible Turf Keying Fine-Tune Section (live GPU FrameCompositor updates)
-    if (ImGui::CollapsingHeader((i18n.tr("telestration.turf_fine_tune") + "##TurfFineTune").c_str())) {
+    if (ImGui::CollapsingHeader((i18n.tr("telestration.turf_fine_tune") + "###TurfFineTune").c_str())) {
         auto& tp = scene_graph.scene().turf_params;
         ImGui::BeginDisabled(!tracking_state.has_video);
         if (ImGui::Button((i18n.tr("telestration.auto_sample_grass") + "##AutoSampleGrass").c_str(), ImVec2(-1.0f, 24.0f))) {

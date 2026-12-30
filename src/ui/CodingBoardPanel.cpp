@@ -73,7 +73,7 @@ bool CodingBoardPanel::triggerButton(
 ) {
     if (clip_manager == nullptr || media_duration_ms <= 0) {
         if (callbacks.on_toast) {
-            callbacks.on_toast("Impor video terlebih dahulu untuk mulai menandai klip", false);
+            callbacks.on_toast(i18n.tr("toasts.import_video_for_tagging"), false);
         }
         return false;
     }
@@ -120,7 +120,7 @@ bool CodingBoardPanel::triggerButton(
             return true;
         }
         if (callbacks.on_toast) {
-            callbacks.on_toast("Gagal menyimpan klip: " + add_res.error().message, false);
+            callbacks.on_toast(i18n.tr("toasts.save_clip_failed") + ": " + add_res.error().message, false);
         }
     }
 
@@ -208,7 +208,7 @@ void CodingBoardPanel::renderTopBar(
         } else {
             edit_mode_ = true;
             if (callbacks.on_toast) {
-                callbacks.on_toast("Mode edit papan kustom aktif", false);
+                callbacks.on_toast(i18n.tr("toasts.coding_board_edit_active"), false);
             }
         }
         if (!filename.empty() && board.loadBuiltInTemplate(templates_dir, filename).ok()) {
@@ -219,9 +219,12 @@ void CodingBoardPanel::renderTopBar(
                 callbacks.on_board_changed();
             }
             if (callbacks.on_toast) {
-                callbacks.on_toast("Template papan dimuat: " + loaded_name, false);
+                callbacks.on_toast(i18n.tr("toasts.coding_board_template_loaded") + ": " + loaded_name, false);
             }
         }
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+        ImGui::SetTooltip("%s", i18n.tr("tooltips.coding_template_desc").c_str());
     }
 
     ImGui::Spacing();
@@ -285,11 +288,14 @@ void CodingBoardPanel::renderTopBar(
                 (void)board.saveToDatabase(*db, true);
             }
             if (callbacks.on_toast) {
-                callbacks.on_toast("Perubahan papan tag disimpan", false);
+                callbacks.on_toast(i18n.tr("toasts.coding_board_saved"), false);
             }
         }
     }
     ImGui::PopStyleColor(3);
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+        ImGui::SetTooltip("%s", i18n.tr("tooltips.coding_edit_board_desc").c_str());
+    }
 }
 
 void CodingBoardPanel::renderTaggingGrid(
@@ -343,9 +349,18 @@ void CodingBoardPanel::renderTaggingGrid(
         const auto pend = board.pendingClip(b.id);
         if (pend.has_value()) {
             const TimecodeMs elapsed_ms = std::max<TimecodeMs>(0, playhead_ms - pend->start_ms);
+            const float rec_banner_h = std::max(
+                std::round(56.0f * theme.dpiScale()),
+                std::ceil(ImGui::GetTextLineHeight() + ImGui::GetFrameHeight() + 20.0f)
+            );
             ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.card);
             ImGui::PushStyleColor(ImGuiCol_Border, pal.negative);
-            if (ImGui::BeginChild("##cb_active_rec_banner", ImVec2(-1.0f, 54.0f), ImGuiChildFlags_Border)) {
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 6.0f));
+            if (ImGui::BeginChild(
+                    "##cb_active_rec_banner",
+                    ImVec2(-1.0f, rec_banner_h),
+                    ImGuiChildFlags_Border,
+                    ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
                 ImDrawList* rdl = ImGui::GetWindowDrawList();
                 const ImVec2 rp = ImGui::GetCursorScreenPos();
                 ImVec4 dot_col = pal.negative;
@@ -370,14 +385,15 @@ void CodingBoardPanel::renderTaggingGrid(
                     );
                 }
                 ImGui::SameLine(0.0f, 6.0f);
-                if (ImGui::SmallButton((i18n.tr("common.cancel") + "##cb_rec_cancel").c_str())) {
+                if (ImGui::SmallButton((i18n.tr("common.cancel") + "###cb_rec_cancel").c_str())) {
                     board.cancelAllPendingClips();
                     if (callbacks.on_toast) {
-                        callbacks.on_toast("Perekaman tag dibatalkan", false);
+                        callbacks.on_toast(i18n.tr("toasts.tag_recording_cancelled"), false);
                     }
                 }
             }
             ImGui::EndChild();
+            ImGui::PopStyleVar();
             ImGui::PopStyleColor(2);
             ImGui::Spacing();
             break;
@@ -420,7 +436,14 @@ void CodingBoardPanel::renderTaggingGrid(
 
             const float title_x = chev_x + chev_sz.x + m.sp_8;
             const float title_y = hdr_pos.y + (hdr_h - ImGui::GetTextLineHeight()) * 0.5f;
-            hdl->AddText(ImVec2(title_x, title_y), ThemePalette::toU32(pal.text_primary), group_name.c_str());
+            std::string grp_key = "coding_board.cat_";
+            for (unsigned char ch : group_name) {
+                if (ch == ' ' || ch == '-') grp_key.push_back('_');
+                else if (ch >= 'A' && ch <= 'Z') grp_key.push_back(static_cast<char>(ch - 'A' + 'a'));
+                else grp_key.push_back(static_cast<char>(ch));
+            }
+            const std::string disp_group = i18n.hasKey(grp_key) ? i18n.tr(grp_key) : group_name;
+            hdl->AddText(ImVec2(title_x, title_y), ThemePalette::toU32(pal.text_primary), disp_group.c_str());
 
             if (!open) {
                 continue;
@@ -454,16 +477,21 @@ void CodingBoardPanel::renderTaggingGrid(
                 const bool held = ImGui::IsItemActive();
                 ImGui::EndDisabled();
 
+                const std::string evt_key = "coding_board.evt_" + btn.id;
+                const std::string disp_btn_label = i18n.hasKey(evt_key) ? i18n.tr(evt_key) : btn.label;
+
                 if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
                     if (!has_video) {
                         ImGui::SetTooltip("%s", i18n.tr("tooltips.import_video_first").c_str());
                     } else {
                         const std::string hk_tip = hotkey_router.effectiveHotkeyForButton(btn);
                         ImGui::SetTooltip(
-                            "%s%s\nPre-roll: -%.0fs | Post-roll: +%.0fs",
-                            btn.label.c_str(),
+                            "%s%s\n%s: -%.0fs | %s: +%.0fs",
+                            disp_btn_label.c_str(),
                             hk_tip.empty() ? "" : (" [" + hk_tip + "]").c_str(),
+                            i18n.tr("tagging.pre_roll").c_str(),
                             static_cast<double>(btn.pre_roll_ms) / 1000.0,
+                            i18n.tr("tagging.post_roll").c_str(),
                             static_cast<double>(btn.post_roll_ms) / 1000.0
                         );
                     }
@@ -535,7 +563,7 @@ void CodingBoardPanel::renderTaggingGrid(
                 const ImVec2 text_min(pos.x + 9.0f, pos.y + 5.0f);
                 const ImVec2 text_max(p_max.x - right_reserved, pos.y + 22.0f);
                 dl->PushClipRect(text_min, text_max, true);
-                dl->AddText(text_min, ThemePalette::toU32(pal.ink), btn.label.c_str());
+                dl->AddText(text_min, ThemePalette::toU32(pal.ink), disp_btn_label.c_str());
                 dl->PopClipRect();
 
                 // Bottom row: either Live Toggle elapsed timer or inline tag counter badge.
@@ -628,7 +656,7 @@ void CodingBoardPanel::renderBoardEditor(
                 (void)board.saveToDatabase(*db, true);
             }
             if (callbacks.on_toast) {
-                callbacks.on_toast("Tombol tag baru ditambahkan", false);
+                callbacks.on_toast(i18n.tr("toasts.tag_button_added"), false);
             }
         }
     }
@@ -646,7 +674,7 @@ void CodingBoardPanel::renderBoardEditor(
             if (exp_res.ok()) {
                 callbacks.on_toast(i18n.tr("tagging.saved_template") + ": " + safe_name + ".json", false);
             } else {
-                callbacks.on_toast("Gagal menyimpan template: " + exp_res.error().message, false);
+                callbacks.on_toast(i18n.tr("toasts.save_template_failed") + ": " + exp_res.error().message, false);
             }
         }
     }
@@ -764,7 +792,7 @@ void CodingBoardPanel::renderBoardEditor(
                         (void)board.saveToDatabase(*db, true);
                     }
                     if (callbacks.on_toast) {
-                        callbacks.on_toast("Urutan tombol dipindahkan ke atas", false);
+                        callbacks.on_toast(i18n.tr("toasts.button_moved_up"), false);
                     }
                 }
                 ImGui::EndDisabled();
@@ -780,7 +808,7 @@ void CodingBoardPanel::renderBoardEditor(
                         (void)board.saveToDatabase(*db, true);
                     }
                     if (callbacks.on_toast) {
-                        callbacks.on_toast("Urutan tombol dipindahkan ke bawah", false);
+                        callbacks.on_toast(i18n.tr("toasts.button_moved_down"), false);
                     }
                 }
                 ImGui::EndDisabled();
@@ -798,7 +826,7 @@ void CodingBoardPanel::renderBoardEditor(
                         (void)board.saveToDatabase(*db, true);
                     }
                     if (callbacks.on_toast) {
-                        callbacks.on_toast("Tombol '" + del_label + "' dihapus", false);
+                        callbacks.on_toast(i18n.tr("toasts.button_deleted") + ": " + del_label, false);
                     }
                 }
                 ImGui::PopStyleColor(2);

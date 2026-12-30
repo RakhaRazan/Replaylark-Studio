@@ -147,6 +147,15 @@ private:
         Vec2 start_px,
         Vec2 end_px
     );
+    void createEditorPolyObjectCommand(
+        telestration::GraphicObjectType type,
+        const std::vector<Vec2>& points_px
+    );
+    void commitEditorObjectEditCommand(
+        const std::string& obj_id,
+        const nlohmann::json& before_json,
+        const nlohmann::json& after_json
+    );
     void deleteEditorObjectCommand(const std::string& obj_id);
     void duplicateEditorObjectCommand(const std::string& obj_id);
     void recomputeEditorHomography();
@@ -155,6 +164,9 @@ private:
     void persistEditorScene();
     void switchEditorPitchBlueprint(const std::string& blueprint_id);
     void refreshAiVisionConfig();
+    void startSinglePlayerTrackAsync(const std::string& obj_id);
+    void cancelSinglePlayerTrack();
+    void pollAsyncSinglePlayerTrack();
     void startAutoTrackAllPlayersAsync();
     void cancelAutoTrackAllPlayers();
     void pollAsyncAiTracking();
@@ -245,6 +257,16 @@ private:
     PlayerTrackingUiState tracking_ui_state_;
     vision::OnnxDetectorTracker onnx_tracker_;
     std::unique_ptr<ThreadPool> ai_thread_pool_;
+    struct SinglePlayerTrackResult {
+        std::string object_id;
+        std::string entity_id;
+        vision::TrackedEntityTrack track;
+        bool canceled = false;
+    };
+    std::stop_source single_track_stop_source_;
+    std::future<Result<SinglePlayerTrackResult>> single_track_future_;
+    bool is_correcting_position_ = false;
+    std::string correcting_obj_id_;
     std::stop_source ai_track_stop_source_;
     std::future<Result<vision::MultiTrackClipResult>> ai_track_future_;
     std::mutex ai_progress_mutex_;

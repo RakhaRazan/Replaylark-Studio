@@ -61,11 +61,12 @@ void DrawingToolbar::render(
         telestration::DrawMode mode;
         const char* icon;
         const char* i18n_key;
+        const char* desc_key;
     };
     static constexpr std::array<ModeItem, 3> kModes = {{
-        {telestration::DrawMode::Static,    icons::kSquare, "telestration.mode_static"},
-        {telestration::DrawMode::Hybrid3D,  icons::kBox,    "telestration.mode_hybrid_3d"},
-        {telestration::DrawMode::Dynamic3D, icons::kOrbit,  "telestration.mode_dynamic_3d"}
+        {telestration::DrawMode::Static,    icons::kSquare, "telestration.mode_static",     "tooltips.mode_static_desc"},
+        {telestration::DrawMode::Hybrid3D,  icons::kBox,    "telestration.mode_hybrid_3d",  "tooltips.mode_hybrid_3d_desc"},
+        {telestration::DrawMode::Dynamic3D, icons::kOrbit,  "telestration.mode_dynamic_3d", "tooltips.mode_dynamic_3d_desc"}
     }};
 
     for (size_t i = 0; i < kModes.size(); ++i) {
@@ -90,7 +91,12 @@ void DrawingToolbar::render(
             popSolidAccentBtn();
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            ImGui::SetTooltip("%s", i18n.tr(kModes[i].i18n_key).c_str());
+            ImGui::BeginTooltip();
+            ImGui::PushTextWrapPos(290.0f);
+            ImGui::TextColored(pal.text_primary, "%s", i18n.tr(kModes[i].i18n_key).c_str());
+            ImGui::TextColored(pal.text_secondary, "%s", i18n.tr(kModes[i].desc_key).c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::EndTooltip();
         }
         ImGui::PopID();
     }
@@ -131,7 +137,12 @@ void DrawingToolbar::render(
                 const std::string tip = is_pitch_calibrated
                     ? (i18n.tr("telestration.calibrate_pitch") + " (" + i18n.tr("telestration.calibrated_badge") + ")")
                     : i18n.tr("telestration.calibrate_pitch");
-                ImGui::SetTooltip("%s", tip.c_str());
+                ImGui::BeginTooltip();
+                ImGui::PushTextWrapPos(290.0f);
+                ImGui::TextColored(pal.text_primary, "%s", tip.c_str());
+                ImGui::TextColored(pal.text_secondary, "%s", i18n.tr("tooltips.calibrate_pitch_desc").c_str());
+                ImGui::PopTextWrapPos();
+                ImGui::EndTooltip();
             }
         }
     }
@@ -156,11 +167,12 @@ void DrawingToolbar::render(
             if (!has_video) {
                 ImGui::SetTooltip("%s", i18n.tr("tooltips.import_video_first").c_str());
             } else {
-                ImGui::SetTooltip(
-                    "%s - %s",
-                    i18n.tr("toolbar.turf_keying").c_str(),
-                    i18n.tr("telestration.turf_keying_tooltip").c_str()
-                );
+                ImGui::BeginTooltip();
+                ImGui::PushTextWrapPos(290.0f);
+                ImGui::TextColored(pal.text_primary, "%s", i18n.tr("toolbar.turf_keying").c_str());
+                ImGui::TextColored(pal.text_secondary, "%s", i18n.tr("telestration.turf_keying_tooltip").c_str());
+                ImGui::PopTextWrapPos();
+                ImGui::EndTooltip();
             }
         }
     }
@@ -174,18 +186,19 @@ void DrawingToolbar::render(
         DrawingTool tool;
         const char* icon;
         const char* i18n_key;
+        const char* desc_key;
         const char* shortcut;
     };
     static constexpr std::array<ToolItem, 9> kTools = {{
-        {DrawingTool::Select,        icons::kMousePointer2,     "toolbar.tool_select",         "V"},
-        {DrawingTool::PlayerRing,    icons::kCircleDot,         "toolbar.tool_player_ring",    "1"},
-        {DrawingTool::Spotlight,     icons::kSun,               "toolbar.tool_spotlight",      "2"},
-        {DrawingTool::ArrowPath,     icons::kArrowUpRight,      "toolbar.tool_arrow_path",     "3"},
-        {DrawingTool::ZonePolygon,   icons::kPentagon,          "toolbar.tool_zone_polygon",   "4"},
-        {DrawingTool::RulerMeasure,  icons::kRuler,             "toolbar.tool_ruler_measure",  "5"},
-        {DrawingTool::OffsideLine,   icons::kSeparatorVertical, "toolbar.tool_offside_line",   "6"},
-        {DrawingTool::ConnectedLine, icons::kSpline,            "toolbar.tool_connected_line", "7"},
-        {DrawingTool::TextCallout,   icons::kType,              "toolbar.tool_text_callout",   "8"}
+        {DrawingTool::Select,        icons::kMousePointer2,     "toolbar.tool_select",         "tooltips.tool_select_desc",         "V"},
+        {DrawingTool::PlayerRing,    icons::kCircleDot,         "toolbar.tool_player_ring",    "tooltips.tool_player_ring_desc",    "1"},
+        {DrawingTool::Spotlight,     icons::kSun,               "toolbar.tool_spotlight",      "tooltips.tool_spotlight_desc",      "2"},
+        {DrawingTool::ArrowPath,     icons::kArrowUpRight,      "toolbar.tool_arrow_path",     "tooltips.tool_arrow_path_desc",     "3"},
+        {DrawingTool::ZonePolygon,   icons::kPentagon,          "toolbar.tool_zone_polygon",   "tooltips.tool_zone_polygon_desc",   "4"},
+        {DrawingTool::RulerMeasure,  icons::kRuler,             "toolbar.tool_ruler_measure",  "tooltips.tool_ruler_measure_desc",  "5"},
+        {DrawingTool::OffsideLine,   icons::kSeparatorVertical, "toolbar.tool_offside_line",   "tooltips.tool_offside_line_desc",   "6"},
+        {DrawingTool::ConnectedLine, icons::kSpline,            "toolbar.tool_connected_line", "tooltips.tool_connected_line_desc", "7"},
+        {DrawingTool::TextCallout,   icons::kType,              "toolbar.tool_text_callout",   "tooltips.tool_text_callout_desc",   "8"}
     }};
 
     for (size_t i = 0; i < kTools.size(); ++i) {
@@ -210,11 +223,12 @@ void DrawingToolbar::render(
             if (disabled) {
                 ImGui::SetTooltip("%s", i18n.tr("tooltips.import_video_first").c_str());
             } else {
-                ImGui::SetTooltip(
-                    "%s (%s)",
-                    i18n.tr(kTools[i].i18n_key).c_str(),
-                    kTools[i].shortcut
-                );
+                ImGui::BeginTooltip();
+                ImGui::PushTextWrapPos(290.0f);
+                ImGui::TextColored(pal.text_primary, "%s (%s)", i18n.tr(kTools[i].i18n_key).c_str(), kTools[i].shortcut);
+                ImGui::TextColored(pal.text_secondary, "%s", i18n.tr(kTools[i].desc_key).c_str());
+                ImGui::PopTextWrapPos();
+                ImGui::EndTooltip();
             }
         }
         ImGui::PopID();

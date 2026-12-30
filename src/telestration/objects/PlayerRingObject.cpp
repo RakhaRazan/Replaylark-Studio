@@ -79,6 +79,27 @@ RectF PlayerRingObject::screenBounds(const EvaluationContext& ctx) const {
     return RectF{min_x, min_y, std::max(1.0f, max_x - min_x), std::max(1.0f, max_y - min_y)};
 }
 
+std::vector<Vec2> PlayerRingObject::getControlHandles(const EvaluationContext& ctx) const {
+    const Vec2 c = resolvedCenter(ctx);
+    const float r = ctx.has3DHomography() ? (0.5f * style.diameter_m) : std::max(18.0f, style.diameter_m * 14.0f);
+    return {c, Vec2{c.x + r, c.y}};
+}
+
+void PlayerRingObject::setControlHandle(int index, Vec2 pos, const EvaluationContext& ctx) {
+    if (index == 0) {
+        center = pos;
+        linked_entity_id.clear();
+    } else if (index == 1) {
+        const Vec2 c = resolvedCenter(ctx);
+        const float new_r = std::hypot(pos.x - c.x, pos.y - c.y);
+        if (ctx.has3DHomography()) {
+            style.diameter_m = std::clamp(2.0f * new_r, 0.4f, 30.0f);
+        } else {
+            style.diameter_m = std::clamp(new_r / 14.0f, 0.4f, 30.0f);
+        }
+    }
+}
+
 bool PlayerRingObject::hitTestScreen(
     Vec2 mouse_px,
     const EvaluationContext& ctx,

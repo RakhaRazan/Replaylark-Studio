@@ -113,6 +113,20 @@ RectF RulerMeasureObject::screenBounds(const EvaluationContext& ctx) const {
     return RectF{min_x, min_y, std::max(1.0f, max_x - min_x), std::max(1.0f, max_y - min_y)};
 }
 
+std::vector<Vec2> RulerMeasureObject::getControlHandles(const EvaluationContext& ctx) const {
+    return {resolvedPointA(ctx), resolvedPointB(ctx)};
+}
+
+void RulerMeasureObject::setControlHandle(int index, Vec2 pos, const EvaluationContext& /*ctx*/) {
+    if (index == 0) {
+        point_a = pos;
+        linked_entity_a.clear();
+    } else if (index == 1) {
+        point_b = pos;
+        linked_entity_b.clear();
+    }
+}
+
 bool RulerMeasureObject::hitTestScreen(
     Vec2 mouse_px,
     const EvaluationContext& ctx,

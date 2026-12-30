@@ -467,7 +467,7 @@ void Board2DPanel::render(
         if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
             if (doc.keyframes.size() <= 1 && !is_playing_) {
                 if (cb.on_toast) {
-                    cb.on_toast("Tambahkan minimal 2 langkah (step) untuk memutar animasi");
+                    cb.on_toast(i18n.tr("toasts.board2d_need_2_steps"));
                 }
             } else {
                 is_playing_ = !is_playing_;
@@ -489,7 +489,7 @@ void Board2DPanel::render(
                 board2d::BoardDocument::commitMutation(
                     doc, command_stack, db, "Delete Token", std::move(before), std::move(after)
                 );
-                if (cb.on_toast) cb.on_toast("Token pemain dihapus");
+                if (cb.on_toast) cb.on_toast(i18n.tr("toasts.board2d_token_deleted"));
             } else if (!selected_ann_id_.empty()) {
                 board2d::BoardDocument before = doc;
                 board2d::BoardDocument after = doc;
@@ -502,7 +502,7 @@ void Board2DPanel::render(
                 board2d::BoardDocument::commitMutation(
                     doc, command_stack, db, "Delete Annotation", std::move(before), std::move(after)
                 );
-                if (cb.on_toast) cb.on_toast("Anotasi papan dihapus");
+                if (cb.on_toast) cb.on_toast(i18n.tr("toasts.board2d_annotation_deleted"));
             }
         }
     }
@@ -590,6 +590,7 @@ void Board2DPanel::renderLeftSquadPanel(
     ImGui::TextColored(pal.text_secondary, "%s", i18n.tr("board2d.documents").c_str());
     ImGui::PopFont();
     ImGui::SetNextItemWidth(-1.0f);
+    Ui::PushPopupStyle(theme);
     if (ImGui::BeginCombo("##BoardDocCombo", doc.name.c_str())) {
         for (size_t i = 0; i < documents.size(); ++i) {
             const bool is_sel = (i == active_doc_index_);
@@ -606,6 +607,7 @@ void Board2DPanel::renderLeftSquadPanel(
         }
         ImGui::EndCombo();
     }
+    Ui::PopPopupStyle();
 
     const float doc_btn_w = (ImGui::GetContentRegionAvail().x - 2.0f * m.sp_4) / 3.0f;
     if (ImGui::Button((i18n.tr("board2d.doc_new") + "##NewBoardDoc").c_str(), ImVec2(doc_btn_w, m.control_h_sm))) {
@@ -623,7 +625,7 @@ void Board2DPanel::renderLeftSquadPanel(
         stopPlayback();
         resetSelection();
         if (cb.on_toast) {
-            cb.on_toast("Papan taktik baru dibuat");
+            cb.on_toast(i18n.tr("toasts.board2d_created"));
         }
         return;
     }
@@ -642,7 +644,7 @@ void Board2DPanel::renderLeftSquadPanel(
         stopPlayback();
         resetSelection();
         if (cb.on_toast) {
-            cb.on_toast("Papan taktik diduplikasi");
+            cb.on_toast(i18n.tr("toasts.board2d_duplicated"));
         }
         return;
     }
@@ -664,7 +666,7 @@ void Board2DPanel::renderLeftSquadPanel(
         stopPlayback();
         resetSelection();
         if (cb.on_toast) {
-            cb.on_toast("Papan taktik dihapus");
+            cb.on_toast(i18n.tr("toasts.board2d_deleted"));
         }
         ImGui::EndDisabled();
         return;
@@ -703,6 +705,7 @@ void Board2DPanel::renderLeftSquadPanel(
     };
     int mode_idx = static_cast<int>(doc.pitch_mode);
     ImGui::SetNextItemWidth(-1.0f);
+    Ui::PushPopupStyle(theme);
     if (ImGui::BeginCombo("##PitchModeCombo", mode_labels[std::clamp(mode_idx, 0, 3)].c_str())) {
         for (int i = 0; i < 4; ++i) {
             const bool sel = (i == mode_idx);
@@ -716,6 +719,10 @@ void Board2DPanel::renderLeftSquadPanel(
             }
         }
         ImGui::EndCombo();
+    }
+    Ui::PopPopupStyle();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+        ImGui::SetTooltip("%s", i18n.tr("tooltips.board2d_pitch_mode_desc").c_str());
     }
 
     const float half_w = (ImGui::GetContentRegionAvail().x - m.sp_4) * 0.5f;
@@ -732,6 +739,9 @@ void Board2DPanel::renderLeftSquadPanel(
         }
     }
     if (is_horiz) popAccentButton();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+        ImGui::SetTooltip("%s", i18n.tr("tooltips.board2d_orient_desc").c_str());
+    }
     ImGui::SameLine(0.0f, m.sp_4);
     if (!is_horiz) pushAccentButton(pal);
     if (ImGui::Button((i18n.tr("board2d.orient_vertical") + "##OrientV").c_str(), ImVec2(half_w, m.control_h_sm))) {
@@ -745,6 +755,9 @@ void Board2DPanel::renderLeftSquadPanel(
         }
     }
     if (!is_horiz) popAccentButton();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+        ImGui::SetTooltip("%s", i18n.tr("tooltips.board2d_orient_desc").c_str());
+    }
 
     ImGui::Dummy(ImVec2(0.0f, m.sp_4));
     ImGui::Separator();
@@ -813,8 +826,11 @@ void Board2DPanel::renderLeftSquadPanel(
                 doc, command_stack, db, std::string("Apply ") + fmts[i].id, std::move(before), std::move(after)
             );
             if (cb.on_toast) {
-                cb.on_toast(std::string("Formasi ") + fmts[i].id + " diterapkan");
+                cb.on_toast(i18n.tr("toasts.board2d_formation_applied") + ": " + fmts[i].id);
             }
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+            ImGui::SetTooltip("%s", i18n.tr("tooltips.board2d_formation_desc").c_str());
         }
         if (!full_row && (i % 2 == 0)) {
             ImGui::SameLine(0.0f, m.sp_4);
@@ -829,15 +845,15 @@ void Board2DPanel::renderLeftSquadPanel(
     ImGui::PushFont(theme.fontCaption());
     ImGui::TextColored(pal.text_secondary, "%s", i18n.tr("board2d.tools").c_str());
     ImGui::PopFont();
-    struct ToolDef { Board2DTool tool; const char* icon; const char* tr_key; };
+    struct ToolDef { Board2DTool tool; const char* icon; const char* tr_key; const char* desc_key; };
     const ToolDef tools[] = {
-        {Board2DTool::Select,         icons::kMousePointer2, "board2d.tool_select"},
-        {Board2DTool::AddPlayer,      icons::kUserPlus,      "board2d.tool_add_player"},
-        {Board2DTool::PassArrow,      icons::kArrowUpRight,  "board2d.tool_pass_arrow"},
-        {Board2DTool::RunArrowDashed, icons::kTrendingUp,    "board2d.tool_run_arrow"},
-        {Board2DTool::SpaceZone,      icons::kPentagon,      "board2d.tool_space_zone"},
-        {Board2DTool::FormationLine,  icons::kSpline,        "board2d.tool_formation_line"},
-        {Board2DTool::TextNote,       icons::kType,          "board2d.tool_text_note"}
+        {Board2DTool::Select,         icons::kMousePointer2, "board2d.tool_select",         "tooltips.board2d_select_desc"},
+        {Board2DTool::AddPlayer,      icons::kUserPlus,      "board2d.tool_add_player",     "tooltips.board2d_add_player_desc"},
+        {Board2DTool::PassArrow,      icons::kArrowUpRight,  "board2d.tool_pass_arrow",     "tooltips.board2d_pass_arrow_desc"},
+        {Board2DTool::RunArrowDashed, icons::kTrendingUp,    "board2d.tool_run_arrow",      "tooltips.board2d_run_arrow_desc"},
+        {Board2DTool::SpaceZone,      icons::kPentagon,      "board2d.tool_space_zone",     "tooltips.board2d_space_zone_desc"},
+        {Board2DTool::FormationLine,  icons::kSpline,        "board2d.tool_formation_line", "tooltips.board2d_formation_line_desc"},
+        {Board2DTool::TextNote,       icons::kType,          "board2d.tool_text_note",      "tooltips.board2d_text_note_desc"}
     };
     const float tool_col_w = (ImGui::GetContentRegionAvail().x - m.sp_4) * 0.5f;
     for (int i = 0; i < 7; ++i) {
@@ -872,7 +888,12 @@ void Board2DPanel::renderLeftSquadPanel(
             ImGui::PopStyleColor(3);
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            ImGui::SetTooltip("%s", i18n.tr(tools[i].tr_key).c_str());
+            ImGui::BeginTooltip();
+            ImGui::PushTextWrapPos(290.0f);
+            ImGui::TextColored(pal.text_primary, "%s", i18n.tr(tools[i].tr_key).c_str());
+            ImGui::TextColored(pal.text_secondary, "%s", i18n.tr(tools[i].desc_key).c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::EndTooltip();
         }
         if (!full_row && (i % 2 == 0)) {
             ImGui::SameLine(0.0f, m.sp_4);
@@ -1283,6 +1304,7 @@ void Board2DPanel::renderRightStepInspector(
     int ease_idx = static_cast<int>(kf.easing);
     ImGui::TextColored(pal.muted, "%s", i18n.tr("board2d.step_easing").c_str());
     ImGui::SetNextItemWidth(-1.0f);
+    Ui::PushPopupStyle(theme);
     if (ImGui::BeginCombo("##StepEasingCombo", easing_labels[std::clamp(ease_idx, 0, 2)].c_str())) {
         for (int i = 0; i < 3; ++i) {
             if (ImGui::Selectable((easing_labels[i] + "##Ease" + std::to_string(i)).c_str(), i == ease_idx)) {
@@ -1296,6 +1318,7 @@ void Board2DPanel::renderRightStepInspector(
         }
         ImGui::EndCombo();
     }
+    Ui::PopPopupStyle();
 
     // Curve Reset Button (for selected token or ball)
     if (ball_selected_ && kf.ball.curve_ctrl.has_value()) {
@@ -1306,7 +1329,7 @@ void Board2DPanel::renderRightStepInspector(
             board2d::BoardDocument::commitMutation(
                 doc, command_stack, db, "Reset Ball Curve", std::move(before), std::move(after)
             );
-            if (cb.on_toast) cb.on_toast("Kurva lintasan bola direset");
+            if (cb.on_toast) cb.on_toast(i18n.tr("toasts.board2d_ball_curve_reset"));
         }
     }
 
@@ -1358,7 +1381,7 @@ void Board2DPanel::renderRightStepInspector(
                     board2d::BoardDocument::commitMutation(
                         doc, command_stack, db, "Reset Token Curve", std::move(before), std::move(after)
                     );
-                    if (cb.on_toast) cb.on_toast("Kurva lintasan pemain direset");
+                    if (cb.on_toast) cb.on_toast(i18n.tr("toasts.board2d_player_curve_reset"));
                 }
             }
             if (ImGui::Button((i18n.tr("board2d.delete_token") + "##DelTokBtn").c_str(), ImVec2(-1.0f, 0.0f))) {
@@ -1373,7 +1396,7 @@ void Board2DPanel::renderRightStepInspector(
                 board2d::BoardDocument::commitMutation(
                     doc, command_stack, db, "Delete Token", std::move(before), std::move(after)
                 );
-                if (cb.on_toast) cb.on_toast("Token pemain dihapus");
+                if (cb.on_toast) cb.on_toast(i18n.tr("toasts.board2d_token_deleted"));
             }
             ImGui::Spacing();
             ImGui::Separator();
@@ -1441,7 +1464,7 @@ void Board2DPanel::renderRightStepInspector(
                 board2d::BoardDocument::commitMutation(
                     doc, command_stack, db, "Delete Annotation", std::move(before), std::move(after)
                 );
-                if (cb.on_toast) cb.on_toast("Anotasi papan dihapus");
+                if (cb.on_toast) cb.on_toast(i18n.tr("toasts.board2d_annotation_deleted"));
             }
             ImGui::Spacing();
             ImGui::Separator();
@@ -1480,7 +1503,7 @@ void Board2DPanel::renderBottomKeyframeStrip(
     if (Ui::CompactButton(play_lbl.c_str(), theme)) {
         if (doc.keyframes.size() <= 1 && !is_playing_) {
             if (cb.on_toast) {
-                cb.on_toast("Tambahkan minimal 2 langkah (step) untuk memutar animasi");
+                cb.on_toast(i18n.tr("toasts.board2d_need_2_steps"));
             }
         } else {
             is_playing_ = !is_playing_;
@@ -1489,10 +1512,16 @@ void Board2DPanel::renderBottomKeyframeStrip(
             }
         }
     }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+        ImGui::SetTooltip("%s", i18n.tr("tooltips.board2d_play_desc").c_str());
+    }
     ImGui::SameLine(0.0f, 6.0f);
     const std::string stop_lbl = std::string(icons::kSquare) + "  " + i18n.tr("board2d.stop") + "##B2DStopBtn";
     if (Ui::CompactButton(stop_lbl.c_str(), theme)) {
         stopPlayback();
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+        ImGui::SetTooltip("%s", i18n.tr("tooltips.board2d_stop_desc").c_str());
     }
     ImGui::SameLine(0.0f, 12.0f);
 
@@ -1507,8 +1536,11 @@ void Board2DPanel::renderBottomKeyframeStrip(
         active_step_index_ = new_idx;
         stopPlayback();
         if (cb.on_toast) {
-            cb.on_toast("Langkah " + std::to_string(new_idx + 1) + " ditambahkan");
+            cb.on_toast(i18n.tr("toasts.board2d_step_added") + " " + std::to_string(new_idx + 1));
         }
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+        ImGui::SetTooltip("%s", i18n.tr("tooltips.board2d_add_step_desc").c_str());
     }
     ImGui::SameLine(0.0f, 6.0f);
     if (ImGui::Button((i18n.tr("board2d.duplicate_step") + "##B2DDupStep").c_str())) {
@@ -1521,8 +1553,11 @@ void Board2DPanel::renderBottomKeyframeStrip(
         active_step_index_ = new_idx;
         stopPlayback();
         if (cb.on_toast) {
-            cb.on_toast("Langkah diduplikasi ke Step " + std::to_string(new_idx + 1));
+            cb.on_toast(i18n.tr("toasts.board2d_step_duplicated") + " " + std::to_string(new_idx + 1));
         }
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+        ImGui::SetTooltip("%s", i18n.tr("tooltips.board2d_dup_step_desc").c_str());
     }
     ImGui::SameLine(0.0f, 6.0f);
     const bool single_step = (doc.keyframes.size() <= 1);
@@ -1539,7 +1574,7 @@ void Board2DPanel::renderBottomKeyframeStrip(
             }
             stopPlayback();
             if (cb.on_toast) {
-                cb.on_toast("Langkah dihapus");
+                cb.on_toast(i18n.tr("toasts.board2d_step_deleted"));
             }
         }
     }
@@ -1572,11 +1607,17 @@ void Board2DPanel::renderBottomKeyframeStrip(
             cb.on_export_png(doc, active_step_index_);
         }
     }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+        ImGui::SetTooltip("%s", i18n.tr("tooltips.board2d_export_png_desc").c_str());
+    }
     ImGui::SameLine(0.0f, 6.0f);
     if (ImGui::Button(mp4_lbl.c_str(), ImVec2(w_mp4, 0.0f))) {
         if (cb.on_export_mp4) {
             cb.on_export_mp4(doc);
         }
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+        ImGui::SetTooltip("%s", i18n.tr("tooltips.board2d_export_mp4_desc").c_str());
     }
     ImGui::SameLine(0.0f, 8.0f);
     pushAccentButton(pal);
@@ -1586,6 +1627,9 @@ void Board2DPanel::renderBottomKeyframeStrip(
         }
     }
     popAccentButton();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+        ImGui::SetTooltip("%s", i18n.tr("tooltips.board2d_insert_timeline_desc").c_str());
+    }
 
     ImGui::Spacing();
 

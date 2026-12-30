@@ -46,7 +46,9 @@ struct TelestrationOverlayState {
 
     // Callbacks (for CommandStack undo/redo + ProjectDatabase persistence)
     std::function<void(telestration::GraphicObjectType, Vec2, Vec2)> on_create_object;
+    std::function<void(telestration::GraphicObjectType, const std::vector<Vec2>&)> on_create_poly_object;
     std::function<void(const std::string&, Vec2)> on_move_object_delta;
+    std::function<void(const std::string&, const nlohmann::json&, const nlohmann::json&)> on_commit_object_edit;
     std::function<void()> on_scene_committed;
     std::function<void(const std::string&)> on_duplicate_object;
     std::function<void(const std::string&)> on_delete_object;
@@ -60,6 +62,10 @@ struct TelestrationOverlayState {
     // Optional AI multi-player detected boxes for 1-click tool attachment.
     const std::vector<vision::TrackedObject>* detected_players = nullptr;
     std::function<void(const vision::TrackedObject&)> on_click_detected_player;
+
+    // Interactive "Correct Position" click-to-reanchor mode.
+    bool* is_correcting_position = nullptr;
+    std::function<void(Vec2)> on_correct_position_click;
 };
 
 // 60 FPS GPU-accelerated video viewport with rotating PBO uploads, YUV-to-RGB FBO pass,
@@ -117,6 +123,11 @@ public:
     void setPlaybackRate(double rate);
     bool isLooping() const noexcept { return loop_playback_; }
     void setLooping(bool loop) noexcept { loop_playback_ = loop; }
+    bool isDraftingMultiPoint() const noexcept { return is_drafting_poly_; }
+    void cancelDraft() noexcept {
+        is_drafting_poly_ = false;
+        draft_points_video_px_.clear();
+    }
 
     // Optional live RGBA frame override (used by Workspace 2 when playhead enters a board2d strip).
     void setOverrideFrameRgba(const uint8_t* rgba, int width, int height);
@@ -191,9 +202,15 @@ private:
 
     // Interactive canvas drag & calibration state
     bool is_dragging_object_ = false;
+    bool is_dragging_handle_ = false;
+    int active_handle_index_ = -1;
+    nlohmann::json pre_drag_obj_json_;
     bool is_creating_drag_ = false;
     Vec2 drag_start_video_px_{};
     Vec2 drag_last_video_px_{};
+    bool is_drafting_poly_ = false;
+    DrawingTool draft_tool_ = DrawingTool::Select;
+    std::vector<Vec2> draft_points_video_px_;
     std::vector<telestration::SnapGuideLine> active_snap_guides_;
     bool pending_calib_video_pt_ = false;
     Vec2 pending_calib_px_{};

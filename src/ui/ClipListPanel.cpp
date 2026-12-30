@@ -253,8 +253,33 @@ void ClipListPanel::render(
 
     if (ImGui::BeginChild("##cl_rows_scroll", ImVec2(0.0f, list_h), ImGuiChildFlags_None)) {
         if (clip_manager.clips().empty()) {
-            ImGui::PushStyleColor(ImGuiCol_Text, pal.muted);
-            ImGui::TextWrapped("%s", i18n.tr("tagging.no_clips_empty").c_str());
+            const UiMetrics& cm = theme.metrics();
+            ImGui::Dummy(ImVec2(0.0f, cm.sp_12));
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.bg_card);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(cm.sp_16, cm.sp_16));
+            if (ImGui::BeginChild(
+                    "##ClipListEmptyCard",
+                    ImVec2(-1.0f, 118.0f),
+                    ImGuiChildFlags_Border,
+                    ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+                const float iw = ImGui::GetContentRegionAvail().x;
+                const ImVec2 isz = ImGui::CalcTextSize(icons::kTag);
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (iw - isz.x) * 0.5f));
+                ImGui::TextColored(pal.accent, "%s", icons::kTag);
+                ImGui::Dummy(ImVec2(0.0f, 4.0f));
+                ImGui::PushFont(theme.fontPanelTitle());
+                const std::string et = i18n.tr("hints.clips_empty_title");
+                const ImVec2 tsz = ImGui::CalcTextSize(et.c_str());
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (iw - tsz.x) * 0.5f));
+                ImGui::TextColored(pal.text_primary, "%s", et.c_str());
+                ImGui::PopFont();
+                ImGui::Dummy(ImVec2(0.0f, 4.0f));
+                ImGui::PushTextWrapPos(0.0f);
+                ImGui::TextColored(pal.text_secondary, "%s", i18n.tr("tagging.no_clips_empty").c_str());
+                ImGui::PopTextWrapPos();
+            }
+            ImGui::EndChild();
+            ImGui::PopStyleVar();
             ImGui::PopStyleColor();
         } else if (visible_flat.empty()) {
             ImGui::PushStyleColor(ImGuiCol_Text, pal.muted);
@@ -484,7 +509,7 @@ void ClipListPanel::renderFilterHeader(
             ).ok()) {
             sort_rule_ = ClipSortRule::ManualCustom;
             if (callbacks.on_toast) {
-                callbacks.on_toast("Klip diurutkan berdasarkan fase permainan", false);
+                callbacks.on_toast(i18n.tr("toasts.clips_sorted_phase"), false);
             }
         }
     }
@@ -705,6 +730,8 @@ void ClipListPanel::renderClipRow(
             callbacks.on_seek_to_ms(clip.in_ms);
         }
     }
+    ImGui::SetNextWindowSizeConstraints(ImVec2(std::round(185.0f * theme.dpiScale()), 0.0f), ImVec2(FLT_MAX, FLT_MAX));
+    Ui::PushPopupStyle(theme);
     if (ImGui::BeginPopupContextItem("##cl_row_ctx")) {
         ImGui::BeginDisabled(!has_video);
         if (ImGui::MenuItem(i18n.tr("tagging.play_clip").c_str())) {
@@ -725,25 +752,26 @@ void ClipListPanel::renderClipRow(
         ImGui::Separator();
         if (ImGui::MenuItem(i18n.tr("tooltips.mark_positive").c_str())) {
             (void)clip_manager.setClipFlag(clip.id, SentimentFlag::Positive);
-            if (callbacks.on_toast) callbacks.on_toast("Klip ditandai Positif", true);
+            if (callbacks.on_toast) callbacks.on_toast(i18n.tr("toasts.clip_marked_positive"), true);
         }
         if (ImGui::MenuItem(i18n.tr("tooltips.mark_negative").c_str())) {
             (void)clip_manager.setClipFlag(clip.id, SentimentFlag::Negative);
-            if (callbacks.on_toast) callbacks.on_toast("Klip ditandai Negatif", true);
+            if (callbacks.on_toast) callbacks.on_toast(i18n.tr("toasts.clip_marked_negative"), true);
         }
         if (ImGui::MenuItem(i18n.tr("tooltips.mark_neutral").c_str())) {
             (void)clip_manager.setClipFlag(clip.id, SentimentFlag::Neutral);
-            if (callbacks.on_toast) callbacks.on_toast("Sentimen klip direset ke Netral", true);
+            if (callbacks.on_toast) callbacks.on_toast(i18n.tr("toasts.clip_marked_neutral"), true);
         }
         ImGui::Separator();
         if (ImGui::MenuItem(i18n.tr("tooltips.delete_clip").c_str())) {
             const std::string lbl = clip.label;
             if (clip_manager.deleteClip(clip.id).ok() && callbacks.on_toast) {
-                callbacks.on_toast("Klip '" + lbl + "' dihapus", true);
+                callbacks.on_toast(i18n.tr("toasts.clip_deleted") + ": " + lbl, true);
             }
         }
         ImGui::EndPopup();
     }
+    Ui::PopPopupStyle();
 
     if (allow_drag_reorder) {
         if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_None)) {
@@ -771,7 +799,7 @@ void ClipListPanel::renderClipRow(
                         orders.emplace_back(reordered[i], static_cast<int>(i));
                     }
                     if (clip_manager.reorderClips(orders).ok() && callbacks.on_toast) {
-                        callbacks.on_toast("Urutan klip diperbarui", true);
+                        callbacks.on_toast(i18n.tr("toasts.clip_order_updated"), true);
                     }
                     sort_rule_ = ClipSortRule::ManualCustom;
                 }
@@ -816,7 +844,10 @@ void ClipListPanel::renderClipRow(
     if (ImGui::Button("+##cl_pos", ImVec2(20.0f, 22.0f))) {
         const SentimentFlag next = is_pos ? SentimentFlag::Neutral : SentimentFlag::Positive;
         if (clip_manager.setClipFlag(clip.id, next).ok() && callbacks.on_toast) {
-            callbacks.on_toast(next == SentimentFlag::Positive ? "Klip ditandai Positif" : "Sentimen klip Netral", true);
+            callbacks.on_toast(
+                i18n.tr(next == SentimentFlag::Positive ? "toasts.clip_marked_positive" : "toasts.clip_marked_neutral"),
+                true
+            );
         }
     }
     ImGui::PopStyleColor(2);
@@ -831,7 +862,10 @@ void ClipListPanel::renderClipRow(
     if (ImGui::Button("-##cl_neg", ImVec2(20.0f, 22.0f))) {
         const SentimentFlag next = is_neg ? SentimentFlag::Neutral : SentimentFlag::Negative;
         if (clip_manager.setClipFlag(clip.id, next).ok() && callbacks.on_toast) {
-            callbacks.on_toast(next == SentimentFlag::Negative ? "Klip ditandai Negatif" : "Sentimen klip Netral", true);
+            callbacks.on_toast(
+                i18n.tr(next == SentimentFlag::Negative ? "toasts.clip_marked_negative" : "toasts.clip_marked_neutral"),
+                true
+            );
         }
     }
     ImGui::PopStyleColor(2);
@@ -919,21 +953,21 @@ void ClipListPanel::renderQuickTrimmer(
             std::max<TimecodeMs>(0, clip.out_ms - ClipManager::kMinClipDurationMs)
         );
         if (clip_manager.trimClip(clip.id, target_in, clip.out_ms).ok() && callbacks.on_toast) {
-            callbacks.on_toast("Titik In klip diperbarui", true);
+            callbacks.on_toast(i18n.tr("toasts.clip_in_updated"), true);
         }
     }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !has_video) {
         ImGui::SetTooltip("%s", i18n.tr("tooltips.import_video_first").c_str());
     }
     ImGui::SameLine();
-    if (ImGui::SmallButton((i18n.tr("tagging.set_out") + "##tr_set_out").c_str())) {
+    if (ImGui::SmallButton((i18n.tr("tagging.set_out") + "###tr_set_out").c_str())) {
         const TimecodeMs target_out = std::clamp<TimecodeMs>(
             playhead_ms,
             clip.in_ms + ClipManager::kMinClipDurationMs,
             media_duration_ms
         );
         if (clip_manager.trimClip(clip.id, clip.in_ms, target_out).ok() && callbacks.on_toast) {
-            callbacks.on_toast("Titik Out klip diperbarui", true);
+            callbacks.on_toast(i18n.tr("toasts.clip_out_updated"), true);
         }
     }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !has_video) {
@@ -970,7 +1004,7 @@ void ClipListPanel::renderQuickTrimmer(
         );
         if (next_in != clip.in_ms) {
             if (clip_manager.trimClip(clip.id, next_in, clip.out_ms).ok() && callbacks.on_toast) {
-                callbacks.on_toast("Trim In diperbarui", true);
+                callbacks.on_toast(i18n.tr("toasts.clip_in_updated"), true);
             }
         }
     };
@@ -982,7 +1016,7 @@ void ClipListPanel::renderQuickTrimmer(
         );
         if (next_out != clip.out_ms) {
             if (clip_manager.trimClip(clip.id, clip.in_ms, next_out).ok() && callbacks.on_toast) {
-                callbacks.on_toast("Trim Out diperbarui", true);
+                callbacks.on_toast(i18n.tr("toasts.clip_out_updated"), true);
             }
         }
     };
@@ -1016,10 +1050,10 @@ void ClipListPanel::renderQuickTrimmer(
     ImGui::SameLine();
     ImGui::PushStyleColor(ImGuiCol_Button, pal.negative);
     ImGui::PushStyleColor(ImGuiCol_Text, pal.accent_text);
-    if (ImGui::SmallButton((i18n.tr("tooltips.delete_clip") + "##tr_del_clip").c_str())) {
+    if (ImGui::SmallButton((i18n.tr("tooltips.delete_clip") + "###tr_del_clip").c_str())) {
         const std::string del_label = clip.label;
         if (clip_manager.deleteClip(clip.id).ok() && callbacks.on_toast) {
-            callbacks.on_toast("Klip '" + del_label + "' dihapus", true);
+            callbacks.on_toast(i18n.tr("toasts.clip_deleted") + ": " + del_label, true);
         }
         ImGui::PopStyleColor(2);
         return;
@@ -1046,7 +1080,7 @@ void ClipListPanel::renderQuickTrimmer(
             patch.notes = std::string(notes_buf_);
             patch.custom_tags = splitTags(tags_buf_);
             if (clip_manager.updateClipMeta(clip.id, patch).ok() && callbacks.on_toast) {
-                callbacks.on_toast("Catatan & tag klip disimpan", false);
+                callbacks.on_toast(i18n.tr("toasts.clip_meta_saved"), false);
             }
         }
         ImGui::TreePop();

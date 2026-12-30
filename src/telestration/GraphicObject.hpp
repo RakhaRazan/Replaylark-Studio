@@ -333,6 +333,25 @@ public:
         float tolerance_px = 14.0f
     ) const = 0;
     virtual RectF screenBounds(const EvaluationContext& ctx) const = 0;
+    virtual std::vector<Vec2> getControlHandles(const EvaluationContext& ctx) const {
+        (void)ctx;
+        return {};
+    }
+    virtual void setControlHandle(int index, Vec2 pos, const EvaluationContext& ctx) {
+        (void)index;
+        (void)pos;
+        (void)ctx;
+    }
+    virtual bool usesScreenSpaceHandles() const noexcept { return false; }
+    virtual std::optional<Vec2> getMidpointPromoHandle(const EvaluationContext& ctx) const {
+        (void)ctx;
+        return std::nullopt;
+    }
+    virtual int promoteMidpointHandle(Vec2 pos, const EvaluationContext& ctx) {
+        (void)pos;
+        (void)ctx;
+        return -1;
+    }
     virtual void buildRenderCommands(
         int64_t scene_time_ms,
         const EvaluationContext& ctx,
