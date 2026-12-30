@@ -22,16 +22,16 @@ namespace {
 
 struct AccentOption {
     const char* id;
-    const char* label;
+    const char* tr_key;
     const char* hex;
 };
 
 constexpr std::array<AccentOption, 5> kAccentOptions = {{
-    {"indigo", "Indigo", "#5B4CE6"},
-    {"orange", "Orange", "#E59A3C"},
-    {"green", "Green", "#16A34A"},
-    {"red", "Red", "#E11D48"},
-    {"blue", "Blue", "#3B82F6"}
+    {"indigo", "settings.appearance.accent_indigo", "#5B4CE6"},
+    {"orange", "settings.appearance.accent_orange", "#E59A3C"},
+    {"green",  "settings.appearance.accent_green",  "#16A34A"},
+    {"red",    "settings.appearance.accent_red",    "#E11D48"},
+    {"blue",   "settings.appearance.accent_blue",   "#3B82F6"}
 }};
 
 struct LangOption {
@@ -239,15 +239,15 @@ void StudioSettingsModal::renderTab01Appearance(
     // 3 Mini Theme Preview Cards: Dark / Light / System
     struct ThemeCard {
         const char* id;
-        const char* title;
-        const char* subtitle;
+        const char* title_key;
+        const char* subtitle_key;
         const char* bg_hex;
         const char* bar_hex;
     };
     static constexpr std::array<ThemeCard, 3> kCards = {{
-        {"dark", "Sumi Graphite", "Dark Default", "#0F1012", "#181A1D"},
-        {"light", "Daylight Paper", "Light Neutral", "#F7F7F5", "#FFFFFF"},
-        {"system", "Same as System", "Follows Windows Theme", "#181A1D", "#E2E8F0"}
+        {"dark",   "settings.appearance.theme_dark",         "settings.appearance.theme_dark_sub",   "#0F1012", "#181A1D"},
+        {"light",  "settings.appearance.theme_light",        "settings.appearance.theme_light_sub",  "#F7F7F5", "#FFFFFF"},
+        {"system", "settings.appearance.theme_system_title", "settings.appearance.theme_system_sub", "#181A1D", "#E2E8F0"}
     }};
 
     const UiMetrics& m = theme.metrics();
@@ -283,10 +283,10 @@ void StudioSettingsModal::renderTab01Appearance(
 
             ImGui::Dummy(ImVec2(preview_w, 40.0f));
             ImGui::PushFont(theme.fontPanelTitle());
-            ImGui::TextColored(pal.text_primary, "%s", card.title);
+            ImGui::TextColored(pal.text_primary, "%s", i18n.tr(card.title_key).c_str());
             ImGui::PopFont();
             ImGui::PushFont(theme.fontCaption());
-            ImGui::TextColored(pal.text_secondary, "%s", card.subtitle);
+            ImGui::TextColored(pal.text_secondary, "%s", i18n.tr(card.subtitle_key).c_str());
             ImGui::PopFont();
 
             if (ImGui::IsWindowHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
@@ -325,7 +325,7 @@ void StudioSettingsModal::renderTab01Appearance(
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, sw_col);
         ImGui::PushStyleColor(ImGuiCol_Text, selected ? pal.accent_text : pal.text_primary);
         ImGui::PushStyleColor(ImGuiCol_Border, selected ? pal.accent : pal.border);
-        if (ImGui::Button(opt.label, ImVec2(accent_btn_w, m.control_h))) {
+        if (ImGui::Button((i18n.tr(opt.tr_key) + "##acc").c_str(), ImVec2(accent_btn_w, m.control_h))) {
             s.accent = opt.id;
             theme.setAccent(s.accent);
         }
@@ -335,10 +335,10 @@ void StudioSettingsModal::renderTab01Appearance(
 
     // Small 11 px muted secondary caption centered directly underneath Indigo
     ImGui::PushFont(theme.fontCaption());
-    const char* default_caption = "Brand Default";
-    const float cap_w = ImGui::CalcTextSize(default_caption).x;
+    const std::string default_caption = i18n.tr("settings.appearance.accent_brand_default");
+    const float cap_w = ImGui::CalcTextSize(default_caption.c_str()).x;
     ImGui::SetCursorPosX(first_btn_x + std::max(0.0f, (accent_btn_w - cap_w) * 0.5f));
-    ImGui::TextColored(pal.text_secondary, "%s", default_caption);
+    ImGui::TextColored(pal.text_secondary, "%s", default_caption.c_str());
     ImGui::PopFont();
 
     ImGui::Spacing();
@@ -477,7 +477,8 @@ void StudioSettingsModal::renderTab02Language(
     }
     ImGui::TextColored(
         pal.muted,
-        "Preview: %s | %s",
+        "%s: %s | %s",
+        i18n.tr("settings.general.units_preview").c_str(),
         LocalizationManager::formatDistance(18.3, s.unitSystemEnum()).c_str(),
         LocalizationManager::formatSpeed(31.5, s.unitSystemEnum()).c_str()
     );
@@ -486,6 +487,7 @@ void StudioSettingsModal::renderTab02Language(
 void StudioSettingsModal::renderTab03Hardware(
     const ThemeManager& theme,
     StudioSettings& s,
+    const LocalizationManager& i18n,
     const HardwareCapabilities& hw,
     const std::function<void()>& on_hardware_settings_changed
 ) {
@@ -493,81 +495,21 @@ void StudioSettingsModal::renderTab03Hardware(
     bool changed = false;
 
     ImGui::PushFont(theme.fontBold());
-    ImGui::TextUnformatted("Video Decode, Encode & Buffer Budget");
-    ImGui::PopFont();
-    ImGui::Spacing();
-
-    static constexpr const char* kTiers[] = {"auto", "tier0", "tier1", "tier2"};
-    int tier_idx = 0;
-    for (int i = 0; i < 4; ++i) {
-        if (s.tier_override == kTiers[i]) tier_idx = i;
-    }
-    ImGui::SetNextItemWidth(240.0f);
-    if (ImGui::Combo("Hardware Tier Override##tier", &tier_idx, kTiers, 4)) {
-        s.tier_override = kTiers[tier_idx];
-        changed = true;
-    }
-
-    static constexpr const char* kDecoderVals[] = {"auto", "d3d11va", "dxva2", "sw"};
-    static constexpr const char* kDecoderLabels[] = {
-        "Auto (D3D11VA -> DXVA2 -> SW)", "D3D11VA", "DXVA2", "Software CPU"
-    };
-    int dec_idx = 0;
-    for (int i = 0; i < 4; ++i) {
-        if (s.decode_backend == kDecoderVals[i]) dec_idx = i;
-    }
-    ImGui::SetNextItemWidth(240.0f);
-    if (ImGui::Combo("Video Decode Backend##dec", &dec_idx, kDecoderLabels, 4)) {
-        s.decode_backend = kDecoderVals[dec_idx];
-        changed = true;
-    }
-
-    // Strictly LGPL encoders only (no GPL libx264).
-    static constexpr const char* kEncoderVals[] = {"auto", "nvenc", "amf", "qsv", "openh264"};
-    static constexpr const char* kEncoderLabels[] = {
-        "Auto (NVENC -> AMF -> QSV -> OpenH264)", "NVENC (NVIDIA)", "AMF (AMD)", "QSV (Intel)", "OpenH264 CPU"
-    };
-    int enc_idx = 0;
-    for (int i = 0; i < 5; ++i) {
-        if (s.encode_backend == kEncoderVals[i]) enc_idx = i;
-    }
-    ImGui::SetNextItemWidth(240.0f);
-    if (ImGui::Combo("Video Encode Backend##enc", &enc_idx, kEncoderLabels, 5)) {
-        s.encode_backend = kEncoderVals[enc_idx];
-        changed = true;
-    }
-
-    ImGui::SetNextItemWidth(240.0f);
-    if (ImGui::SliderInt("Frame Ring Buffer (12-32)##ring", &s.ring_buffer_frames, 12, 32)) {
-        changed = true;
-    }
-    const double est_1080p_mb = static_cast<double>(s.ring_buffer_frames) * 3.11;
-    ImGui::SameLine();
-    ImGui::PushFont(theme.fontMono());
-    ImGui::TextColored(pal.muted, "~%.0f MB @ 1080p", est_1080p_mb);
-    ImGui::PopFont();
-
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::Spacing();
-
-    ImGui::PushFont(theme.fontBold());
-    ImGui::TextUnformatted("Smart Auto-Proxy 720p Policy");
+    ImGui::TextUnformatted(i18n.tr("settings.hardware.proxy_section_title").c_str());
     ImGui::PopFont();
     ImGui::Spacing();
 
     static constexpr const char* kProxyVals[] = {"never", "gt_1080p_or_hevc", "always"};
-    static constexpr const char* kProxyLabels[] = {
-        "Never (Original Only)",
-        ">1080p / 60fps / HEVC / Tier 0 (Recommended)",
-        "Always Build 720p Proxy"
-    };
+    const std::string p0 = i18n.tr("settings.hardware.proxy_never");
+    const std::string p1 = i18n.tr("settings.hardware.proxy_recommended");
+    const std::string p2 = i18n.tr("settings.hardware.proxy_always");
+    const char* proxy_labels[3] = {p0.c_str(), p1.c_str(), p2.c_str()};
     int proxy_idx = 1;
     for (int i = 0; i < 3; ++i) {
         if (s.auto_proxy_policy == kProxyVals[i]) proxy_idx = i;
     }
-    ImGui::SetNextItemWidth(300.0f);
-    if (ImGui::Combo("Auto-Proxy 720p Policy##proxypol", &proxy_idx, kProxyLabels, 3)) {
+    ImGui::SetNextItemWidth(320.0f);
+    if (ImGui::Combo((i18n.tr("settings.hardware.proxy_policy") + "##proxypol").c_str(), &proxy_idx, proxy_labels, 3)) {
         s.auto_proxy_policy = kProxyVals[proxy_idx];
         s.auto_proxy_enabled = (proxy_idx != 0);
         changed = true;
@@ -576,11 +518,81 @@ void StudioSettingsModal::renderTab03Hardware(
     ImGui::Spacing();
     ImGui::TextColored(
         pal.muted,
-        "Recommended for detected Tier %d: decode=%s, buffer=%d frames",
+        "%s %d: %s, %d %s",
+        i18n.tr("settings.hardware.recommended_note").c_str(),
         static_cast<int>(hw.tier),
         hw.defaults.decoder_mode.c_str(),
-        hw.defaults.ring_buffer_frames
+        hw.defaults.ring_buffer_frames,
+        i18n.tr("settings.hardware.frames_unit").c_str()
     );
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    // Collapsible technical hardware overrides (default open for power users, fully localized).
+    if (ImGui::CollapsingHeader((i18n.tr("settings.hardware.advanced_section") + "##hw_adv").c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::Spacing();
+        ImGui::PushFont(theme.fontBold());
+        ImGui::TextUnformatted(i18n.tr("settings.hardware.section_title").c_str());
+        ImGui::PopFont();
+        ImGui::Spacing();
+
+        static constexpr const char* kTiers[] = {"auto", "tier0", "tier1", "tier2"};
+        const std::string t0 = i18n.tr("settings.hardware.tier_auto");
+        const std::string t1 = i18n.tr("settings.hardware.tier_0");
+        const std::string t2 = i18n.tr("settings.hardware.tier_1");
+        const std::string t3 = i18n.tr("settings.hardware.tier_2");
+        const char* tier_labels[4] = {t0.c_str(), t1.c_str(), t2.c_str(), t3.c_str()};
+        int tier_idx = 0;
+        for (int i = 0; i < 4; ++i) {
+            if (s.tier_override == kTiers[i]) tier_idx = i;
+        }
+        ImGui::SetNextItemWidth(260.0f);
+        if (ImGui::Combo((i18n.tr("settings.hardware.tier_override") + "##tier").c_str(), &tier_idx, tier_labels, 4)) {
+            s.tier_override = kTiers[tier_idx];
+            changed = true;
+        }
+
+        static constexpr const char* kDecoderVals[] = {"auto", "d3d11va", "dxva2", "sw"};
+        const std::string d0 = i18n.tr("settings.hardware.dec_auto");
+        const std::string d3 = i18n.tr("settings.hardware.dec_sw");
+        const char* dec_labels[4] = {d0.c_str(), "D3D11VA", "DXVA2", d3.c_str()};
+        int dec_idx = 0;
+        for (int i = 0; i < 4; ++i) {
+            if (s.decode_backend == kDecoderVals[i]) dec_idx = i;
+        }
+        ImGui::SetNextItemWidth(260.0f);
+        if (ImGui::Combo((i18n.tr("settings.hardware.decode_backend") + "##dec").c_str(), &dec_idx, dec_labels, 4)) {
+            s.decode_backend = kDecoderVals[dec_idx];
+            changed = true;
+        }
+
+        // Strictly LGPL encoders only (no GPL libx264).
+        static constexpr const char* kEncoderVals[] = {"auto", "nvenc", "amf", "qsv", "openh264"};
+        const std::string e0 = i18n.tr("settings.hardware.enc_auto");
+        const std::string e4 = i18n.tr("settings.hardware.enc_sw");
+        const char* enc_labels[5] = {e0.c_str(), "NVENC (NVIDIA)", "AMF (AMD)", "QSV (Intel)", e4.c_str()};
+        int enc_idx = 0;
+        for (int i = 0; i < 5; ++i) {
+            if (s.encode_backend == kEncoderVals[i]) enc_idx = i;
+        }
+        ImGui::SetNextItemWidth(260.0f);
+        if (ImGui::Combo((i18n.tr("settings.hardware.encode_backend") + "##enc").c_str(), &enc_idx, enc_labels, 5)) {
+            s.encode_backend = kEncoderVals[enc_idx];
+            changed = true;
+        }
+
+        ImGui::SetNextItemWidth(260.0f);
+        if (ImGui::SliderInt((i18n.tr("settings.hardware.ring_buffer_frames") + "##ring").c_str(), &s.ring_buffer_frames, 12, 32)) {
+            changed = true;
+        }
+        const double est_1080p_mb = static_cast<double>(s.ring_buffer_frames) * 3.11;
+        ImGui::SameLine();
+        ImGui::PushFont(theme.fontMono());
+        ImGui::TextColored(pal.muted, "~%.0f MB (1080p)", est_1080p_mb);
+        ImGui::PopFont();
+    }
 
     if (changed && on_hardware_settings_changed) {
         on_hardware_settings_changed();
@@ -630,9 +642,9 @@ void StudioSettingsModal::renderTab04Vision(
     }
 
     if (tracker_idx == 2) {
-        ImGui::TextColored(pal.warning, "Optional ONNX DirectML + ByteTrack - falls back cleanly to Classical KCF (0 VRAM) when ./models/*.onnx is absent.");
+        ImGui::TextColored(pal.warning, "%s", i18n.tr("settings.tracking.active_onnx_note").c_str());
     } else {
-        ImGui::TextColored(pal.positive, "Active: 0 MB VRAM Classical OpenCV CPU path (safe for 2015 hardware).");
+        ImGui::TextColored(pal.positive, "%s", i18n.tr("settings.tracking.active_classical_note").c_str());
     }
 
     ImGui::Spacing();
@@ -646,7 +658,7 @@ void StudioSettingsModal::renderTab04Vision(
     ImGui::Spacing();
 
     const std::filesystem::path models_dir = paths.modelsDir();
-    auto renderModelStatusCard = [&](const char* card_id, const char* filename, const char* purpose, const std::filesystem::path& path) {
+    auto renderModelStatusCard = [&](const char* card_id, const std::string& title, const char* filename, const std::string& purpose, const std::filesystem::path& path) {
         std::error_code ec;
         const bool exists = std::filesystem::exists(path, ec) && !ec &&
                             std::filesystem::is_regular_file(path, ec) && !ec;
@@ -660,9 +672,12 @@ void StudioSettingsModal::renderTab04Vision(
                 ImGuiChildFlags_Border,
                 ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse
             )) {
-            ImGui::PushFont(theme.fontMono());
-            ImGui::TextUnformatted(filename);
+            ImGui::PushFont(theme.fontBold());
+            ImGui::TextUnformatted(title.c_str());
             ImGui::PopFont();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                ImGui::SetTooltip("%s", filename);
+            }
             ImGui::SameLine(270.0f);
             if (valid) {
                 char sz_buf[64] = {};
@@ -677,7 +692,7 @@ void StudioSettingsModal::renderTab04Vision(
             } else {
                 ImGui::TextColored(pal.muted, "%s", i18n.tr("settings.tracking.model_not_installed").c_str());
             }
-            ImGui::TextColored(pal.muted, "%s", purpose);
+            ImGui::TextColored(pal.muted, "%s", purpose.c_str());
         }
         ImGui::EndChild();
         ImGui::PopStyleColor();
@@ -690,15 +705,17 @@ void StudioSettingsModal::renderTab04Vision(
 
     renderModelStatusCard(
         "##ModelCardYolo",
+        i18n.tr("settings.tracking.model_yolo_title"),
         "yolo11n_football.onnx",
-        "Multi-player + ball detection for ByteTrack auto-tracking",
+        i18n.tr("settings.tracking.model_yolo_desc"),
         yolo_path
     );
     ImGui::Spacing();
     renderModelStatusCard(
         "##ModelCardPitchKp",
+        i18n.tr("settings.tracking.model_pitch_title"),
         "pitch_keypoints_lite.onnx",
-        "Single-frame pitch landmark homography initializer",
+        i18n.tr("settings.tracking.model_pitch_desc"),
         pitch_kp_path
     );
 
@@ -778,8 +795,9 @@ void StudioSettingsModal::renderTab04Vision(
     );
     ImGui::TextColored(
         (hw.tier == HardwareTier::Tier0_LegacyCpu && s.default_turf_keying) ? pal.warning : pal.muted,
-        "%s (Detected Tier %d)",
+        "%s (%s %d)",
         i18n.tr("settings.tracking.turf_tier0_note").c_str(),
+        i18n.tr("settings.tracking.detected_tier_label").c_str(),
         static_cast<int>(hw.tier)
     );
 
@@ -817,7 +835,7 @@ void StudioSettingsModal::renderTab05Shortcuts(
                 if (project_db != nullptr && project_db->isOpen()) {
                     (void)coding_board->saveToDatabase(*project_db, true);
                 }
-                shortcuts_status_note_ = coding_board->name() + " loaded.";
+                shortcuts_status_note_ = coding_board->name() + " " + i18n.tr("settings.shortcuts.board_loaded_suffix");
             } else {
                 shortcuts_status_note_ = res.error().message;
             }
@@ -862,7 +880,7 @@ void StudioSettingsModal::renderTab05Shortcuts(
             hotkey_router->loadOverridesFromSettings(settings_mgr);
         }
         rebinding_button_id_.clear();
-        shortcuts_status_note_ = "Hotkeys reset to defaults.";
+        shortcuts_status_note_ = i18n.tr("settings.shortcuts.hotkeys_reset_done");
     }
 
     if (!shortcuts_status_note_.empty()) {
@@ -878,28 +896,28 @@ void StudioSettingsModal::renderTab05Shortcuts(
     ImGui::Spacing();
 
     struct CoreShortcut {
-        const char* action;
+        const char* tr_key;
         const char* key;
     };
     static constexpr std::array<CoreShortcut, 8> kCoreShortcuts = {{
-        {"Play / Pause", "Space"},
-        {"Step Previous Frame", "Left"},
-        {"Step Next Frame", "Right"},
-        {"Jump Back 5s", "J"},
-        {"Jump Forward 5s", "L"},
-        {"Undo", "Ctrl+Z"},
-        {"Redo", "Ctrl+Y"},
-        {"Save Project / Settings", "Ctrl+S"}
+        {"toolbar.play_pause",      "Space"},
+        {"transport.step_back",     "Left"},
+        {"transport.step_forward",  "Right"},
+        {"transport.jump_back_5s",  "J"},
+        {"transport.jump_forward_5s","L"},
+        {"menus.edit_undo",         "Ctrl+Z"},
+        {"menus.edit_redo",         "Ctrl+Y"},
+        {"menus.file_save_project", "Ctrl+S"}
     }};
 
     if (ImGui::BeginTable("##CoreShortcutsTable", 2, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg)) {
-        ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthStretch);
-        ImGui::TableSetupColumn("Key", ImGuiTableColumnFlags_WidthFixed, 120.0f);
+        ImGui::TableSetupColumn(i18n.tr("settings.shortcuts.col_action").c_str(), ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn(i18n.tr("settings.shortcuts.col_key").c_str(), ImGuiTableColumnFlags_WidthFixed, 120.0f);
         ImGui::TableHeadersRow();
         for (const auto& cs : kCoreShortcuts) {
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
-            ImGui::TextUnformatted(cs.action);
+            ImGui::TextUnformatted(i18n.tr(cs.tr_key).c_str());
             ImGui::TableNextColumn();
             ImGui::PushFont(theme.fontMono());
             ImGui::TextColored(pal.accent, "%s", cs.key);
@@ -919,7 +937,7 @@ void StudioSettingsModal::renderTab05Shortcuts(
     ImGui::Spacing();
 
     if (coding_board == nullptr || hotkey_router == nullptr) {
-        ImGui::TextColored(pal.muted, "%s", paths.assetsDir().empty() ? "" : "Coding board unavailable.");
+        ImGui::TextColored(pal.muted, "%s", paths.assetsDir().empty() ? "" : i18n.tr("settings.shortcuts.board_unavailable").c_str());
         return;
     }
 
@@ -959,10 +977,10 @@ void StudioSettingsModal::renderTab05Shortcuts(
     if (ImGui::BeginTable("##BoardShortcutsTable", 4,
                           ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY,
                           ImVec2(0.0f, 180.0f))) {
-        ImGui::TableSetupColumn("Event", ImGuiTableColumnFlags_WidthStretch);
-        ImGui::TableSetupColumn("Phase", ImGuiTableColumnFlags_WidthFixed, 100.0f);
-        ImGui::TableSetupColumn("Hotkey", ImGuiTableColumnFlags_WidthFixed, 72.0f);
-        ImGui::TableSetupColumn("Bind", ImGuiTableColumnFlags_WidthFixed, 96.0f);
+        ImGui::TableSetupColumn(i18n.tr("settings.shortcuts.col_event").c_str(), ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn(i18n.tr("settings.shortcuts.col_phase").c_str(), ImGuiTableColumnFlags_WidthFixed, 100.0f);
+        ImGui::TableSetupColumn(i18n.tr("settings.shortcuts.col_hotkey").c_str(), ImGuiTableColumnFlags_WidthFixed, 72.0f);
+        ImGui::TableSetupColumn(i18n.tr("settings.shortcuts.col_bind").c_str(), ImGuiTableColumnFlags_WidthFixed, 96.0f);
         ImGui::TableHeadersRow();
 
         for (const auto& btn : coding_board->buttons()) {
@@ -1022,20 +1040,22 @@ void StudioSettingsModal::renderTab06Storage(
     ImGui::PopFont();
     ImGui::Spacing();
 
-    ImGui::Text("Storage Mode: %s", paths.isPortable() ? "Portable (Master Folder)" : "LocalAppData Fallback");
-    ImGui::TextColored(pal.muted, "Data Dir: %s", PortablePaths::wideToUtf8(paths.dataDir().wstring()).c_str());
-    ImGui::TextColored(pal.muted, "Cache Dir: %s", PortablePaths::wideToUtf8(paths.cacheDir().wstring()).c_str());
-    ImGui::TextColored(pal.muted, "Logs Dir: %s", PortablePaths::wideToUtf8(paths.logsDir().wstring()).c_str());
+    ImGui::TextUnformatted(
+        i18n.tr(paths.isPortable() ? "settings.media.storage_mode_portable" : "settings.media.storage_mode_appdata").c_str()
+    );
+    ImGui::TextColored(pal.muted, "%s: %s", i18n.tr("settings.media.data_dir").c_str(), PortablePaths::wideToUtf8(paths.dataDir().wstring()).c_str());
+    ImGui::TextColored(pal.muted, "%s: %s", i18n.tr("settings.media.cache_dir").c_str(), PortablePaths::wideToUtf8(paths.cacheDir().wstring()).c_str());
+    ImGui::TextColored(pal.muted, "%s: %s", i18n.tr("settings.media.logs_dir").c_str(), PortablePaths::wideToUtf8(paths.logsDir().wstring()).c_str());
 
     ImGui::Spacing();
     const double used_mb = static_cast<double>(cached_disk_bytes_) / (1024.0 * 1024.0);
     ImGui::PushFont(theme.fontMono());
-    ImGui::Text("Disk Cache Usage: %.1f MB / %.1f GB", used_mb, s.max_cache_gb);
+    ImGui::Text("%s: %.1f MB / %.1f GB", i18n.tr("settings.media.disk_cache_usage").c_str(), used_mb, s.max_cache_gb);
     ImGui::PopFont();
 
     float max_gb = static_cast<float>(s.max_cache_gb);
     ImGui::SetNextItemWidth(220.0f);
-    if (ImGui::SliderFloat("Max Cache Budget (GB)##max_cache", &max_gb, 1.0f, 100.0f, "%.0f GB")) {
+    if (ImGui::SliderFloat((i18n.tr("settings.media.max_cache_budget") + "##max_cache").c_str(), &max_gb, 1.0f, 100.0f, "%.0f GB")) {
         s.max_cache_gb = static_cast<double>(max_gb);
     }
 
@@ -1043,12 +1063,14 @@ void StudioSettingsModal::renderTab06Storage(
     if (ImGui::Button((i18n.tr("settings.media.clear_proxy_cache") + "##ClearProxyCacheBtn").c_str(), ImVec2(0.0f, 30.0f))) {
         const uint64_t freed = PortablePaths::clearCacheDirectory(paths.cacheDir(), active_proxy_path);
         cached_disk_bytes_ = PortablePaths::computeDirectorySizeBytes(paths.cacheDir());
-        char msg[96] = {};
+        char msg[160] = {};
         std::snprintf(
             msg,
             sizeof(msg),
-            "Cleared %.1f MB from proxy/thumbnail cache.",
-            static_cast<double>(freed) / (1024.0 * 1024.0)
+            "%s %.1f %s",
+            i18n.tr("settings.media.cleared_cache_prefix").c_str(),
+            static_cast<double>(freed) / (1024.0 * 1024.0),
+            i18n.tr("settings.media.cleared_cache_suffix").c_str()
         );
         cache_status_note_ = msg;
         if (on_toast) {
@@ -1105,7 +1127,7 @@ void StudioSettingsModal::renderTab06Storage(
         }
     } else {
         ImGui::SetNextItemWidth(160.0f);
-        ImGui::InputInt("Dual-Screen Monitor Index##dual_idx", &s.dual_screen_monitor_index);
+        ImGui::InputInt((i18n.tr("dual_screen.monitor_index_label") + "##dual_idx").c_str(), &s.dual_screen_monitor_index);
         if (s.dual_screen_monitor_index < 0) {
             s.dual_screen_monitor_index = 0;
         }
@@ -1120,7 +1142,7 @@ void StudioSettingsModal::renderTab06Storage(
         pushAccentButtonStyle(pal);
     }
     const std::string test_lbl = is_dual_screen_open
-        ? "Tutup Jendela Presentasi##dual_test_btn"
+        ? (i18n.tr("dual_screen.close_window") + "##dual_test_btn")
         : (i18n.tr("dual_screen.test_window") + "##dual_test_btn");
     if (ImGui::Button(test_lbl.c_str())) {
         if (on_test_dual_screen) {
@@ -1132,7 +1154,13 @@ void StudioSettingsModal::renderTab06Storage(
     }
     if (is_dual_screen_open && !dual_screen_status.empty()) {
         ImGui::SameLine(0.0f, 10.0f);
-        ImGui::TextColored(pal.positive, "Aktif: %s (ESC untuk tutup)", dual_screen_status.c_str());
+        ImGui::TextColored(
+            pal.positive,
+            "%s: %s (%s)",
+            i18n.tr("dual_screen.active_badge").c_str(),
+            dual_screen_status.c_str(),
+            i18n.tr("dual_screen.esc_hint").c_str()
+        );
     }
 }
 
@@ -1183,8 +1211,8 @@ void StudioSettingsModal::renderTab07Diagnostics(
         : i18n.tr("settings.diagnostics.appdata");
 
     if (ImGui::BeginTable("##DiagnosticsTable", 2, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg)) {
-        ImGui::TableSetupColumn("Metric", ImGuiTableColumnFlags_WidthFixed, 180.0f);
-        ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn(i18n.tr("settings.diagnostics.col_metric").c_str(), ImGuiTableColumnFlags_WidthFixed, 180.0f);
+        ImGui::TableSetupColumn(i18n.tr("settings.diagnostics.col_value").c_str(), ImGuiTableColumnFlags_WidthStretch);
 
         auto row = [&](const char* key, const char* val) {
             ImGui::TableNextRow();
@@ -1207,7 +1235,7 @@ void StudioSettingsModal::renderTab07Diagnostics(
     }
 
     ImGui::Spacing();
-    if (ImGui::Button("Salin Diagnostik##CopyDiagBtn", ImVec2(0.0f, 28.0f))) {
+    if (ImGui::Button((i18n.tr("settings.diagnostics.copy_diagnostics") + "##CopyDiagBtn").c_str(), ImVec2(0.0f, 28.0f))) {
         const std::string diag =
             std::string("Replaylark v1.0.0 Diagnostics\n") +
             "FPS: " + fps_buf + "\n" +
@@ -1220,7 +1248,7 @@ void StudioSettingsModal::renderTab07Diagnostics(
             "Runtime Mode: " + mode_str + "\n";
         ImGui::SetClipboardText(diag.c_str());
         if (on_toast) {
-            on_toast("Diagnostik sistem disalin ke clipboard");
+            on_toast(i18n.tr("settings.diagnostics.copied_toast"));
         }
     }
 }
@@ -1357,7 +1385,7 @@ void StudioSettingsModal::render(
             switch (active_tab_) {
                 case 0: renderTab01Appearance(theme, s, i18n); break;
                 case 1: renderTab02Language(theme, s, i18n); break;
-                case 2: renderTab03Hardware(theme, s, hw, on_hardware_settings_changed); break;
+                case 2: renderTab03Hardware(theme, s, i18n, hw, on_hardware_settings_changed); break;
                 case 3:
                     renderTab04Vision(
                         theme,

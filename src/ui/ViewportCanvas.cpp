@@ -1098,7 +1098,7 @@ void ViewportCanvas::render(
             popAccentButton();
         }
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("%s", loop_playback_ ? "Loop aktif (klik untuk mematikan)" : "Ulangi pemutaran (Loop)");
+            ImGui::SetTooltip("%s", i18n.tr(loop_playback_ ? "tooltips.loop_on" : "tooltips.loop_off").c_str());
         }
 
         // Mute toggle + Volume slider (0% - 100%).
@@ -1114,7 +1114,7 @@ void ViewportCanvas::render(
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
             if (!has_audio) {
-                ImGui::SetTooltip("Video ini tidak memiliki trek audio");
+                ImGui::SetTooltip("%s", i18n.tr("tooltips.no_audio_track").c_str());
             } else {
                 ImGui::SetTooltip("%s", (muted ? i18n.tr("transport.muted") : i18n.tr("transport.audio")).c_str());
             }
@@ -1133,7 +1133,7 @@ void ViewportCanvas::render(
         ImGui::PopItemWidth();
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !has_audio) {
-            ImGui::SetTooltip("Video ini tidak memiliki trek audio");
+            ImGui::SetTooltip("%s", i18n.tr("tooltips.no_audio_track").c_str());
         }
 
         // Optional Lineup Overlay toggle button in transport bar (Workspace 1).
@@ -1419,7 +1419,7 @@ void ViewportCanvas::renderTelestrationOverlay(
             }
             ImGui::EndDisabled();
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !has_mapping) {
-                ImGui::SetTooltip("Belum ada titik kalibrasi untuk dihapus");
+                ImGui::SetTooltip("%s", i18n.tr("tooltips.no_calib_points").c_str());
             }
             ImGui::SameLine(0.0f, 4.0f);
             pushAccentButton(pal);

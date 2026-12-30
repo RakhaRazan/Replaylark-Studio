@@ -8,7 +8,7 @@
   },
   "app": {
     "name": "replaylark",
-    "tagline": "展翅起飞的播放键。",
+    "tagline": "适用于 Windows 的离线足球战术视频分析工作室。",
     "untitled_project": "未命名比赛"
   },
   "menus": {
@@ -33,7 +33,12 @@
     "view_fullscreen": "切换全屏",
     "help": "帮助",
     "help_docs": "技术规格",
-    "help_about": "关于 Replaylark"
+    "help_about": "关于 Replaylark",
+    "view_coding_board": "Tagging Board Panel",
+    "view_clip_manager": "Clip List Panel",
+    "tools": "Tools",
+    "help_shortcuts": "Keyboard Shortcuts",
+    "help_diagnostics": "System Diagnostics"
   },
   "workspaces": {
     "tagging": "打点标记工作室",
@@ -81,7 +86,7 @@
       "nav_01": "01 外观",
       "nav_02": "02 语言与地区",
       "nav_03": "03 视频与硬件",
-      "nav_04": "04 视觉与追踪",
+      "nav_04": "视觉与追踪",
       "nav_05": "05 快捷键与面板",
       "nav_06": "06 存储与双屏",
       "nav_07": "07 诊断信息",
@@ -97,10 +102,11 @@
       "ui_language": "界面语言",
       "report_language": "默认报告语言",
       "single_instance": "保持单实例运行",
-      "all_languages": "全部 13 种 LTR 语言",
+      "all_languages": "全部 13 种 语言",
       "measurement_units": "计量单位",
       "unit_metric": "公制 (米, km/h)",
-      "unit_imperial": "英制 (码, mph)"
+      "unit_imperial": "英制 (码, mph)",
+      "units_preview": "Preview"
     },
     "appearance": {
       "theme": "主题",
@@ -116,7 +122,12 @@
       "ui_scale": "界面缩放",
       "density_scale": "紧凑度与字体缩放",
       "density_compact": "紧凑",
-      "density_comfortable": "舒适"
+      "density_comfortable": "舒适",
+      "theme_dark_sub": "Dark Default",
+      "theme_light_sub": "Light Neutral",
+      "theme_system_title": "Same as System",
+      "theme_system_sub": "Follows Windows Theme",
+      "accent_brand_default": "Brand Default"
     },
     "hardware": {
       "section_title": "视频解码、编码与缓冲预算",
@@ -126,7 +137,21 @@
       "encode_backend": "编码后端",
       "ring_buffer_frames": "帧环形缓冲区 (16-24)",
       "proxy_section_title": "智能 720p 自动代理策略",
-      "proxy_policy": "720p 自动代理策略"
+      "proxy_policy": "720p 自动代理策略",
+      "tier_auto": "Auto",
+      "tier_0": "Tier 0 (Legacy / CPU)",
+      "tier_1": "Tier 1 (Standard)",
+      "tier_2": "Tier 2 (High Performance)",
+      "dec_auto": "Auto (D3D11VA -> DXVA2 -> CPU)",
+      "dec_sw": "Software CPU",
+      "enc_auto": "Auto (NVENC -> AMF -> QSV -> CPU)",
+      "enc_sw": "OpenH264 CPU",
+      "proxy_never": "Never (Original Only)",
+      "proxy_recommended": ">1080p / 60fps / HEVC / Tier 0 (Recommended)",
+      "proxy_always": "Always Build 720p Proxy",
+      "recommended_note": "Recommended for detected Tier",
+      "advanced_section": "Advanced Settings",
+      "frames_unit": "frames"
     },
     "media": {
       "storage_section_title": "存储路径与磁盘缓存预算",
@@ -134,10 +159,19 @@
       "proxy_threshold": "代理触发阈值",
       "cache_path": "缓存文件夹",
       "clear_cache": "清理缓存",
-      "clear_proxy_cache": "清理代理缓存"
+      "clear_proxy_cache": "清理代理缓存",
+      "storage_mode_portable": "Storage Mode: Portable",
+      "storage_mode_appdata": "Storage Mode: LocalAppData",
+      "data_dir": "Data Dir",
+      "cache_dir": "Cache Dir",
+      "logs_dir": "Logs Dir",
+      "disk_cache_usage": "Disk Cache Usage",
+      "max_cache_budget": "Max Cache Budget (GB)",
+      "cleared_cache_prefix": "Cleared",
+      "cleared_cache_suffix": "MB from proxy/thumbnail cache."
     },
     "tracking": {
-      "title": "04 视觉与追踪",
+      "title": "视觉与追踪",
       "default_tracker": "默认球员追踪器",
       "tracker_csrt": "经典 CSRT (精准, 0 显存)",
       "tracker_kcf": "经典 KCF (极速 2015, 0 显存)",
@@ -158,13 +192,29 @@
       "unload_ai_models": "卸载 AI 模型 (释放显存)",
       "unload_ai_done": "已卸载 AI 模型并释放显存。",
       "import_onnx_success": "已将 ONNX 模型导入 ./models/",
-      "import_onnx_failed": "导入 ONNX 模型失败"
+      "import_onnx_failed": "导入 ONNX 模型失败",
+      "active_classical_note": "Active: 0 MB VRAM Classical OpenCV CPU path (safe for 2015 hardware).",
+      "active_onnx_note": "Optional ONNX DirectML + ByteTrack - falls back cleanly to Classical KCF (0 VRAM) when model files are absent.",
+      "model_yolo_title": "Player & Ball Detection (AI)",
+      "model_yolo_desc": "Multi-player and ball detection for ByteTrack auto-tracking",
+      "model_pitch_title": "Pitch Landmark Detection (AI)",
+      "model_pitch_desc": "Single-frame pitch landmark homography initializer",
+      "detected_tier_label": "Detected Tier"
     },
     "shortcuts": {
       "coding_board": "当前打点面板",
       "storage_mode": "存储模式",
       "open_logs": "打开日志文件夹",
-      "reset_defaults": "恢复默认设置"
+      "reset_defaults": "恢复默认设置",
+      "col_action": "Action",
+      "col_key": "Key",
+      "col_event": "Event",
+      "col_phase": "Phase",
+      "col_hotkey": "Hotkey",
+      "col_bind": "Bind",
+      "board_unavailable": "Coding board unavailable.",
+      "hotkeys_reset_done": "Hotkeys reset to defaults.",
+      "board_loaded_suffix": "loaded."
     },
     "diagnostics": {
       "title": "运行时诊断",
@@ -177,7 +227,11 @@
       "active_decoder": "当前解码器",
       "runtime_mode": "存储模式",
       "portable": "便携模式",
-      "appdata": "AppData"
+      "appdata": "AppData",
+      "col_metric": "Metric",
+      "col_value": "Value",
+      "copy_diagnostics": "Copy Diagnostics",
+      "copied_toast": "System diagnostics copied to clipboard"
     }
   },
   "tagging": {
@@ -300,7 +354,7 @@
     "auto_detect": "自动识别",
     "remove_mapping": "清除标定",
     "done": "完成",
-    "pitch_fifa": "FIFA 105 x 68 米",
+    "pitch_fifa": "FIFA 105 x 68 m",
     "pitch_futsal": "五人制 40 x 20 米",
     "inspector_title": "对象属性检查器",
     "no_selection": "在画面中选择图形对象，或在左侧工具栏选择绘制工具。",
@@ -337,7 +391,7 @@
     "track_player": "追踪所选球员",
     "auto_track_all_ai": "自动追踪全部球员 (AI)",
     "ai_model_missing_prompt": "可选 AI 模型 (yolo11n_football.onnx) 尚未安装。经典 0 显存追踪仍可正常使用。",
-    "open_vision_settings": "打开设置 -> 04 视觉与追踪",
+    "open_vision_settings": "打开设置 -> 视觉与追踪",
     "show_ai_boxes": "显示 AI 球员检测框",
     "click_ai_box_hint": "点击画面中任意检测到的球员框，即可立即绑定当前工具。",
     "ai_track_complete": "AI 多球员自动追踪已完成",
@@ -432,7 +486,13 @@
     "active_toast": "双屏演示已开启 (按 Esc 关闭)",
     "closed_toast": "双屏演示已关闭",
     "single_monitor_hint": "仅检测到 1 台显示器 - 已在浮动预览窗口中打开",
-    "hot_unplug_toast": "外接显示器已断开 - 演示窗口已安全关闭"
+    "hot_unplug_toast": "外接显示器已断开 - 演示窗口已安全关闭",
+    "close_window": "Close Presentation Window",
+    "active_badge": "Active",
+    "esc_hint": "ESC to close",
+    "tooltip_open": "Open Dual-Screen Presenter on secondary monitor (F11)",
+    "tooltip_active": "Dual-Screen active - click to close (F11 / ESC)",
+    "monitor_index_label": "Dual-Screen Monitor Index"
   },
   "board2d": {
     "squad_tools_title": "阵容与工具",
@@ -594,5 +654,54 @@
     "jump_forward_5s": "前进5秒",
     "audio": "音频",
     "muted": "静音"
+  },
+  "about": {
+    "title": "About Replaylark",
+    "shortcuts_heading": "Key Shortcuts:",
+    "shortcut_space": "Space          Play / Pause video or animation",
+    "shortcut_arrows": "Left / Right   Step 1 frame back / forward",
+    "shortcut_undo_redo": "Ctrl+Z / Y     Global Undo / Redo",
+    "shortcut_save": "Ctrl+S         Save project & settings",
+    "shortcut_dual": "F11 / ESC      Open / Close Dual-Screen"
+  },
+  "tooltips": {
+    "no_active_project": "No active project open",
+    "import_video_or_project": "Import a video or open a project first",
+    "import_video_first": "Import a video first",
+    "add_clip_to_timeline": "Add at least one clip to the timeline first",
+    "import_video_or_clip": "Import a video or add a clip to the timeline first",
+    "nothing_to_undo": "Nothing to undo",
+    "nothing_to_redo": "Nothing to redo",
+    "fill_project_title_video": "Enter a project title and select a video file first",
+    "select_clip_first": "Select at least one clip first",
+    "no_clips_to_sort": "No clips available to sort",
+    "clear_search": "Clear search query",
+    "no_visible_clips": "No visible clips",
+    "no_selected_clips": "No clips selected",
+    "mark_positive": "Mark Positive",
+    "mark_negative": "Mark Negative",
+    "mark_neutral": "Mark Neutral",
+    "send_single_to_timeline": "+ Send to Timeline",
+    "delete_clip": "Delete Clip",
+    "already_at_top": "Already at the top",
+    "already_at_bottom": "Already at the bottom",
+    "select_preset_first": "Select a saved preset first",
+    "enable_tracking_first": "Enable player tracking first",
+    "min_one_board": "At least 1 tactical board is required",
+    "min_one_step": "At least 1 step is required",
+    "no_logo_selected": "No club logo selected",
+    "no_report_items": "No report items available",
+    "first_page": "Already on the first page",
+    "last_page": "Already on the last page",
+    "select_timeline_clip": "Select a clip on the timeline or place playhead over a clip",
+    "delete_selected_strip": "Delete selected clip (Del)",
+    "timeline_empty": "Timeline is empty",
+    "zoom_out": "Zoom out timeline",
+    "zoom_in": "Zoom in timeline",
+    "zoom_fit": "Fit full timeline duration",
+    "loop_on": "Loop active (click to turn off)",
+    "loop_off": "Loop playback",
+    "no_audio_track": "This video has no audio track",
+    "no_calib_points": "No calibration points to remove"
   }
 }

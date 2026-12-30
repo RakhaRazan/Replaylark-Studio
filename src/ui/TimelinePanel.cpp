@@ -191,7 +191,7 @@ void TimelinePanel::renderActionBar(
     // Undo / Redo quick buttons
     ImGui::SetCursorPosY(btn_y);
     ImGui::BeginDisabled(!command_stack.canUndo());
-    if (Ui::CompactButton("Undo##tl_undo", theme)) {
+    if (Ui::CompactButton((i18n.tr("menus.edit_undo") + "##tl_undo").c_str(), theme)) {
         const std::string lbl = command_stack.undoLabel();
         if (command_stack.undo() && callbacks.on_toast) {
             callbacks.on_toast("Undo: " + lbl);
@@ -199,13 +199,18 @@ void TimelinePanel::renderActionBar(
     }
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-        ImGui::SetTooltip("%s", command_stack.canUndo() ? "Undo (Ctrl+Z)" : "Tidak ada aksi untuk dibatalkan");
+        ImGui::SetTooltip(
+            "%s",
+            command_stack.canUndo()
+                ? (i18n.tr("menus.edit_undo") + " (Ctrl+Z)").c_str()
+                : i18n.tr("tooltips.nothing_to_undo").c_str()
+        );
     }
 
     ImGui::SameLine(0.0f, m.sp_4);
     ImGui::SetCursorPosY(btn_y);
     ImGui::BeginDisabled(!command_stack.canRedo());
-    if (Ui::CompactButton("Redo##tl_redo", theme)) {
+    if (Ui::CompactButton((i18n.tr("menus.edit_redo") + "##tl_redo").c_str(), theme)) {
         const std::string lbl = command_stack.redoLabel();
         if (command_stack.redo() && callbacks.on_toast) {
             callbacks.on_toast("Redo: " + lbl);
@@ -213,7 +218,12 @@ void TimelinePanel::renderActionBar(
     }
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-        ImGui::SetTooltip("%s", command_stack.canRedo() ? "Redo (Ctrl+Y)" : "Tidak ada aksi untuk diulangi");
+        ImGui::SetTooltip(
+            "%s",
+            command_stack.canRedo()
+                ? (i18n.tr("menus.edit_redo") + " (Ctrl+Y)").c_str()
+                : i18n.tr("tooltips.nothing_to_redo").c_str()
+        );
     }
 
     ImGui::SameLine(0.0f, m.sp_4);
@@ -235,7 +245,7 @@ void TimelinePanel::renderActionBar(
     }
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !has_target) {
-        ImGui::SetTooltip("Pilih klip di timeline atau arahkan playhead ke klip terlebih dahulu");
+        ImGui::SetTooltip("%s", i18n.tr("tooltips.select_timeline_clip").c_str());
     }
 
     ImGui::SameLine(0.0f, m.sp_4);
@@ -261,13 +271,14 @@ void TimelinePanel::renderActionBar(
     }
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !has_target) {
-        ImGui::SetTooltip("Pilih klip video di timeline terlebih dahulu");
+        ImGui::SetTooltip("%s", i18n.tr("tooltips.select_timeline_clip").c_str());
     }
 
     ImGui::SameLine(0.0f, m.sp_4);
     ImGui::SetCursorPosY(row_y + (bar_h - ImGui::GetFrameHeight()) * 0.5f);
     ImGui::SetNextItemWidth(62.0f);
-    const char* sf_items[] = { "0.5s", "1.0s", "2.0s", "Custom" };
+    const std::string sf_custom_lbl = i18n.tr("timeline.tc_bg_custom");
+    const char* sf_items[] = { "0.5s", "1.0s", "2.0s", sf_custom_lbl.c_str() };
     ImGui::Combo("##tl_sf_dur", &stop_frame_preset_idx_, sf_items, 4);
     if (stop_frame_preset_idx_ == 3) {
         ImGui::SameLine(0.0f, m.sp_4);
@@ -293,7 +304,7 @@ void TimelinePanel::renderActionBar(
     }
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !has_target) {
-        ImGui::SetTooltip("Pilih klip di timeline terlebih dahulu");
+        ImGui::SetTooltip("%s", i18n.tr("tooltips.select_timeline_clip").c_str());
     }
 
     ImGui::SameLine(0.0f, m.sp_4);
@@ -304,7 +315,12 @@ void TimelinePanel::renderActionBar(
     }
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-        ImGui::SetTooltip("%s", has_target ? "Hapus klip terpilih (Del)" : "Pilih klip di timeline terlebih dahulu");
+        ImGui::SetTooltip(
+            "%s",
+            has_target
+                ? i18n.tr("tooltips.delete_selected_strip").c_str()
+                : i18n.tr("tooltips.select_timeline_clip").c_str()
+        );
     }
 
     ImGui::SameLine(0.0f, m.sp_4);
@@ -319,7 +335,7 @@ void TimelinePanel::renderActionBar(
     }
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !has_any_strips) {
-        ImGui::SetTooltip("Timeline masih kosong");
+        ImGui::SetTooltip("%s", i18n.tr("tooltips.timeline_empty").c_str());
     }
 
     ImGui::SameLine(0.0f, m.sp_4);
@@ -462,7 +478,7 @@ void TimelinePanel::renderActionBar(
         pixels_per_sec_ = std::clamp(pixels_per_sec_ * 0.8f, 12.0f, 220.0f);
     }
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Perkecil zoom timeline");
+        ImGui::SetTooltip("%s", i18n.tr("tooltips.zoom_out").c_str());
     }
     rx += zoom_btn_w + m.sp_4;
 
@@ -470,7 +486,7 @@ void TimelinePanel::renderActionBar(
     ImGui::SetNextItemWidth(zoom_slider_w);
     ImGui::SliderFloat("##tl_zoom", &pixels_per_sec_, 12.0f, 220.0f, "");
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Zoom timeline (%.0f px/s) - Ctrl+Scroll", pixels_per_sec_);
+        ImGui::SetTooltip("%s (%.0f px/s)", i18n.tr("timeline.zoom").c_str(), pixels_per_sec_);
     }
     rx += zoom_slider_w + m.sp_4;
 
@@ -479,7 +495,7 @@ void TimelinePanel::renderActionBar(
         pixels_per_sec_ = std::clamp(pixels_per_sec_ * 1.25f, 12.0f, 220.0f);
     }
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Perbesar zoom timeline");
+        ImGui::SetTooltip("%s", i18n.tr("tooltips.zoom_in").c_str());
     }
     rx += zoom_btn_w + m.sp_4;
 
@@ -491,7 +507,7 @@ void TimelinePanel::renderActionBar(
         scroll_x_px_ = 0.0f;
     }
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Sesuaikan zoom ke seluruh durasi timeline");
+        ImGui::SetTooltip("%s", i18n.tr("tooltips.zoom_fit").c_str());
     }
     rx += fit_btn_w + m.sp_8;
 
@@ -508,7 +524,7 @@ void TimelinePanel::renderActionBar(
     }
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !has_any_strips) {
-        ImGui::SetTooltip("Tambahkan minimal satu klip ke timeline sebelum render video");
+        ImGui::SetTooltip("%s", i18n.tr("tooltips.add_clip_to_timeline").c_str());
     }
 
     ImGui::PopStyleVar();

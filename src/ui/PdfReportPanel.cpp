@@ -164,7 +164,7 @@ void PdfReportPanel::initialize(
     locales_dir_ = locales_dir;
     config_.assets_dir = assets_dir;
     config_.locales_dir = locales_dir;
-    config_.output_language = default_report_lang.empty() ? "en" : default_report_lang;
+    config_.output_language = default_report_lang.empty() ? "id" : default_report_lang;
 
     light_theme_ = report::PdfTemplateTheme::loadFromFile(
         assets_dir / L"templates" / L"pdf_templates" / L"Minimalist_Light.json"
@@ -188,8 +188,8 @@ void PdfReportPanel::initialize(
     std::sort(available_locales_.begin(), available_locales_.end());
 
     copyStrToBuf(model_.match.title, title_buf_, sizeof(title_buf_));
-    copyStrToBuf(model_.match.home_team, home_buf_, sizeof(home_buf_));
-    copyStrToBuf(model_.match.away_team, away_buf_, sizeof(away_buf_));
+    copyStrToBuf(model_.match.home_team == "Home" ? std::string{} : model_.match.home_team, home_buf_, sizeof(home_buf_));
+    copyStrToBuf(model_.match.away_team == "Away" ? std::string{} : model_.match.away_team, away_buf_, sizeof(away_buf_));
     copyStrToBuf(model_.match.match_date, date_buf_, sizeof(date_buf_));
 
     ensurePreviewLanguageLoaded();
@@ -212,8 +212,16 @@ void PdfReportPanel::setLastExportedPdfPath(const std::filesystem::path& path) {
     last_exported_pdf_path_ = path;
 }
 
+void PdfReportPanel::setOutputLanguage(const std::string& lang_code) {
+    if (lang_code.empty() || lang_code == config_.output_language) {
+        return;
+    }
+    config_.output_language = lang_code;
+    ensurePreviewLanguageLoaded();
+}
+
 void PdfReportPanel::ensurePreviewLanguageLoaded() {
-    const std::string target = config_.output_language.empty() ? "en" : config_.output_language;
+    const std::string target = config_.output_language.empty() ? "id" : config_.output_language;
     if (loaded_preview_lang_ == target) {
         return;
     }
@@ -328,8 +336,8 @@ void PdfReportPanel::refreshFromProject(
 
     model_ = std::move(fresh);
     copyStrToBuf(model_.match.title, title_buf_, sizeof(title_buf_));
-    copyStrToBuf(model_.match.home_team, home_buf_, sizeof(home_buf_));
-    copyStrToBuf(model_.match.away_team, away_buf_, sizeof(away_buf_));
+    copyStrToBuf(model_.match.home_team == "Home" ? std::string{} : model_.match.home_team, home_buf_, sizeof(home_buf_));
+    copyStrToBuf(model_.match.away_team == "Away" ? std::string{} : model_.match.away_team, away_buf_, sizeof(away_buf_));
     copyStrToBuf(model_.match.match_date, date_buf_, sizeof(date_buf_));
 
     if (selected_item_id_.empty() && !model_.items.empty()) {
@@ -526,7 +534,7 @@ void PdfReportPanel::renderLeftBuilderPanel(
     }
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && no_logo) {
-        ImGui::SetTooltip("Belum ada logo klub yang dipilih");
+        ImGui::SetTooltip("%s", ui_i18n.tr("tooltips.no_logo_selected").c_str());
     }
 
     if (logo_tex_.valid()) {
@@ -574,7 +582,7 @@ void PdfReportPanel::renderLeftBuilderPanel(
         for (auto& it : model_.items) it.included = true;
     }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && no_items) {
-        ImGui::SetTooltip("Belum ada item laporan untuk dipilih");
+        ImGui::SetTooltip("%s", ui_i18n.tr("tooltips.no_report_items").c_str());
     }
     ImGui::SameLine(0.0f, 4.0f);
     if (ImGui::SmallButton((ui_i18n.tr("report.annotated_only") + "##SelAnnRep").c_str())) {
@@ -584,14 +592,14 @@ void PdfReportPanel::renderLeftBuilderPanel(
         }
     }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && no_items) {
-        ImGui::SetTooltip("Belum ada item laporan untuk difilter");
+        ImGui::SetTooltip("%s", ui_i18n.tr("tooltips.no_report_items").c_str());
     }
     ImGui::SameLine(0.0f, 4.0f);
     if (ImGui::SmallButton((ui_i18n.tr("report.clear_selection") + "##ClrRep").c_str())) {
         for (auto& it : model_.items) it.included = false;
     }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && no_items) {
-        ImGui::SetTooltip("Belum ada item laporan");
+        ImGui::SetTooltip("%s", ui_i18n.tr("tooltips.no_report_items").c_str());
     }
     ImGui::EndDisabled();
 
@@ -732,7 +740,13 @@ void PdfReportPanel::renderCenterA4Preview(
             ImGui::PopFont();
             cy += 24.0f * sy;
 
-            const std::string matchup = model_.match.home_team + " vs " + model_.match.away_team;
+            const std::string home_disp = (model_.match.home_team.empty() || model_.match.home_team == "Home")
+                ? preview_i18n_.tr("report.home_team")
+                : model_.match.home_team;
+            const std::string away_disp = (model_.match.away_team.empty() || model_.match.away_team == "Away")
+                ? preview_i18n_.tr("report.away_team")
+                : model_.match.away_team;
+            const std::string matchup = home_disp + " vs " + away_disp;
             dl->AddText(ImVec2(p0.x + m, cy), rgbToU32(pt.accent), matchup.c_str());
             cy += 18.0f * sy;
 
@@ -977,7 +991,7 @@ void PdfReportPanel::renderCenterA4Preview(
     }
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && current_page_ <= 1) {
-        ImGui::SetTooltip("Sudah di halaman pertama");
+        ImGui::SetTooltip("%s", ui_i18n.tr("tooltips.first_page").c_str());
     }
 
     ImGui::SameLine(0.0f, um.sp_8);
@@ -992,7 +1006,7 @@ void PdfReportPanel::renderCenterA4Preview(
     }
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && current_page_ >= total_pages) {
-        ImGui::SetTooltip("Sudah di halaman terakhir");
+        ImGui::SetTooltip("%s", ui_i18n.tr("tooltips.last_page").c_str());
     }
 
     ImGui::SameLine(0.0f, um.sp_16);

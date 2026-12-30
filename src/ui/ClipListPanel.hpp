@@ -52,7 +52,7 @@ public:
         const ClipListPanelCallbacks& callbacks
     );
 
-    // Renders the full Clip Manager panel inside the active ImGui child window.
+    // Renders the full Clip List panel inside the active ImGui child window.
     void render(
         ClipManager& clip_manager,
         const CodingBoardModel& board,

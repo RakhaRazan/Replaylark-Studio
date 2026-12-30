@@ -126,7 +126,7 @@ void DrawingToolbar::render(
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
             if (!has_video) {
-                ImGui::SetTooltip("Impor video terlebih dahulu untuk kalibrasi lapangan");
+                ImGui::SetTooltip("%s", i18n.tr("tooltips.import_video_first").c_str());
             } else {
                 const std::string tip = is_pitch_calibrated
                     ? (i18n.tr("telestration.calibrate_pitch") + " (" + i18n.tr("telestration.calibrated_badge") + ")")
@@ -154,7 +154,7 @@ void DrawingToolbar::render(
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
             if (!has_video) {
-                ImGui::SetTooltip("Impor video terlebih dahulu untuk mengaktifkan Turf Keying");
+                ImGui::SetTooltip("%s", i18n.tr("tooltips.import_video_first").c_str());
             } else {
                 ImGui::SetTooltip(
                     "%s - %s",
@@ -208,7 +208,7 @@ void DrawingToolbar::render(
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
             if (disabled) {
-                ImGui::SetTooltip("Impor video terlebih dahulu untuk menggambar di kanvas");
+                ImGui::SetTooltip("%s", i18n.tr("tooltips.import_video_first").c_str());
             } else {
                 ImGui::SetTooltip(
                     "%s (%s)",

@@ -61,6 +61,7 @@ public:
     );
 
     void setLastExportedPdfPath(const std::filesystem::path& path);
+    void setOutputLanguage(const std::string& lang_code);
     void invalidateThumbnail(const std::string& item_id);
     void clearThumbnailCache() noexcept;
 

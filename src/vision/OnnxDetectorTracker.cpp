@@ -217,7 +217,7 @@ Result<void> OnnxDetectorTracker::loadModel() {
             ErrorCode::ModelNotFound,
             "Optional AI model not found at " +
                 PortablePaths::wideToUtf8(config_.model_path.wstring()) +
-                ". Use 0-VRAM Classical Tracker or install yolo11n_football.onnx in Settings -> 04 Vision & Tracking."
+                ". Use 0-VRAM Classical Tracker or install yolo11n_football.onnx in Settings -> Vision & Tracking."
         );
     }
 

@@ -8,7 +8,7 @@
   },
   "app": {
     "name": "replaylark",
-    "tagline": "Tombol putar yang terbang bebas.",
+    "tagline": "Studio analisis video taktik sepak bola offline untuk Windows.",
     "untitled_project": "Pertandingan Tanpa Judul"
   },
   "menus": {
@@ -33,7 +33,12 @@
     "view_fullscreen": "Layar Penuh",
     "help": "Bantuan",
     "help_docs": "Spesifikasi",
-    "help_about": "Tentang Replaylark"
+    "help_about": "Tentang Replaylark",
+    "view_coding_board": "Panel Papan Tagging",
+    "view_clip_manager": "Panel Daftar Klip",
+    "tools": "Alat",
+    "help_shortcuts": "Pintasan Keyboard",
+    "help_diagnostics": "Diagnostik Sistem"
   },
   "workspaces": {
     "tagging": "Studio Tagging",
@@ -69,7 +74,7 @@
   },
   "settings": {
     "title": "PENGATURAN STUDIO",
-    "footer_reset_tab": "Reset Tab",
+    "footer_reset_tab": "Reset Tab Ini",
     "footer_save": "Simpan Pengaturan",
     "tabs": {
       "01_general": "01 Umum & Bahasa",
@@ -81,7 +86,7 @@
       "nav_01": "01 Tampilan",
       "nav_02": "02 Bahasa & Wilayah",
       "nav_03": "03 Video & Perangkat Keras",
-      "nav_04": "04 Visi & Pelacakan",
+      "nav_04": "Visi & Pelacakan",
       "nav_05": "05 Pintasan & Papan",
       "nav_06": "06 Penyimpanan & Layar Ganda",
       "nav_07": "07 Diagnostik",
@@ -97,10 +102,11 @@
       "ui_language": "Bahasa Antarmuka",
       "report_language": "Bahasa Laporan Default",
       "single_instance": "Pertahankan Satu Instans",
-      "all_languages": "Semua 13 Bahasa LTR",
+      "all_languages": "Semua Bahasa (13)",
       "measurement_units": "Satuan Pengukuran",
       "unit_metric": "Metrik (meter, km/jam)",
-      "unit_imperial": "Imperial (yard, mph)"
+      "unit_imperial": "Imperial (yard, mph)",
+      "units_preview": "Pratinjau"
     },
     "appearance": {
       "theme": "Tema",
@@ -108,7 +114,7 @@
       "theme_light": "Daylight Paper",
       "theme_system": "Sistem",
       "accent": "Warna Aksen",
-      "accent_indigo": "Indigo",
+      "accent_indigo": "Nila",
       "accent_orange": "Oranye",
       "accent_green": "Hijau",
       "accent_red": "Merah",
@@ -116,7 +122,12 @@
       "ui_scale": "Skala UI",
       "density_scale": "Kepadatan & Skala Font",
       "density_compact": "Ringkas",
-      "density_comfortable": "Nyaman"
+      "density_comfortable": "Nyaman",
+      "theme_dark_sub": "Gelap Standar",
+      "theme_light_sub": "Terang Netral",
+      "theme_system_title": "Ikuti Sistem",
+      "theme_system_sub": "Menyesuaikan Tema Windows",
+      "accent_brand_default": "Warna Bawaan"
     },
     "hardware": {
       "section_title": "Dekode Video, Enkode & Anggaran Buffer",
@@ -124,9 +135,23 @@
       "tier_override": "Override Tier Perangkat Keras",
       "decode_backend": "Backend Dekode",
       "encode_backend": "Backend Enkode",
-      "ring_buffer_frames": "Ring Buffer Frame (16-24)",
+      "ring_buffer_frames": "Buffer Bingkai Video (12-32)",
       "proxy_section_title": "Kebijakan Auto-Proxy 720p Cerdas",
-      "proxy_policy": "Kebijakan Auto-Proxy 720p"
+      "proxy_policy": "Kebijakan Auto-Proxy 720p",
+      "tier_auto": "Otomatis",
+      "tier_0": "Tier 0 (Hemat / CPU)",
+      "tier_1": "Tier 1 (Menengah)",
+      "tier_2": "Tier 2 (Performa Tinggi)",
+      "dec_auto": "Otomatis (D3D11VA -> DXVA2 -> CPU)",
+      "dec_sw": "Perangkat Lunak (CPU)",
+      "enc_auto": "Otomatis (NVENC -> AMF -> QSV -> CPU)",
+      "enc_sw": "OpenH264 (CPU)",
+      "proxy_never": "Tidak Pernah (Video Asli Saja)",
+      "proxy_recommended": ">1080p / 60fps / HEVC / Tier 0 (Disarankan)",
+      "proxy_always": "Selalu Buat Proxy 720p",
+      "recommended_note": "Disarankan untuk Tier terdeteksi",
+      "advanced_section": "Pengaturan Lanjutan",
+      "frames_unit": "bingkai"
     },
     "media": {
       "storage_section_title": "Lokasi Penyimpanan & Anggaran Cache Disk",
@@ -134,10 +159,19 @@
       "proxy_threshold": "Ambang Pemicu Proxy",
       "cache_path": "Folder Cache",
       "clear_cache": "Bersihkan Cache",
-      "clear_proxy_cache": "Bersihkan Cache Proxy"
+      "clear_proxy_cache": "Bersihkan Cache Proxy",
+      "storage_mode_portable": "Mode Penyimpanan: Portabel",
+      "storage_mode_appdata": "Mode Penyimpanan: AppData Lokal",
+      "data_dir": "Folder Data",
+      "cache_dir": "Folder Cache",
+      "logs_dir": "Folder Log",
+      "disk_cache_usage": "Penggunaan Cache Disk",
+      "max_cache_budget": "Batas Maksimum Cache (GB)",
+      "cleared_cache_prefix": "Berhasil membersihkan",
+      "cleared_cache_suffix": "MB dari cache proxy/thumbnail."
     },
     "tracking": {
-      "title": "04 Visi & Pelacakan",
+      "title": "Visi & Pelacakan",
       "default_tracker": "Pelacak Pemain Default",
       "tracker_csrt": "Klasik CSRT (Akurat, 0 VRAM)",
       "tracker_kcf": "Klasik KCF (Ultra-Cepat 2015, 0 VRAM)",
@@ -158,13 +192,29 @@
       "unload_ai_models": "Lepas Model AI (Bebaskan VRAM)",
       "unload_ai_done": "Model AI dilepas dan VRAM dibebaskan.",
       "import_onnx_success": "Model ONNX berhasil diimpor ke ./models/",
-      "import_onnx_failed": "Gagal mengimpor model ONNX"
+      "import_onnx_failed": "Gagal mengimpor model ONNX",
+      "active_classical_note": "Aktif: Jalur klasik OpenCV CPU 0 MB VRAM (aman untuk perangkat keluaran 2015).",
+      "active_onnx_note": "ONNX DirectML + ByteTrack opsional - otomatis kembali ke KCF Klasik (0 VRAM) jika berkas model belum terpasang.",
+      "model_yolo_title": "Deteksi Pemain & Bola (AI)",
+      "model_yolo_desc": "Deteksi multi-pemain dan bola otomatis untuk pelacakan ByteTrack",
+      "model_pitch_title": "Deteksi Titik Lapangan (AI)",
+      "model_pitch_desc": "Inisialisasi homografi garis lapangan otomatis dari satu bingkai",
+      "detected_tier_label": "Tier Terdeteksi"
     },
     "shortcuts": {
       "coding_board": "Coding Board Aktif",
       "storage_mode": "Mode Penyimpanan",
       "open_logs": "Buka Folder Log",
-      "reset_defaults": "Kembalikan ke Default"
+      "reset_defaults": "Kembalikan ke Default",
+      "col_action": "Aksi",
+      "col_key": "Tombol",
+      "col_event": "Kejadian",
+      "col_phase": "Fase",
+      "col_hotkey": "Pintasan",
+      "col_bind": "Atur",
+      "board_unavailable": "Papan tagging tidak tersedia.",
+      "hotkeys_reset_done": "Pintasan dikembalikan ke pengaturan awal.",
+      "board_loaded_suffix": "berhasil dimuat."
     },
     "diagnostics": {
       "title": "Diagnostik Runtime",
@@ -177,7 +227,11 @@
       "active_decoder": "Dekoder Aktif",
       "runtime_mode": "Mode Penyimpanan",
       "portable": "Portabel",
-      "appdata": "AppData"
+      "appdata": "AppData",
+      "col_metric": "Metrik",
+      "col_value": "Nilai",
+      "copy_diagnostics": "Salin Diagnostik",
+      "copied_toast": "Diagnostik sistem disalin ke clipboard"
     }
   },
   "tagging": {
@@ -337,7 +391,7 @@
     "track_player": "Lacak Pemain Terpilih",
     "auto_track_all_ai": "Lacak Semua Pemain Otomatis (AI)",
     "ai_model_missing_prompt": "Model AI opsional (yolo11n_football.onnx) belum terpasang. Pelacakan klasik 0-VRAM tetap aktif.",
-    "open_vision_settings": "Buka Pengaturan -> 04 Visi & Pelacakan",
+    "open_vision_settings": "Buka Pengaturan -> Visi & Pelacakan",
     "show_ai_boxes": "Tampilkan Kotak Pemain AI",
     "click_ai_box_hint": "Klik kotak pemain mana pun di kanvas untuk menempelkan alat aktif.",
     "ai_track_complete": "Pelacakan multi-pemain AI selesai",
@@ -432,7 +486,13 @@
     "active_toast": "Presenter Layar Ganda aktif (Esc untuk tutup)",
     "closed_toast": "Presenter Layar Ganda ditutup",
     "single_monitor_hint": "Hanya 1 monitor terdeteksi - dibuka di jendela pratinjau mengambang",
-    "hot_unplug_toast": "Layar eksternal terputus - jendela presenter ditutup dengan aman"
+    "hot_unplug_toast": "Layar eksternal terputus - jendela presenter ditutup dengan aman",
+    "close_window": "Tutup Jendela Presentasi",
+    "active_badge": "Aktif",
+    "esc_hint": "ESC untuk tutup",
+    "tooltip_open": "Buka Layar Ganda pada monitor kedua (F11)",
+    "tooltip_active": "Layar Ganda aktif - klik untuk menutup (F11 / ESC)",
+    "monitor_index_label": "Indeks Monitor Layar Ganda"
   },
   "board2d": {
     "squad_tools_title": "Skuad & Alat",
@@ -594,5 +654,54 @@
     "jump_forward_5s": "Maju 5 dtk",
     "audio": "Audio",
     "muted": "Bisu"
+  },
+  "about": {
+    "title": "Tentang Replaylark",
+    "shortcuts_heading": "Pintasan Utama:",
+    "shortcut_space": "Space          Putar / Jeda video atau animasi",
+    "shortcut_arrows": "Left / Right   Langkah 1 frame mundur / maju",
+    "shortcut_undo_redo": "Ctrl+Z / Y     Urungkan / Ulangi global",
+    "shortcut_save": "Ctrl+S         Simpan proyek & pengaturan",
+    "shortcut_dual": "F11 / ESC      Buka / Tutup Layar Ganda"
+  },
+  "tooltips": {
+    "no_active_project": "Tidak ada proyek yang sedang terbuka",
+    "import_video_or_project": "Impor video atau buka proyek terlebih dahulu",
+    "import_video_first": "Impor video terlebih dahulu",
+    "add_clip_to_timeline": "Tambahkan minimal satu klip ke timeline terlebih dahulu",
+    "import_video_or_clip": "Impor video atau tambahkan klip ke timeline terlebih dahulu",
+    "nothing_to_undo": "Tidak ada aksi untuk dibatalkan",
+    "nothing_to_redo": "Tidak ada aksi untuk diulangi",
+    "fill_project_title_video": "Isi judul proyek dan pilih berkas video terlebih dahulu",
+    "select_clip_first": "Pilih minimal satu klip terlebih dahulu",
+    "no_clips_to_sort": "Belum ada klip untuk diurutkan",
+    "clear_search": "Hapus kata kunci pencarian",
+    "no_visible_clips": "Tidak ada klip yang tampil",
+    "no_selected_clips": "Belum ada klip yang dipilih",
+    "mark_positive": "Tandai Positif",
+    "mark_negative": "Tandai Negatif",
+    "mark_neutral": "Tandai Netral",
+    "send_single_to_timeline": "+ Kirim ke Timeline",
+    "delete_clip": "Hapus Klip",
+    "already_at_top": "Sudah berada di posisi paling atas",
+    "already_at_bottom": "Sudah berada di posisi paling bawah",
+    "select_preset_first": "Pilih preset tersimpan terlebih dahulu",
+    "enable_tracking_first": "Aktifkan pelacakan pemain terlebih dahulu",
+    "min_one_board": "Minimal harus ada 1 papan taktik",
+    "min_one_step": "Minimal harus ada 1 langkah pada papan taktik",
+    "no_logo_selected": "Belum ada logo klub yang dipilih",
+    "no_report_items": "Belum ada item laporan",
+    "first_page": "Sudah di halaman pertama",
+    "last_page": "Sudah di halaman terakhir",
+    "select_timeline_clip": "Pilih klip di timeline atau arahkan playhead ke klip",
+    "delete_selected_strip": "Hapus klip terpilih (Del)",
+    "timeline_empty": "Timeline masih kosong",
+    "zoom_out": "Perkecil zoom timeline",
+    "zoom_in": "Perbesar zoom timeline",
+    "zoom_fit": "Sesuaikan zoom ke seluruh durasi",
+    "loop_on": "Loop aktif (klik untuk mematikan)",
+    "loop_off": "Ulangi pemutaran (Loop)",
+    "no_audio_track": "Video ini tidak memiliki trek audio",
+    "no_calib_points": "Belum ada titik kalibrasi untuk dihapus"
   }
 }

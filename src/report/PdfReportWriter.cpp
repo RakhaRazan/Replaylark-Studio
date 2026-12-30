@@ -710,8 +710,14 @@ Result<PdfExportResult> PdfReportWriter::generatePdf(
         drawText(page, font_bold, 28.0f, kMarginPt, cursor_y, title, theme.ink_primary, utf8_supported);
         cursor_y -= 34.0f;
 
-        // Matchup subtitle (Home vs Away)
-        const std::string matchup = model.match.home_team + " vs " + model.match.away_team;
+        // Matchup subtitle (localized fallback when team names are unset or default)
+        const std::string home_lbl = (model.match.home_team.empty() || model.match.home_team == "Home")
+            ? i18n.tr("report.home_team")
+            : model.match.home_team;
+        const std::string away_lbl = (model.match.away_team.empty() || model.match.away_team == "Away")
+            ? i18n.tr("report.away_team")
+            : model.match.away_team;
+        const std::string matchup = home_lbl + " vs " + away_lbl;
         drawText(page, font_bold, 16.0f, kMarginPt, cursor_y, matchup, theme.accent, utf8_supported);
         cursor_y -= 24.0f;
 

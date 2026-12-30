@@ -134,7 +134,7 @@ void InspectorPanel::render(
         }
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !can_del_preset) {
-            ImGui::SetTooltip("Pilih preset tersimpan terlebih dahulu");
+            ImGui::SetTooltip("%s", i18n.tr("tooltips.select_preset_first").c_str());
         }
 
         if (show_save_preset_input_) {
@@ -318,7 +318,7 @@ void InspectorPanel::render(
                 popAccentBtn();
                 ImGui::EndDisabled();
                 if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !tracking_state.has_video) {
-                    ImGui::SetTooltip("Impor video terlebih dahulu untuk pelacakan pemain");
+                    ImGui::SetTooltip("%s", i18n.tr("tooltips.import_video_first").c_str());
                 }
             }
 
@@ -331,7 +331,7 @@ void InspectorPanel::render(
             }
             ImGui::EndDisabled();
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !has_track_link) {
-                ImGui::SetTooltip("Aktifkan pelacakan pemain terlebih dahulu");
+                ImGui::SetTooltip("%s", i18n.tr("tooltips.enable_tracking_first").c_str());
             }
 
             bool manual_mode = obj->linked_entity_id.empty();
@@ -436,7 +436,7 @@ void InspectorPanel::render(
         }
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !tracking_state.has_video) {
-            ImGui::SetTooltip("Impor video terlebih dahulu untuk mengambil sampel warna rumput");
+            ImGui::SetTooltip("%s", i18n.tr("tooltips.import_video_first").c_str());
         }
         ImGui::SetNextItemWidth(-1.0f);
         modified |= ImGui::SliderFloat((i18n.tr("telestration.turf_hue_min") + "##THMin").c_str(), &tp.h_min, 0.0f, 180.0f, "%.0f");

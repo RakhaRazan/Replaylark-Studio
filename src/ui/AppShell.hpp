@@ -203,9 +203,9 @@ private:
     // New Match Project modal + async PacketIndex creation
     bool new_project_modal_open_ = false;
     bool new_project_popup_req_ = false;
-    char np_title_buf_[128] = "Match Analysis";
-    char np_home_buf_[64] = "Home";
-    char np_away_buf_[64] = "Away";
+    char np_title_buf_[128] = "";
+    char np_home_buf_[64] = "";
+    char np_away_buf_[64] = "";
     char np_date_buf_[32] = "2026-01-01";
     std::filesystem::path np_video_path_;
     int np_board_idx_ = 0; // 0 = Pro_Tactical.json, 1 = Simple_Youth.json

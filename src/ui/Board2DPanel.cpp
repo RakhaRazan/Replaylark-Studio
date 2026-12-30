@@ -668,7 +668,7 @@ void Board2DPanel::renderLeftSquadPanel(
     }
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && single_doc) {
-        ImGui::SetTooltip("Minimal harus ada 1 papan taktik");
+        ImGui::SetTooltip("%s", i18n.tr("tooltips.min_one_board").c_str());
     }
 
     // Document Name Input
@@ -1499,7 +1499,7 @@ void Board2DPanel::renderBottomKeyframeStrip(
     }
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && single_step) {
-        ImGui::SetTooltip("Minimal harus ada 1 langkah pada papan taktik");
+        ImGui::SetTooltip("%s", i18n.tr("tooltips.min_one_step").c_str());
     }
 
     // Right-aligned Export PNG / Export MP4 / Primary Accent Insert into Video Timeline

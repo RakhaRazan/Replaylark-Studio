@@ -14,7 +14,7 @@ struct StudioSettings {
 
     // 01 General & Language
     std::string ui_language = "id";
-    std::string report_language = "en";
+    std::string report_language = "id";
     std::string unit_system = "metric";
     bool single_instance = true;
     std::string last_project_rel;
@@ -39,7 +39,7 @@ struct StudioSettings {
     std::string cache_dir_rel = "./data/cache/";
     double max_cache_gb = 10.0;
 
-    // 04 Vision & Tracking
+    // Vision & Tracking
     std::string default_backend = "classical_opencv";
     std::string default_tracker_algo = "classical_kcf"; // "classical_csrt" | "classical_kcf" | "directml_onnx"
     std::string default_pitch_blueprint = "fifa_105x68"; // "fifa_105x68" | "futsal_40x20"

@@ -49,6 +49,7 @@ private:
     void renderTab03Hardware(
         const ThemeManager& theme,
         StudioSettings& s,
+        const LocalizationManager& i18n,
         const HardwareCapabilities& hw,
         const std::function<void()>& on_hardware_settings_changed
     );

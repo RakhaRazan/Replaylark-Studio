@@ -420,7 +420,7 @@ void ClipListPanel::render(
     }
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && sel_count == 0) {
-        ImGui::SetTooltip("Pilih minimal satu klip terlebih dahulu");
+        ImGui::SetTooltip("%s", i18n.tr("tooltips.select_clip_first").c_str());
     }
 }
 
@@ -490,7 +490,7 @@ void ClipListPanel::renderFilterHeader(
     }
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && no_clips) {
-        ImGui::SetTooltip("Belum ada klip untuk diurutkan");
+        ImGui::SetTooltip("%s", i18n.tr("tooltips.no_clips_to_sort").c_str());
     }
 
     // 3. Compact search input + inline clear button + live visible count.
@@ -509,7 +509,7 @@ void ClipListPanel::renderFilterHeader(
             search_buf_[0] = '\0';
         }
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("Hapus kata kunci pencarian");
+            ImGui::SetTooltip("%s", i18n.tr("tooltips.clear_search").c_str());
         }
     }
 
@@ -607,7 +607,7 @@ void ClipListPanel::renderFilterHeader(
     }
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && visible_clips.empty()) {
-        ImGui::SetTooltip("Tidak ada klip yang tampil");
+        ImGui::SetTooltip("%s", i18n.tr("tooltips.no_visible_clips").c_str());
     }
     ImGui::SameLine(0.0f, m.sp_8);
     const size_t selected_sz = clip_manager.selectedClipIds().size();
@@ -617,7 +617,7 @@ void ClipListPanel::renderFilterHeader(
     }
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && selected_sz == 0) {
-        ImGui::SetTooltip("Belum ada klip yang dipilih");
+        ImGui::SetTooltip("%s", i18n.tr("tooltips.no_selected_clips").c_str());
     }
     ImGui::SameLine(0.0f, m.sp_8);
     ImGui::PushFont(theme.fontCaption());
@@ -715,28 +715,28 @@ void ClipListPanel::renderClipRow(
         }
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !has_video) {
-            ImGui::SetTooltip("Impor video terlebih dahulu");
+            ImGui::SetTooltip("%s", i18n.tr("tooltips.import_video_first").c_str());
         }
-        if (ImGui::MenuItem("+ Kirim ke Timeline / Editor")) {
+        if (ImGui::MenuItem(i18n.tr("tooltips.send_single_to_timeline").c_str())) {
             if (callbacks.on_send_single_clip_to_editor) {
                 callbacks.on_send_single_clip_to_editor(clip);
             }
         }
         ImGui::Separator();
-        if (ImGui::MenuItem("Tandai Positif (+)")) {
+        if (ImGui::MenuItem(i18n.tr("tooltips.mark_positive").c_str())) {
             (void)clip_manager.setClipFlag(clip.id, SentimentFlag::Positive);
             if (callbacks.on_toast) callbacks.on_toast("Klip ditandai Positif", true);
         }
-        if (ImGui::MenuItem("Tandai Negatif (-)")) {
+        if (ImGui::MenuItem(i18n.tr("tooltips.mark_negative").c_str())) {
             (void)clip_manager.setClipFlag(clip.id, SentimentFlag::Negative);
             if (callbacks.on_toast) callbacks.on_toast("Klip ditandai Negatif", true);
         }
-        if (ImGui::MenuItem("Tandai Netral")) {
+        if (ImGui::MenuItem(i18n.tr("tooltips.mark_neutral").c_str())) {
             (void)clip_manager.setClipFlag(clip.id, SentimentFlag::Neutral);
             if (callbacks.on_toast) callbacks.on_toast("Sentimen klip direset ke Netral", true);
         }
         ImGui::Separator();
-        if (ImGui::MenuItem("Hapus Klip")) {
+        if (ImGui::MenuItem(i18n.tr("tooltips.delete_clip").c_str())) {
             const std::string lbl = clip.label;
             if (clip_manager.deleteClip(clip.id).ok() && callbacks.on_toast) {
                 callbacks.on_toast("Klip '" + lbl + "' dihapus", true);
@@ -821,7 +821,7 @@ void ClipListPanel::renderClipRow(
     }
     ImGui::PopStyleColor(2);
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Tandai Positif");
+        ImGui::SetTooltip("%s", i18n.tr("tooltips.mark_positive").c_str());
     }
 
     ImGui::SameLine(0.0f, 3.0f);
@@ -836,7 +836,7 @@ void ClipListPanel::renderClipRow(
     }
     ImGui::PopStyleColor(2);
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Tandai Negatif");
+        ImGui::SetTooltip("%s", i18n.tr("tooltips.mark_negative").c_str());
     }
 
     ImGui::SameLine(0.0f, 3.0f);
@@ -850,7 +850,7 @@ void ClipListPanel::renderClipRow(
     }
     ImGui::PopStyleColor(3);
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("+ Kirim ke Timeline / Buka di Editor");
+        ImGui::SetTooltip("%s", i18n.tr("tooltips.send_single_to_timeline").c_str());
     }
 
     // Advance cursor cleanly below the custom row.
@@ -923,7 +923,7 @@ void ClipListPanel::renderQuickTrimmer(
         }
     }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !has_video) {
-        ImGui::SetTooltip("Impor video terlebih dahulu");
+        ImGui::SetTooltip("%s", i18n.tr("tooltips.import_video_first").c_str());
     }
     ImGui::SameLine();
     if (ImGui::SmallButton((i18n.tr("tagging.set_out") + "##tr_set_out").c_str())) {
@@ -937,7 +937,7 @@ void ClipListPanel::renderQuickTrimmer(
         }
     }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !has_video) {
-        ImGui::SetTooltip("Impor video terlebih dahulu");
+        ImGui::SetTooltip("%s", i18n.tr("tooltips.import_video_first").c_str());
     }
     ImGui::SameLine();
     const bool playing_this = clip_playback_active_ && (playback_clip_id_ == clip.id);
@@ -955,7 +955,7 @@ void ClipListPanel::renderQuickTrimmer(
         }
     }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !has_video) {
-        ImGui::SetTooltip("Impor video terlebih dahulu");
+        ImGui::SetTooltip("%s", i18n.tr("tooltips.import_video_first").c_str());
     }
     ImGui::SameLine();
     ImGui::Checkbox((i18n.tr("tagging.loop_clip") + "##tr_loop").c_str(), &loop_clip_);
@@ -1008,7 +1008,7 @@ void ClipListPanel::renderQuickTrimmer(
     if (ImGui::SmallButton("+1s##out_p1s")) nudgeOut(1000);
 
     // 1-click focused clip actions: + Kirim ke Timeline & Hapus Klip.
-    if (ImGui::SmallButton("+ Kirim ke Timeline##tr_send_one")) {
+    if (ImGui::SmallButton((i18n.tr("tooltips.send_single_to_timeline") + "##tr_send_one").c_str())) {
         if (callbacks.on_send_single_clip_to_editor) {
             callbacks.on_send_single_clip_to_editor(clip);
         }
@@ -1016,7 +1016,7 @@ void ClipListPanel::renderQuickTrimmer(
     ImGui::SameLine();
     ImGui::PushStyleColor(ImGuiCol_Button, pal.negative);
     ImGui::PushStyleColor(ImGuiCol_Text, pal.accent_text);
-    if (ImGui::SmallButton("Hapus Klip##tr_del_clip")) {
+    if (ImGui::SmallButton((i18n.tr("tooltips.delete_clip") + "##tr_del_clip").c_str())) {
         const std::string del_label = clip.label;
         if (clip_manager.deleteClip(clip.id).ok() && callbacks.on_toast) {
             callbacks.on_toast("Klip '" + del_label + "' dihapus", true);

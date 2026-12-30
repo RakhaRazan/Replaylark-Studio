@@ -358,7 +358,7 @@ void CodingBoardPanel::renderTaggingGrid(
                     b.label.c_str(),
                     static_cast<double>(elapsed_ms) / 1000.0
                 );
-                if (ImGui::SmallButton("Selesai##cb_rec_finish")) {
+                if (ImGui::SmallButton((i18n.tr("tagging.done_editing") + "##cb_rec_finish").c_str())) {
                     (void)triggerButton(
                         board,
                         clip_manager,
@@ -370,7 +370,7 @@ void CodingBoardPanel::renderTaggingGrid(
                     );
                 }
                 ImGui::SameLine(0.0f, 6.0f);
-                if (ImGui::SmallButton("Batal##cb_rec_cancel")) {
+                if (ImGui::SmallButton((i18n.tr("common.cancel") + "##cb_rec_cancel").c_str())) {
                     board.cancelAllPendingClips();
                     if (callbacks.on_toast) {
                         callbacks.on_toast("Perekaman tag dibatalkan", false);
@@ -456,7 +456,7 @@ void CodingBoardPanel::renderTaggingGrid(
 
                 if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
                     if (!has_video) {
-                        ImGui::SetTooltip("Impor video terlebih dahulu untuk menandai momen");
+                        ImGui::SetTooltip("%s", i18n.tr("tooltips.import_video_first").c_str());
                     } else {
                         const std::string hk_tip = hotkey_router.effectiveHotkeyForButton(btn);
                         ImGui::SetTooltip(
@@ -769,7 +769,7 @@ void CodingBoardPanel::renderBoardEditor(
                 }
                 ImGui::EndDisabled();
                 if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && idx == 0) {
-                    ImGui::SetTooltip("Tombol sudah berada di posisi paling atas");
+                    ImGui::SetTooltip("%s", i18n.tr("tooltips.already_at_top").c_str());
                 }
                 ImGui::SameLine();
                 const bool is_last = (idx + 1 >= ids.size());
@@ -785,7 +785,7 @@ void CodingBoardPanel::renderBoardEditor(
                 }
                 ImGui::EndDisabled();
                 if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && is_last) {
-                    ImGui::SetTooltip("Tombol sudah berada di posisi paling bawah");
+                    ImGui::SetTooltip("%s", i18n.tr("tooltips.already_at_bottom").c_str());
                 }
                 ImGui::SameLine();
                 ImGui::PushStyleColor(ImGuiCol_Button, pal.negative);
