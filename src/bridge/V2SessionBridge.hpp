@@ -1,5 +1,7 @@
 #pragma once
 
+#include "board2d/BoardDocument.hpp"
+#include "board2d/BoardExporter.hpp"
 #include "bridge/RpcDispatcher.hpp"
 #include "core/CommandStack.hpp"
 #include "core/HardwareCapabilities.hpp"
@@ -124,6 +126,15 @@ private:
     nlohmann::json timelineSequenceToJsonLocked() const;
     void syncSequenceModelFromDbLocked();
     void syncSequenceBroadcastVisualsLocked();
+    void syncBoard2dFromDbLocked();
+    void persistActiveBoard2dLocked();
+    nlohmann::json board2dDocumentToJsonLocked(const board2d::BoardDocument& doc) const;
+    nlohmann::json board2dStateToJsonLocked() const;
+    void commitBoard2dMutationLocked(
+        const std::string& label,
+        board2d::BoardDocument before_state,
+        const std::string& coalesce_key = ""
+    );
     void pushSceneUndoSnapshotLocked(const std::string& coalesce_key = "");
     void restoreSceneSnapshotLocked(const nlohmann::json& snap);
     nlohmann::json captureSceneSnapshotLocked() const;
@@ -228,6 +239,16 @@ private:
     render::ExportJobQueue export_queue_;
     std::atomic<bool> export_poll_stop_{false};
     std::jthread export_poll_thread_;
+
+    // Phase 4A 2D Animated Tactical Board state, undo/redo, and background export thread.
+    std::vector<board2d::BoardDocument> board2d_docs_;
+    size_t board2d_active_doc_idx_ = 0;
+    size_t board2d_active_step_idx_ = 0;
+    CommandStack board2d_cmd_stack_;
+    std::string board2d_last_coalesce_key_;
+    std::vector<nlohmann::json> report_snapshot_queue_;
+    std::atomic<bool> board2d_export_running_{false};
+    std::jthread board2d_export_thread_;
 };
 
 } // namespace replaylark::bridge

@@ -184,14 +184,52 @@ int runHeadlessBridgeSelfTest(
                              tl_trans_resp.value("ok", false) &&
                              tl_trans_resp["result"]["transition"].value("type", std::string{}) == "crossfade";
 
-    // 9. Verify METHOD_NOT_FOUND error handling
+    // 9. Verify Phase 4A board2d.getState, createDocument -> duplicateDocument -> deleteDocument (min-1 guard), applyFormation
+    const auto b2d_get = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":19,"method":"board2d.getState","params":{}})")
+    );
+    const auto b2d_create = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":20,"method":"board2d.createDocument","params":{"titlePrefix":"Play"}})")
+    );
+    const auto b2d_dup = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":21,"method":"board2d.duplicateDocument","params":{}})")
+    );
+    const auto b2d_del1 = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":22,"method":"board2d.deleteDocument","params":{}})")
+    );
+    const auto b2d_del2 = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":23,"method":"board2d.deleteDocument","params":{}})")
+    );
+    const auto b2d_del_refused = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":24,"method":"board2d.deleteDocument","params":{}})")
+    );
+    const auto b2d_form = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":25,"method":"board2d.applyFormation","params":{"team":"home","preset":"4-3-3"}})")
+    );
+    const bool board2d_ok =
+        b2d_get.value("ok", false) &&
+        b2d_get["result"]["boards"].size() == 1 &&
+        b2d_create.value("ok", false) &&
+        b2d_create["result"]["boards"].size() == 2 &&
+        b2d_dup.value("ok", false) &&
+        b2d_dup["result"]["boards"].size() == 3 &&
+        b2d_del1.value("ok", false) &&
+        b2d_del1["result"]["boards"].size() == 2 &&
+        b2d_del2.value("ok", false) &&
+        b2d_del2["result"]["boards"].size() == 1 &&
+        !b2d_del_refused.value("ok", true) &&
+        b2d_del_refused["error"].value("code", std::string{}) == "MIN_BOARDS_REQUIRED" &&
+        b2d_form.value("ok", false) &&
+        b2d_form["result"]["activeBoard"]["steps"][0]["tokens"].size() >= 11;
+
+    // 10. Verify METHOD_NOT_FOUND error handling
     const auto err_resp = nlohmann::json::parse(
-        rpc.dispatchJson(R"({"id":19,"method":"nonexistent.method","params":{}})")
+        rpc.dispatchJson(R"({"id":26,"method":"nonexistent.method","params":{}})")
     );
     const bool err_ok = !err_resp.value("ok", true) &&
                         err_resp["error"].value("code", std::string{}) == "METHOD_NOT_FOUND";
 
-    // 10. Verify --force-child-hwnd fallback selection logic explicitly
+    // 11. Verify --force-child-hwnd fallback selection logic explicitly
     V2HostConfig fallback_cfg = config;
     fallback_cfg.force_child_hwnd = true;
     const CompositionMode fallback_mode = V2HostWindow::selectCompositionMode(hw_caps, fallback_cfg);
@@ -206,7 +244,7 @@ int runHeadlessBridgeSelfTest(
 
     const bool all_ok = wv2_present && ping_ok && boot_ok && reset_lang_ok &&
                         viewport_ok && diag_ok && qtest_ok && tagging_ok && playback_ok &&
-                        editor_ok && timeline_ok && err_ok && fallback_ok;
+                        editor_ok && timeline_ok && board2d_ok && err_ok && fallback_ok;
     const auto total_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - t_start
     ).count();
@@ -235,6 +273,7 @@ int runHeadlessBridgeSelfTest(
                 {"playback_rate_and_volume", playback_ok},
                 {"editor_telestration_magnifier_dimming_branding", editor_ok},
                 {"timeline_sequence_ducking_transition", timeline_ok},
+                {"board2d_crud_guard_and_formation", board2d_ok},
                 {"method_not_found", err_ok}
             }}
         }}

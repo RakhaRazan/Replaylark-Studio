@@ -9,9 +9,10 @@ import { TaggingWorkspace } from "./features/tagging/TaggingWorkspace";
 import { I18nProvider } from "./i18n/useI18n";
 import { useAppStore } from "./stores/appStore";
 
-// Lazy-loaded heavy modals & Editor workspace (code-split chunks in ui-web/dist/assets/)
+// Lazy-loaded heavy modals & Editor/Tactics workspaces (code-split chunks in ui-web/dist/assets/)
 const SettingsModal = lazy(() => import("./components/SettingsModal"));
 const EditorWorkspace = lazy(() => import("./features/editor/EditorWorkspace"));
+const TacticsWorkspace = lazy(() => import("./features/tactics/TacticsWorkspace"));
 
 export function App() {
   const store = useAppStore();
@@ -182,13 +183,18 @@ export function App() {
               onPushToast={store.pushToast}
             />
           </Suspense>
+        ) : store.workspace === "board2d" ? (
+          <Suspense fallback={null}>
+            <TacticsWorkspace
+              projectId={store.activeProject.id}
+              onPushToast={store.pushToast}
+            />
+          </Suspense>
         ) : (
-          /* Non-video workspaces (Tactics / Report) hide GL cutout cleanly */
+          /* Non-video workspace (Report) hides GL cutout cleanly */
           <main className="rl-canvas flex flex-1 flex-col items-center justify-center p-8 text-center">
             <h2 className="text-lg font-bold">
-              {store.workspace === "board2d"
-                ? "2D Tactical Board Workspace"
-                : "PDF Tactical Report Studio"}
+              PDF Tactical Report Studio
             </h2>
             <p
               className="mt-1 max-w-md text-xs"

@@ -149,6 +149,17 @@ export default function EditorWorkspace({
 
   useEffect(() => {
     void refreshScene();
+    const unsubTimeline = rpcBridge.subscribeTelemetry<TimelineSequencePayload>(
+      "timeline.changed",
+      (seq) => {
+        if (seq && Array.isArray(seq.tracks)) {
+          setSequence(seq);
+        }
+      }
+    );
+    return () => {
+      unsubTimeline();
+    };
   }, [projectId, refreshScene]);
 
   // Listen to background ClassicalTracker push events

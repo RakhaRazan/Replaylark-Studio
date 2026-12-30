@@ -138,6 +138,11 @@ V2SessionBridge::V2SessionBridge(
         ? "Simple_Youth.json"
         : "Pro_Tactical.json";
     (void)coding_board_.loadBuiltInTemplate(boards_dir, preset);
+    board2d::BoardDocument::ensureValidDocumentList(
+        board2d_docs_,
+        board2d_active_doc_idx_,
+        board2d_active_step_idx_
+    );
 }
 
 V2SessionBridge::~V2SessionBridge() {
@@ -153,6 +158,9 @@ V2SessionBridge::~V2SessionBridge() {
     export_queue_.cancelActiveJob();
     if (export_poll_thread_.joinable()) {
         export_poll_thread_.join();
+    }
+    if (board2d_export_thread_.joinable()) {
+        board2d_export_thread_.join();
     }
     if (vo_recorder_.isRecording()) {
         (void)vo_recorder_.stopRecording();
@@ -503,6 +511,7 @@ RpcResult V2SessionBridge::openProjectInternal(const std::filesystem::path& db_o
     loadBroadcastVisualsFromDbLocked();
     syncTaggingForActiveProjectLocked();
     syncSequenceModelFromDbLocked();
+    syncBoard2dFromDbLocked();
     settings_mgr_.addRecentProject(summary.project_dir);
     (void)settings_mgr_.save(paths_.settingsPath());
 
@@ -644,6 +653,7 @@ RpcResult V2SessionBridge::openDemo3DInternal() {
     active_project_ = summary;
     syncTaggingForActiveProjectLocked();
     syncSequenceModelFromDbLocked();
+    syncBoard2dFromDbLocked();
     if (host_cb_.load_video) {
         host_cb_.load_video(demo_mp4);
     }
@@ -3412,6 +3422,957 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
             {"outputPath", PortablePaths::wideToUtf8(picked->wstring())}
         });
     });
+
+    // -----------------------------------------------------------------------
+    // board2d.* (Phase 4A: 2D Animated Tactical Board Workspace)
+    // -----------------------------------------------------------------------
+    auto pitchTypeFromV2 = [](const std::string& raw) noexcept -> board2d::PitchMode {
+        if (raw == "half_pitch" || raw == "half") return board2d::PitchMode::HalfPitch;
+        if (raw == "futsal_40x20" || raw == "futsal") return board2d::PitchMode::Futsal;
+        if (raw == "mini_60x40" || raw == "mini" || raw == "mini_soccer") return board2d::PitchMode::MiniSoccer;
+        return board2d::PitchMode::Full11v11;
+    };
+
+    auto applyAnnotationKind = [](board2d::BoardAnnotation& ann, const std::string& kind) {
+        if (kind == "run_arrow") {
+            ann.type = board2d::BoardAnnotationType::ArrowPath;
+            ann.dashed = true;
+        } else if (kind == "zone") {
+            ann.type = board2d::BoardAnnotationType::ZonePolygon;
+            ann.dashed = false;
+        } else if (kind == "formation_line") {
+            ann.type = board2d::BoardAnnotationType::ConnectedLine;
+            ann.dashed = false;
+        } else if (kind == "text_callout") {
+            ann.type = board2d::BoardAnnotationType::TextCallout;
+            ann.dashed = false;
+        } else {
+            ann.type = board2d::BoardAnnotationType::ArrowPath;
+            ann.dashed = false;
+        }
+    };
+
+    dispatcher.registerMethod("board2d.getState", [this](const nlohmann::json&) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        board2d::BoardDocument::ensureValidDocumentList(
+            board2d_docs_,
+            board2d_active_doc_idx_,
+            board2d_active_step_idx_
+        );
+        return RpcResult::success(board2dStateToJsonLocked());
+    });
+
+    dispatcher.registerMethod("board2d.createDocument", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string prefix = params.value("titlePrefix", std::string{"Tactical Play"});
+        ProjectDatabase* db = project_db_.isOpen() ? &project_db_ : nullptr;
+        const auto res = board2d::BoardDocument::createNewInList(board2d_docs_, db, prefix);
+        board2d_active_doc_idx_ = res.active_index;
+        board2d_active_step_idx_ = 0;
+        board2d_last_coalesce_key_.clear();
+        board2d::BoardDocument::ensureValidDocumentList(
+            board2d_docs_,
+            board2d_active_doc_idx_,
+            board2d_active_step_idx_
+        );
+        return RpcResult::success(board2dStateToJsonLocked());
+    });
+
+    dispatcher.registerMethod("board2d.duplicateDocument", [this](const nlohmann::json&) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        board2d::BoardDocument::ensureValidDocumentList(
+            board2d_docs_,
+            board2d_active_doc_idx_,
+            board2d_active_step_idx_
+        );
+        ProjectDatabase* db = project_db_.isOpen() ? &project_db_ : nullptr;
+        const auto res = board2d::BoardDocument::duplicateInList(
+            board2d_docs_,
+            board2d_active_doc_idx_,
+            db,
+            " (Copy)"
+        );
+        board2d_active_doc_idx_ = res.active_index;
+        board2d_active_step_idx_ = 0;
+        board2d_last_coalesce_key_.clear();
+        board2d::BoardDocument::ensureValidDocumentList(
+            board2d_docs_,
+            board2d_active_doc_idx_,
+            board2d_active_step_idx_
+        );
+        return RpcResult::success(board2dStateToJsonLocked());
+    });
+
+    dispatcher.registerMethod("board2d.deleteDocument", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        board2d::BoardDocument::ensureValidDocumentList(
+            board2d_docs_,
+            board2d_active_doc_idx_,
+            board2d_active_step_idx_
+        );
+        if (board2d_docs_.size() <= 1) {
+            return RpcResult::failure(
+                "MIN_BOARDS_REQUIRED",
+                "Cannot delete the last remaining tactical board."
+            );
+        }
+        size_t del_idx = board2d_active_doc_idx_;
+        if (params.contains("index") && params["index"].is_number_integer()) {
+            const int raw = params["index"].get<int>();
+            if (raw >= 0 && static_cast<size_t>(raw) < board2d_docs_.size()) {
+                del_idx = static_cast<size_t>(raw);
+            }
+        }
+        ProjectDatabase* db = project_db_.isOpen() ? &project_db_ : nullptr;
+        const auto res = board2d::BoardDocument::deleteFromList(board2d_docs_, del_idx, db);
+        board2d_active_doc_idx_ = res.active_index;
+        board2d_active_step_idx_ = 0;
+        board2d_last_coalesce_key_.clear();
+        board2d::BoardDocument::ensureValidDocumentList(
+            board2d_docs_,
+            board2d_active_doc_idx_,
+            board2d_active_step_idx_
+        );
+        return RpcResult::success(board2dStateToJsonLocked());
+    });
+
+    dispatcher.registerMethod("board2d.selectDocument", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        board2d::BoardDocument::ensureValidDocumentList(
+            board2d_docs_,
+            board2d_active_doc_idx_,
+            board2d_active_step_idx_
+        );
+        const int idx = params.value("index", static_cast<int>(board2d_active_doc_idx_));
+        if (idx >= 0 && static_cast<size_t>(idx) < board2d_docs_.size()) {
+            board2d_active_doc_idx_ = static_cast<size_t>(idx);
+            board2d_active_step_idx_ = 0;
+            board2d_last_coalesce_key_.clear();
+        }
+        board2d::BoardDocument::ensureValidDocumentList(
+            board2d_docs_,
+            board2d_active_doc_idx_,
+            board2d_active_step_idx_
+        );
+        return RpcResult::success(board2dStateToJsonLocked());
+    });
+
+    dispatcher.registerMethod("board2d.renameDocument", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        board2d::BoardDocument::ensureValidDocumentList(
+            board2d_docs_,
+            board2d_active_doc_idx_,
+            board2d_active_step_idx_
+        );
+        const std::string title = params.value("title", std::string{});
+        if (!title.empty()) {
+            auto before = board2d_docs_[board2d_active_doc_idx_];
+            board2d_docs_[board2d_active_doc_idx_].name = title;
+            commitBoard2dMutationLocked("Rename Board", std::move(before));
+        }
+        return RpcResult::success(board2dStateToJsonLocked());
+    });
+
+    dispatcher.registerMethod("board2d.setPitchConfig", [this, pitchTypeFromV2](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        board2d::BoardDocument::ensureValidDocumentList(
+            board2d_docs_,
+            board2d_active_doc_idx_,
+            board2d_active_step_idx_
+        );
+        auto& doc = board2d_docs_[board2d_active_doc_idx_];
+        auto before = doc;
+        if (params.contains("pitchType") && params["pitchType"].is_string()) {
+            doc.setPitchMode(pitchTypeFromV2(params["pitchType"].get<std::string>()), true);
+        }
+        if (params.contains("orientation") && params["orientation"].is_string()) {
+            doc.orientation = board2d::pitchOrientationFromString(params["orientation"].get<std::string>());
+        }
+        commitBoard2dMutationLocked("Update Pitch Config", std::move(before));
+        return RpcResult::success(board2dStateToJsonLocked());
+    });
+
+    dispatcher.registerMethod("board2d.applyFormation", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        board2d::BoardDocument::ensureValidDocumentList(
+            board2d_docs_,
+            board2d_active_doc_idx_,
+            board2d_active_step_idx_
+        );
+        const std::string team_str = params.value("team", std::string{"home"});
+        const std::string preset = params.value("preset", std::string{"4-3-3"});
+        const board2d::TeamSide side = board2d::teamSideFromString(team_str);
+
+        auto& doc = board2d_docs_[board2d_active_doc_idx_];
+        auto before = doc;
+        doc.applyFormationPreset(side, preset, board2d_active_step_idx_);
+
+        const float min_dist = (doc.pitch_mode == board2d::PitchMode::Futsal)
+            ? 3.2f
+            : (doc.pitch_mode == board2d::PitchMode::MiniSoccer ? 4.2f : 6.0f);
+        board2d::BoardDocument::enforceMinimumTokenSpacing(
+            doc.keyframes[board2d_active_step_idx_],
+            doc.pitchLengthMeters(),
+            doc.pitchWidthMeters(),
+            min_dist
+        );
+
+        commitBoard2dMutationLocked("Apply Formation " + preset, std::move(before));
+        return RpcResult::success(board2dStateToJsonLocked());
+    });
+
+    dispatcher.registerMethod("board2d.addStep", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        board2d::BoardDocument::ensureValidDocumentList(
+            board2d_docs_,
+            board2d_active_doc_idx_,
+            board2d_active_step_idx_
+        );
+        auto& doc = board2d_docs_[board2d_active_doc_idx_];
+        auto before = doc;
+        const int64_t dur = std::clamp<int64_t>(
+            params.value("durationMs", board2d::BoardDocument::kDefaultStepDurationMs),
+            board2d::BoardDocument::kMinStepDurationMs,
+            board2d::BoardDocument::kMaxStepDurationMs
+        );
+        board2d_active_step_idx_ = doc.addKeyframe(dur);
+        commitBoard2dMutationLocked("Add Step", std::move(before));
+        return RpcResult::success(board2dStateToJsonLocked());
+    });
+
+    dispatcher.registerMethod("board2d.duplicateStep", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        board2d::BoardDocument::ensureValidDocumentList(
+            board2d_docs_,
+            board2d_active_doc_idx_,
+            board2d_active_step_idx_
+        );
+        auto& doc = board2d_docs_[board2d_active_doc_idx_];
+        auto before = doc;
+        size_t idx = board2d_active_step_idx_;
+        if (params.contains("stepIndex") && params["stepIndex"].is_number_integer()) {
+            const int raw = params["stepIndex"].get<int>();
+            if (raw >= 0 && static_cast<size_t>(raw) < doc.keyframes.size()) {
+                idx = static_cast<size_t>(raw);
+            }
+        }
+        board2d_active_step_idx_ = doc.duplicateKeyframe(idx);
+        commitBoard2dMutationLocked("Duplicate Step", std::move(before));
+        return RpcResult::success(board2dStateToJsonLocked());
+    });
+
+    dispatcher.registerMethod("board2d.deleteStep", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        board2d::BoardDocument::ensureValidDocumentList(
+            board2d_docs_,
+            board2d_active_doc_idx_,
+            board2d_active_step_idx_
+        );
+        auto& doc = board2d_docs_[board2d_active_doc_idx_];
+        if (doc.keyframes.size() <= 1) {
+            return RpcResult::failure(
+                "MIN_STEPS_REQUIRED",
+                "At least one step must remain in the tactical board."
+            );
+        }
+        auto before = doc;
+        size_t idx = board2d_active_step_idx_;
+        if (params.contains("stepIndex") && params["stepIndex"].is_number_integer()) {
+            const int raw = params["stepIndex"].get<int>();
+            if (raw >= 0 && static_cast<size_t>(raw) < doc.keyframes.size()) {
+                idx = static_cast<size_t>(raw);
+            }
+        }
+        doc.removeKeyframe(idx);
+        if (board2d_active_step_idx_ >= doc.keyframes.size()) {
+            board2d_active_step_idx_ = doc.keyframes.size() - 1;
+        }
+        commitBoard2dMutationLocked("Delete Step", std::move(before));
+        return RpcResult::success(board2dStateToJsonLocked());
+    });
+
+    dispatcher.registerMethod("board2d.selectStep", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        board2d::BoardDocument::ensureValidDocumentList(
+            board2d_docs_,
+            board2d_active_doc_idx_,
+            board2d_active_step_idx_
+        );
+        const auto& doc = board2d_docs_[board2d_active_doc_idx_];
+        const int raw = params.value("stepIndex", static_cast<int>(board2d_active_step_idx_));
+        if (raw >= 0 && static_cast<size_t>(raw) < doc.keyframes.size()) {
+            board2d_active_step_idx_ = static_cast<size_t>(raw);
+        }
+        return RpcResult::success(board2dStateToJsonLocked());
+    });
+
+    dispatcher.registerMethod("board2d.setStepDuration", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        board2d::BoardDocument::ensureValidDocumentList(
+            board2d_docs_,
+            board2d_active_doc_idx_,
+            board2d_active_step_idx_
+        );
+        auto& doc = board2d_docs_[board2d_active_doc_idx_];
+        size_t idx = board2d_active_step_idx_;
+        if (params.contains("stepIndex") && params["stepIndex"].is_number_integer()) {
+            const int raw = params["stepIndex"].get<int>();
+            if (raw >= 0 && static_cast<size_t>(raw) < doc.keyframes.size()) {
+                idx = static_cast<size_t>(raw);
+            }
+        }
+        auto before = doc;
+        const int64_t dur = std::clamp<int64_t>(
+            params.value("durationMs", doc.keyframes[idx].duration_ms),
+            board2d::BoardDocument::kMinStepDurationMs,
+            board2d::BoardDocument::kMaxStepDurationMs
+        );
+        doc.keyframes[idx].duration_ms = dur;
+        commitBoard2dMutationLocked("Set Step Duration", std::move(before));
+        return RpcResult::success(board2dStateToJsonLocked());
+    });
+
+    dispatcher.registerMethod("board2d.addToken", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        board2d::BoardDocument::ensureValidDocumentList(
+            board2d_docs_,
+            board2d_active_doc_idx_,
+            board2d_active_step_idx_
+        );
+        auto& doc = board2d_docs_[board2d_active_doc_idx_];
+        auto before = doc;
+        const board2d::TeamSide side = board2d::teamSideFromString(params.value("team", std::string{"home"}));
+        const float len_m = doc.pitchLengthMeters();
+        const float wid_m = doc.pitchWidthMeters();
+
+        board2d::BoardPlayerToken tok;
+        tok.id = doc.generateUniqueTokenId(side);
+        tok.team = side;
+        if (params.contains("number") && params["number"].is_string()) {
+            tok.num = params["number"].get<std::string>();
+        } else if (params.contains("number") && params["number"].is_number_integer()) {
+            tok.num = std::to_string(params["number"].get<int>());
+        } else {
+            int count = 1;
+            for (const auto& p : doc.keyframes[board2d_active_step_idx_].players) {
+                if (p.team == side) ++count;
+            }
+            tok.num = std::to_string(count);
+        }
+        tok.label = params.value("label", std::string{});
+        tok.x_m = std::clamp(params.value("x", len_m * 0.5f), 0.5f, len_m - 0.5f);
+        tok.y_m = std::clamp(params.value("y", wid_m * 0.5f), 0.5f, wid_m - 0.5f);
+
+        // Add token to active step and propagate cleanly to subsequent steps
+        for (size_t s = board2d_active_step_idx_; s < doc.keyframes.size(); ++s) {
+            doc.keyframes[s].players.push_back(tok);
+        }
+        commitBoard2dMutationLocked("Add Player Token", std::move(before));
+        auto st = board2dStateToJsonLocked();
+        st["createdTokenId"] = tok.id;
+        return RpcResult::success(std::move(st));
+    });
+
+    dispatcher.registerMethod("board2d.updateToken", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        board2d::BoardDocument::ensureValidDocumentList(
+            board2d_docs_,
+            board2d_active_doc_idx_,
+            board2d_active_step_idx_
+        );
+        const std::string token_id = params.value("tokenId", std::string{});
+        if (token_id.empty()) {
+            return RpcResult::failure("INVALID_PARAMS", "tokenId is required");
+        }
+        auto& doc = board2d_docs_[board2d_active_doc_idx_];
+        auto& kf = doc.keyframes[board2d_active_step_idx_];
+        auto it = std::find_if(kf.players.begin(), kf.players.end(), [&](const auto& p) {
+            return p.id == token_id;
+        });
+        if (it == kf.players.end()) {
+            return RpcResult::failure("NOT_FOUND", "Token not found: " + token_id);
+        }
+
+        const bool commit = params.value("commit", true);
+        auto before = doc;
+        const float len_m = doc.pitchLengthMeters();
+        const float wid_m = doc.pitchWidthMeters();
+
+        if (params.contains("x") && params["x"].is_number()) {
+            it->x_m = std::clamp(params["x"].get<float>(), 0.5f, len_m - 0.5f);
+        }
+        if (params.contains("y") && params["y"].is_number()) {
+            it->y_m = std::clamp(params["y"].get<float>(), 0.5f, wid_m - 0.5f);
+        }
+        if (params.contains("number")) {
+            if (params["number"].is_string()) it->num = params["number"].get<std::string>();
+            else if (params["number"].is_number_integer()) it->num = std::to_string(params["number"].get<int>());
+        }
+        if (params.contains("label") && params["label"].is_string()) {
+            it->label = params["label"].get<std::string>();
+        }
+        if (params.contains("color") && params["color"].is_string()) {
+            const std::string col = params["color"].get<std::string>();
+            if (!col.empty()) {
+                if (it->team == board2d::TeamSide::Home) doc.home_color_hex = col;
+                else doc.away_color_hex = col;
+            }
+        }
+        if (params.contains("hasBall") && params["hasBall"].is_boolean()) {
+            if (params["hasBall"].get<bool>()) {
+                kf.ball.x_m = std::clamp(it->x_m + 1.6f, 0.5f, len_m - 0.5f);
+                kf.ball.y_m = std::clamp(it->y_m + 0.5f, 0.5f, wid_m - 0.5f);
+            } else {
+                const float dist = std::hypot(kf.ball.x_m - it->x_m, kf.ball.y_m - it->y_m);
+                if (dist < 2.5f) {
+                    kf.ball.x_m = std::clamp(it->x_m + 4.0f, 0.5f, len_m - 0.5f);
+                }
+            }
+        }
+
+        if (commit) {
+            commitBoard2dMutationLocked("Update Token", std::move(before), "tok_" + token_id);
+        }
+        return RpcResult::success(board2dStateToJsonLocked());
+    });
+
+    dispatcher.registerMethod("board2d.deleteToken", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        board2d::BoardDocument::ensureValidDocumentList(
+            board2d_docs_,
+            board2d_active_doc_idx_,
+            board2d_active_step_idx_
+        );
+        const std::string token_id = params.value("tokenId", std::string{});
+        auto& doc = board2d_docs_[board2d_active_doc_idx_];
+        auto before = doc;
+        auto& players = doc.keyframes[board2d_active_step_idx_].players;
+        players.erase(
+            std::remove_if(players.begin(), players.end(), [&](const auto& p) { return p.id == token_id; }),
+            players.end()
+        );
+        commitBoard2dMutationLocked("Delete Token", std::move(before));
+        return RpcResult::success(board2dStateToJsonLocked());
+    });
+
+    dispatcher.registerMethod("board2d.setBall", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        board2d::BoardDocument::ensureValidDocumentList(
+            board2d_docs_,
+            board2d_active_doc_idx_,
+            board2d_active_step_idx_
+        );
+        auto& doc = board2d_docs_[board2d_active_doc_idx_];
+        auto& kf = doc.keyframes[board2d_active_step_idx_];
+        const bool commit = params.value("commit", true);
+        auto before = doc;
+        const float len_m = doc.pitchLengthMeters();
+        const float wid_m = doc.pitchWidthMeters();
+
+        if (params.contains("x") && params["x"].is_number()) {
+            kf.ball.x_m = std::clamp(params["x"].get<float>(), 0.5f, len_m - 0.5f);
+        }
+        if (params.contains("y") && params["y"].is_number()) {
+            kf.ball.y_m = std::clamp(params["y"].get<float>(), 0.5f, wid_m - 0.5f);
+        }
+        if (params.contains("curveCtrl")) {
+            if (params["curveCtrl"].is_object()) {
+                kf.ball.curve_ctrl = Vec2{
+                    std::clamp(params["curveCtrl"].value("x", kf.ball.x_m), 0.5f, len_m - 0.5f),
+                    std::clamp(params["curveCtrl"].value("y", kf.ball.y_m), 0.5f, wid_m - 0.5f)
+                };
+            } else if (params["curveCtrl"].is_null()) {
+                kf.ball.curve_ctrl.reset();
+            }
+        }
+        if (commit) {
+            commitBoard2dMutationLocked("Move Ball", std::move(before), "ball");
+        }
+        return RpcResult::success(board2dStateToJsonLocked());
+    });
+
+    dispatcher.registerMethod("board2d.addGraphic", [this, applyAnnotationKind](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        board2d::BoardDocument::ensureValidDocumentList(
+            board2d_docs_,
+            board2d_active_doc_idx_,
+            board2d_active_step_idx_
+        );
+        auto& doc = board2d_docs_[board2d_active_doc_idx_];
+        auto before = doc;
+        const float len_m = doc.pitchLengthMeters();
+        const float wid_m = doc.pitchWidthMeters();
+
+        board2d::BoardAnnotation ann;
+        ann.id = doc.generateUniqueAnnotationId();
+        applyAnnotationKind(ann, params.value("kind", std::string{"pass_arrow"}));
+        if (params.contains("color") && params["color"].is_string()) {
+            ann.color_hex = params["color"].get<std::string>();
+        }
+        if (params.contains("text") && params["text"].is_string()) {
+            ann.text = params["text"].get<std::string>();
+        }
+        if (params.contains("dashed") && params["dashed"].is_boolean()) {
+            ann.dashed = params["dashed"].get<bool>();
+        }
+        if (params.contains("opacity") && params["opacity"].is_number()) {
+            ann.opacity = std::clamp(params["opacity"].get<float>(), 0.05f, 1.0f);
+        }
+        if (params.contains("pts") && params["pts"].is_array()) {
+            for (const auto& pt : params["pts"]) {
+                if (pt.is_object() && pt.contains("x") && pt.contains("y")) {
+                    ann.points_m.push_back(Vec2{
+                        std::clamp(pt["x"].get<float>(), 0.0f, len_m),
+                        std::clamp(pt["y"].get<float>(), 0.0f, wid_m)
+                    });
+                }
+            }
+        }
+        if (params.contains("curveCtrl") && params["curveCtrl"].is_object()) {
+            ann.curve_ctrl = Vec2{
+                std::clamp(params["curveCtrl"].value("x", len_m * 0.5f), 0.0f, len_m),
+                std::clamp(params["curveCtrl"].value("y", wid_m * 0.5f), 0.0f, wid_m)
+            };
+        } else if (params.value("curved", false) && ann.points_m.size() >= 2) {
+            const Vec2& a = ann.points_m.front();
+            const Vec2& b = ann.points_m.back();
+            const float mx = (a.x + b.x) * 0.5f;
+            const float my = (a.y + b.y) * 0.5f;
+            const float dx = b.x - a.x;
+            const float dy = b.y - a.y;
+            const float d = std::max(0.01f, std::hypot(dx, dy));
+            ann.curve_ctrl = Vec2{
+                std::clamp(mx - (dy / d) * 6.0f, 0.0f, len_m),
+                std::clamp(my + (dx / d) * 6.0f, 0.0f, wid_m)
+            };
+        }
+
+        doc.keyframes[board2d_active_step_idx_].annotations.push_back(ann);
+        commitBoard2dMutationLocked("Add Graphic", std::move(before));
+        auto st = board2dStateToJsonLocked();
+        st["createdGraphicId"] = ann.id;
+        return RpcResult::success(std::move(st));
+    });
+
+    dispatcher.registerMethod("board2d.updateGraphic", [this, applyAnnotationKind](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        board2d::BoardDocument::ensureValidDocumentList(
+            board2d_docs_,
+            board2d_active_doc_idx_,
+            board2d_active_step_idx_
+        );
+        const std::string graphic_id = params.value("graphicId", std::string{});
+        auto& doc = board2d_docs_[board2d_active_doc_idx_];
+        auto& anns = doc.keyframes[board2d_active_step_idx_].annotations;
+        auto it = std::find_if(anns.begin(), anns.end(), [&](const auto& a) { return a.id == graphic_id; });
+        if (it == anns.end()) {
+            return RpcResult::failure("NOT_FOUND", "Graphic not found: " + graphic_id);
+        }
+
+        const bool commit = params.value("commit", true);
+        const nlohmann::json& patch = params.contains("patch") && params["patch"].is_object()
+            ? params["patch"]
+            : params;
+        auto before = doc;
+        const float len_m = doc.pitchLengthMeters();
+        const float wid_m = doc.pitchWidthMeters();
+
+        if (patch.contains("kind") && patch["kind"].is_string()) {
+            applyAnnotationKind(*it, patch["kind"].get<std::string>());
+        }
+        if (patch.contains("color") && patch["color"].is_string()) {
+            it->color_hex = patch["color"].get<std::string>();
+        }
+        if (patch.contains("dashed") && patch["dashed"].is_boolean()) {
+            it->dashed = patch["dashed"].get<bool>();
+        }
+        if (patch.contains("opacity") && patch["opacity"].is_number()) {
+            it->opacity = std::clamp(patch["opacity"].get<float>(), 0.05f, 1.0f);
+        }
+        if (patch.contains("text") && patch["text"].is_string()) {
+            it->text = patch["text"].get<std::string>();
+        }
+        if (patch.contains("pts") && patch["pts"].is_array()) {
+            it->points_m.clear();
+            for (const auto& pt : patch["pts"]) {
+                if (pt.is_object() && pt.contains("x") && pt.contains("y")) {
+                    it->points_m.push_back(Vec2{
+                        std::clamp(pt["x"].get<float>(), 0.0f, len_m),
+                        std::clamp(pt["y"].get<float>(), 0.0f, wid_m)
+                    });
+                }
+            }
+        }
+        if (patch.contains("curveCtrl")) {
+            if (patch["curveCtrl"].is_object()) {
+                it->curve_ctrl = Vec2{
+                    std::clamp(patch["curveCtrl"].value("x", len_m * 0.5f), 0.0f, len_m),
+                    std::clamp(patch["curveCtrl"].value("y", wid_m * 0.5f), 0.0f, wid_m)
+                };
+            } else if (patch["curveCtrl"].is_null()) {
+                it->curve_ctrl.reset();
+            }
+        } else if (patch.contains("curved") && patch["curved"].is_boolean()) {
+            if (patch["curved"].get<bool>() && it->points_m.size() >= 2) {
+                if (!it->curve_ctrl.has_value()) {
+                    const Vec2& a = it->points_m.front();
+                    const Vec2& b = it->points_m.back();
+                    const float mx = (a.x + b.x) * 0.5f;
+                    const float my = (a.y + b.y) * 0.5f;
+                    const float dx = b.x - a.x;
+                    const float dy = b.y - a.y;
+                    const float d = std::max(0.01f, std::hypot(dx, dy));
+                    it->curve_ctrl = Vec2{
+                        std::clamp(mx - (dy / d) * 6.0f, 0.0f, len_m),
+                        std::clamp(my + (dx / d) * 6.0f, 0.0f, wid_m)
+                    };
+                }
+            } else {
+                it->curve_ctrl.reset();
+            }
+        }
+
+        if (commit) {
+            commitBoard2dMutationLocked("Update Graphic", std::move(before), "gfx_" + graphic_id);
+        }
+        return RpcResult::success(board2dStateToJsonLocked());
+    });
+
+    dispatcher.registerMethod("board2d.deleteGraphic", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        board2d::BoardDocument::ensureValidDocumentList(
+            board2d_docs_,
+            board2d_active_doc_idx_,
+            board2d_active_step_idx_
+        );
+        const std::string graphic_id = params.value("graphicId", std::string{});
+        auto& doc = board2d_docs_[board2d_active_doc_idx_];
+        auto before = doc;
+        auto& anns = doc.keyframes[board2d_active_step_idx_].annotations;
+        anns.erase(
+            std::remove_if(anns.begin(), anns.end(), [&](const auto& a) { return a.id == graphic_id; }),
+            anns.end()
+        );
+        commitBoard2dMutationLocked("Delete Graphic", std::move(before));
+        return RpcResult::success(board2dStateToJsonLocked());
+    });
+
+    dispatcher.registerMethod("board2d.undo", [this](const nlohmann::json&) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        board2d_last_coalesce_key_.clear();
+        if (board2d_cmd_stack_.canUndo()) {
+            board2d_cmd_stack_.undo();
+        }
+        board2d::BoardDocument::ensureValidDocumentList(
+            board2d_docs_,
+            board2d_active_doc_idx_,
+            board2d_active_step_idx_
+        );
+        return RpcResult::success(board2dStateToJsonLocked());
+    });
+
+    dispatcher.registerMethod("board2d.redo", [this](const nlohmann::json&) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        board2d_last_coalesce_key_.clear();
+        if (board2d_cmd_stack_.canRedo()) {
+            board2d_cmd_stack_.redo();
+        }
+        board2d::BoardDocument::ensureValidDocumentList(
+            board2d_docs_,
+            board2d_active_doc_idx_,
+            board2d_active_step_idx_
+        );
+        return RpcResult::success(board2dStateToJsonLocked());
+    });
+
+    dispatcher.registerMethod("board2d.insertIntoTimeline", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        board2d::BoardDocument::ensureValidDocumentList(
+            board2d_docs_,
+            board2d_active_doc_idx_,
+            board2d_active_step_idx_
+        );
+        const auto& doc = board2d_docs_[board2d_active_doc_idx_];
+        persistActiveBoard2dLocked();
+
+        // Render sanity preview frame via BoardExporter to verify board renderability
+        std::vector<uint8_t> preview_rgba;
+        const auto render_check = board2d::BoardExporter::renderFrameToRgba(
+            doc, 0, 320, 180, preview_rgba, false
+        );
+        if (!render_check.ok()) {
+            return RpcResult::failure("BOARD_RENDER_FAILED", render_check.error().message);
+        }
+
+        const TimecodeMs insert_ms = host_cb_.get_playhead_ms ? std::max<TimecodeMs>(0, host_cb_.get_playhead_ms()) : 0;
+        TimecodeMs duration_ms = std::max<TimecodeMs>(
+            board2d::BoardDocument::kMinStepDurationMs,
+            doc.totalDurationMs()
+        );
+        if (params.contains("durationSec") && params["durationSec"].is_number()) {
+            const double sec = std::clamp(params["durationSec"].get<double>(), 0.5, 120.0);
+            duration_ms = static_cast<TimecodeMs>(std::llround(sec * 1000.0));
+        }
+
+        timeline::TimelineStrip strip;
+        strip.id = sequence_model_.generateUniqueStripId("board2d");
+        strip.sequence_id = sequence_model_.metadata().id.empty() ? "seq_main" : sequence_model_.metadata().id;
+        strip.type = timeline::StripType::Board2d;
+        strip.track_index = 2; // Track 2: Matte / Board2D
+        strip.timeline_start_ms = insert_ms;
+        strip.timeline_duration_ms = duration_ms;
+        strip.source_in_ms = 0;
+        strip.source_out_ms = duration_ms;
+        strip.media_duration_ms = duration_ms;
+        strip.board2d_id = doc.id;
+        strip.display_label = doc.name;
+        strip.tag_color_hex = doc.home_color_hex.empty() ? "#2F6BFF" : doc.home_color_hex;
+        strip.payload_json = nlohmann::json{
+            {"board2d_doc_id", doc.id},
+            {"board2d_name", doc.name}
+        }.dump();
+
+        const auto ins_res = timeline_ops_->insertStrip(std::move(strip), "Insert 2D Board into Timeline");
+        if (!ins_res.ok()) {
+            return RpcResult::failure("TIMELINE_INSERT_FAILED", ins_res.error().message);
+        }
+
+        if (host_cb_.post_event_json) {
+            host_cb_.post_event_json(
+                RpcDispatcher::makePushEventJson("timeline.changed", timelineSequenceToJsonLocked())
+            );
+        }
+
+        return RpcResult::success({
+            {"ok", true},
+            {"stripId", ins_res.value()},
+            {"trackIndex", 2},
+            {"startMs", insert_ms},
+            {"durationMs", duration_ms},
+            {"boardId", doc.id},
+            {"boardTitle", doc.name}
+        });
+    });
+
+    dispatcher.registerMethod("board2d.exportMp4Dialog", [this](const nlohmann::json&) {
+        HWND owner = host_cb_.get_host_hwnd ? host_cb_.get_host_hwnd() : nullptr;
+        std::wstring default_name = L"tactical_board.mp4";
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            board2d::BoardDocument::ensureValidDocumentList(
+                board2d_docs_,
+                board2d_active_doc_idx_,
+                board2d_active_step_idx_
+            );
+            const std::wstring safe = PortablePaths::sanitizeNtfsFilename(
+                PortablePaths::utf8ToWide(board2d_docs_[board2d_active_doc_idx_].name)
+            );
+            if (!safe.empty()) default_name = safe + L".mp4";
+        }
+        const auto picked = showWin32SaveFileDialog(
+            owner,
+            L"Export 2D Tactical Board as MP4",
+            L"MP4 Video (*.mp4)",
+            L"*.mp4",
+            L"mp4",
+            default_name.c_str()
+        );
+        if (!picked.has_value()) {
+            return RpcResult::success({{"canceled", true}});
+        }
+
+        board2d::BoardDocument doc_copy;
+        HardwareCapabilities hw_copy;
+        std::string pref_enc;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            board2d::BoardDocument::ensureValidDocumentList(
+                board2d_docs_,
+                board2d_active_doc_idx_,
+                board2d_active_step_idx_
+            );
+            doc_copy = board2d_docs_[board2d_active_doc_idx_];
+            hw_copy = hw_caps_;
+            pref_enc = settings_mgr_.settings().encode_backend;
+        }
+
+        if (board2d_export_thread_.joinable()) {
+            board2d_export_thread_.join();
+        }
+        const std::filesystem::path out_path = *picked;
+        const std::string out_utf8 = PortablePaths::wideToUtf8(out_path.wstring());
+        board2d_export_running_.store(true);
+
+        board2d_export_thread_ = std::jthread([this, doc_copy, hw_copy, pref_enc, out_path, out_utf8]() {
+            if (host_cb_.post_event_json) {
+                host_cb_.post_event_json(RpcDispatcher::makePushEventJson("board2d.exportProgress", {
+                    {"kind", "mp4"},
+                    {"progress", 0.15},
+                    {"outputPath", out_utf8}
+                }));
+            }
+            const auto res = board2d::BoardExporter::exportToMp4(
+                doc_copy, out_path, 1280, 720, doc_copy.fps > 0 ? doc_copy.fps : 30, hw_copy, pref_enc
+            );
+            board2d_export_running_.store(false);
+            if (host_cb_.post_event_json) {
+                if (res.ok()) {
+                    host_cb_.post_event_json(RpcDispatcher::makePushEventJson("board2d.exportProgress", {
+                        {"kind", "mp4"},
+                        {"progress", 1.0},
+                        {"outputPath", out_utf8}
+                    }));
+                }
+                host_cb_.post_event_json(RpcDispatcher::makePushEventJson("board2d.exportComplete", {
+                    {"ok", res.ok()},
+                    {"kind", "mp4"},
+                    {"outputPath", out_utf8},
+                    {"error", res.ok() ? std::string{} : res.error().message}
+                }));
+            }
+        });
+
+        return RpcResult::success({
+            {"canceled", false},
+            {"started", true},
+            {"outputPath", out_utf8}
+        });
+    });
+
+    dispatcher.registerMethod("board2d.exportPngDialog", [this](const nlohmann::json&) {
+        HWND owner = host_cb_.get_host_hwnd ? host_cb_.get_host_hwnd() : nullptr;
+        std::wstring default_name = L"tactical_board_step.png";
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            board2d::BoardDocument::ensureValidDocumentList(
+                board2d_docs_,
+                board2d_active_doc_idx_,
+                board2d_active_step_idx_
+            );
+            const std::wstring safe = PortablePaths::sanitizeNtfsFilename(
+                PortablePaths::utf8ToWide(board2d_docs_[board2d_active_doc_idx_].name)
+            );
+            if (!safe.empty()) {
+                default_name = safe + L"_step" + std::to_wstring(board2d_active_step_idx_ + 1) + L".png";
+            }
+        }
+        const auto picked = showWin32SaveFileDialog(
+            owner,
+            L"Export 2D Tactical Board Snapshot (PNG)",
+            L"PNG Image (*.png)",
+            L"*.png",
+            L"png",
+            default_name.c_str()
+        );
+        if (!picked.has_value()) {
+            return RpcResult::success({{"canceled", true}});
+        }
+
+        board2d::BoardDocument doc_copy;
+        size_t step_idx = 0;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            board2d::BoardDocument::ensureValidDocumentList(
+                board2d_docs_,
+                board2d_active_doc_idx_,
+                board2d_active_step_idx_
+            );
+            doc_copy = board2d_docs_[board2d_active_doc_idx_];
+            step_idx = board2d_active_step_idx_;
+        }
+
+        if (board2d_export_thread_.joinable()) {
+            board2d_export_thread_.join();
+        }
+        const std::filesystem::path out_path = *picked;
+        const std::string out_utf8 = PortablePaths::wideToUtf8(out_path.wstring());
+        board2d_export_running_.store(true);
+
+        board2d_export_thread_ = std::jthread([this, doc_copy, step_idx, out_path, out_utf8]() {
+            if (host_cb_.post_event_json) {
+                host_cb_.post_event_json(RpcDispatcher::makePushEventJson("board2d.exportProgress", {
+                    {"kind", "png"},
+                    {"progress", 0.35},
+                    {"outputPath", out_utf8}
+                }));
+            }
+            const auto res = board2d::BoardExporter::exportKeyframeToPng(
+                doc_copy, step_idx, out_path, 1920, 1080
+            );
+            board2d_export_running_.store(false);
+            if (host_cb_.post_event_json) {
+                if (res.ok()) {
+                    host_cb_.post_event_json(RpcDispatcher::makePushEventJson("board2d.exportProgress", {
+                        {"kind", "png"},
+                        {"progress", 1.0},
+                        {"outputPath", out_utf8}
+                    }));
+                }
+                host_cb_.post_event_json(RpcDispatcher::makePushEventJson("board2d.exportComplete", {
+                    {"ok", res.ok()},
+                    {"kind", "png"},
+                    {"outputPath", out_utf8},
+                    {"error", res.ok() ? std::string{} : res.error().message}
+                }));
+            }
+        });
+
+        return RpcResult::success({
+            {"canceled", false},
+            {"started", true},
+            {"outputPath", out_utf8}
+        });
+    });
+
+    dispatcher.registerMethod("board2d.captureForReport", [this](const nlohmann::json&) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        board2d::BoardDocument::ensureValidDocumentList(
+            board2d_docs_,
+            board2d_active_doc_idx_,
+            board2d_active_step_idx_
+        );
+        const auto& doc = board2d_docs_[board2d_active_doc_idx_];
+        const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()
+        ).count();
+        const std::string fname = "board2d_" + doc.id + "_s" +
+                                  std::to_string(board2d_active_step_idx_ + 1) + "_" +
+                                  std::to_string(now_ms) + ".png";
+        const std::filesystem::path snap_dir = paths_.cacheDir() / L"report_snapshots";
+        const std::filesystem::path snap_path = snap_dir / PortablePaths::utf8ToWide(fname);
+
+        const auto res = board2d::BoardExporter::exportKeyframeToPng(
+            doc, board2d_active_step_idx_, snap_path, 1280, 720
+        );
+        if (!res.ok()) {
+            return RpcResult::failure("REPORT_CAPTURE_FAILED", res.error().message);
+        }
+
+        const std::string snap_utf8 = PortablePaths::wideToUtf8(snap_path.wstring());
+        const nlohmann::json entry = {
+            {"id", "snap_" + std::to_string(now_ms)},
+            {"source", "board2d"},
+            {"boardId", doc.id},
+            {"boardTitle", doc.name},
+            {"stepIndex", board2d_active_step_idx_},
+            {"imagePath", snap_utf8},
+            {"cacheUrl", "https://cache.replaylark.local/report_snapshots/" + fname}
+        };
+        report_snapshot_queue_.push_back(entry);
+        if (project_db_.isOpen()) {
+            (void)project_db_.updateProjectMeta(
+                "v2_report_snapshots",
+                nlohmann::json(report_snapshot_queue_).dump()
+            );
+        }
+        return RpcResult::success({
+            {"ok", true},
+            {"snapshotPath", snap_utf8},
+            {"queueCount", report_snapshot_queue_.size()},
+            {"boardTitle", doc.name},
+            {"stepIndex", board2d_active_step_idx_}
+        });
+    });
 }
 
 nlohmann::json V2SessionBridge::broadcastVisualsToJson() const {
@@ -4066,6 +5027,222 @@ bool V2SessionBridge::renderSceneWithCompositor(
     opts.magnifiers = scene_graph_.collectMagnifiers(time_ms, 4);
 
     return compositor.renderFrame(video_in, &scene_graph_, time_ms, ctx, opts).ok();
+}
+
+void V2SessionBridge::syncBoard2dFromDbLocked() {
+    board2d_cmd_stack_.clear();
+    board2d_last_coalesce_key_.clear();
+    board2d_docs_.clear();
+    board2d_active_doc_idx_ = 0;
+    board2d_active_step_idx_ = 0;
+
+    if (project_db_.isOpen()) {
+        const auto listed = board2d::BoardDocument::listFromDatabase(project_db_);
+        if (listed.ok() && !listed.value().empty()) {
+            board2d_docs_ = listed.value();
+        }
+        const auto meta = project_db_.loadProjectMeta();
+        if (meta.ok()) {
+            const auto it = meta.value().find("v2_report_snapshots");
+            if (it != meta.value().end() && !it->second.empty()) {
+                const auto parsed = nlohmann::json::parse(it->second, nullptr, false);
+                if (parsed.is_array()) {
+                    report_snapshot_queue_.assign(parsed.begin(), parsed.end());
+                }
+            }
+        }
+    }
+
+    board2d::BoardDocument::ensureValidDocumentList(
+        board2d_docs_,
+        board2d_active_doc_idx_,
+        board2d_active_step_idx_
+    );
+    if (project_db_.isOpen() && !board2d_docs_.empty()) {
+        (void)board2d_docs_[board2d_active_doc_idx_].saveToDatabase(project_db_);
+    }
+}
+
+void V2SessionBridge::persistActiveBoard2dLocked() {
+    if (!project_db_.isOpen() || board2d_docs_.empty()) {
+        return;
+    }
+    const size_t idx = std::min(board2d_active_doc_idx_, board2d_docs_.size() - 1);
+    (void)board2d_docs_[idx].saveToDatabase(project_db_);
+}
+
+void V2SessionBridge::commitBoard2dMutationLocked(
+    const std::string& label,
+    board2d::BoardDocument before_state,
+    const std::string& coalesce_key
+) {
+    if (board2d_docs_.empty()) return;
+    const size_t idx = std::min(board2d_active_doc_idx_, board2d_docs_.size() - 1);
+    const auto after_state = board2d_docs_[idx];
+    ProjectDatabase* db = project_db_.isOpen() ? &project_db_ : nullptr;
+
+    if (!coalesce_key.empty() && coalesce_key == board2d_last_coalesce_key_) {
+        if (db) {
+            (void)after_state.saveToDatabase(*db);
+        }
+        return;
+    }
+    board2d_last_coalesce_key_ = coalesce_key;
+    board2d::BoardDocument::commitMutationById(
+        board2d_docs_,
+        after_state.id,
+        board2d_cmd_stack_,
+        db,
+        label,
+        std::move(before_state),
+        after_state
+    );
+}
+
+nlohmann::json V2SessionBridge::board2dDocumentToJsonLocked(const board2d::BoardDocument& doc) const {
+    auto pitchTypeToV2 = [](board2d::PitchMode m) noexcept -> const char* {
+        switch (m) {
+            case board2d::PitchMode::HalfPitch: return "half_pitch";
+            case board2d::PitchMode::Futsal: return "futsal_40x20";
+            case board2d::PitchMode::MiniSoccer: return "mini_60x40";
+            case board2d::PitchMode::Full11v11:
+            default: return "full_11v11";
+        }
+    };
+
+    auto annotationKindToV2 = [](const board2d::BoardAnnotation& a) noexcept -> const char* {
+        switch (a.type) {
+            case board2d::BoardAnnotationType::ZonePolygon: return "zone";
+            case board2d::BoardAnnotationType::ConnectedLine: return "formation_line";
+            case board2d::BoardAnnotationType::TextCallout: return "text_callout";
+            case board2d::BoardAnnotationType::ArrowPath:
+            default: return a.dashed ? "run_arrow" : "pass_arrow";
+        }
+    };
+
+    nlohmann::json steps_j = nlohmann::json::array();
+    for (size_t s = 0; s < doc.keyframes.size(); ++s) {
+        const auto& kf = doc.keyframes[s];
+        nlohmann::json tokens_j = nlohmann::json::array();
+        for (const auto& p : kf.players) {
+            const bool has_ball = std::hypot(kf.ball.x_m - p.x_m, kf.ball.y_m - p.y_m) < 2.4f;
+            nlohmann::json cc = nullptr;
+            if (p.curve_ctrl.has_value()) {
+                cc = {{"x", p.curve_ctrl->x}, {"y", p.curve_ctrl->y}};
+            }
+            tokens_j.push_back({
+                {"id", p.id},
+                {"team", board2d::teamSideToString(p.team)},
+                {"number", p.num},
+                {"label", p.label},
+                {"x", p.x_m},
+                {"y", p.y_m},
+                {"color", p.team == board2d::TeamSide::Home ? doc.home_color_hex : doc.away_color_hex},
+                {"hasBall", has_ball},
+                {"curveCtrl", std::move(cc)}
+            });
+        }
+
+        nlohmann::json gfx_j = nlohmann::json::array();
+        for (const auto& a : kf.annotations) {
+            nlohmann::json pts_j = nlohmann::json::array();
+            for (const auto& pt : a.points_m) {
+                pts_j.push_back({{"x", pt.x}, {"y", pt.y}});
+            }
+            nlohmann::json cc = nullptr;
+            if (a.curve_ctrl.has_value()) {
+                cc = {{"x", a.curve_ctrl->x}, {"y", a.curve_ctrl->y}};
+            }
+            gfx_j.push_back({
+                {"id", a.id},
+                {"kind", annotationKindToV2(a)},
+                {"pts", std::move(pts_j)},
+                {"curveCtrl", std::move(cc)},
+                {"color", a.color_hex},
+                {"dashed", a.dashed},
+                {"curved", a.curve_ctrl.has_value()},
+                {"opacity", a.opacity},
+                {"text", a.text}
+            });
+        }
+
+        nlohmann::json ball_cc = nullptr;
+        if (kf.ball.curve_ctrl.has_value()) {
+            ball_cc = {{"x", kf.ball.curve_ctrl->x}, {"y", kf.ball.curve_ctrl->y}};
+        }
+
+        steps_j.push_back({
+            {"index", s},
+            {"durationMs", kf.duration_ms},
+            {"caption", kf.caption},
+            {"ball", {
+                {"x", kf.ball.x_m},
+                {"y", kf.ball.y_m},
+                {"curveCtrl", std::move(ball_cc)}
+            }},
+            {"tokens", std::move(tokens_j)},
+            {"graphics", std::move(gfx_j)}
+        });
+    }
+
+    return {
+        {"id", doc.id},
+        {"title", doc.name},
+        {"pitchType", pitchTypeToV2(doc.pitch_mode)},
+        {"orientation", board2d::pitchOrientationToString(doc.orientation)},
+        {"pitchLengthM", doc.pitchLengthMeters()},
+        {"pitchWidthM", doc.pitchWidthMeters()},
+        {"fps", doc.fps},
+        {"homeName", doc.home_name},
+        {"awayName", doc.away_name},
+        {"homeColor", doc.home_color_hex},
+        {"awayColor", doc.away_color_hex},
+        {"totalDurationMs", doc.totalDurationMs()},
+        {"steps", std::move(steps_j)}
+    };
+}
+
+nlohmann::json V2SessionBridge::board2dStateToJsonLocked() const {
+    auto pitchTypeToV2 = [](board2d::PitchMode m) noexcept -> const char* {
+        switch (m) {
+            case board2d::PitchMode::HalfPitch: return "half_pitch";
+            case board2d::PitchMode::Futsal: return "futsal_40x20";
+            case board2d::PitchMode::MiniSoccer: return "mini_60x40";
+            case board2d::PitchMode::Full11v11:
+            default: return "full_11v11";
+        }
+    };
+
+    nlohmann::json boards_j = nlohmann::json::array();
+    for (const auto& d : board2d_docs_) {
+        boards_j.push_back({
+            {"id", d.id},
+            {"title", d.name},
+            {"pitchType", pitchTypeToV2(d.pitch_mode)},
+            {"orientation", board2d::pitchOrientationToString(d.orientation)},
+            {"stepCount", d.keyframes.size()}
+        });
+    }
+
+    const size_t safe_doc = board2d_docs_.empty()
+        ? 0
+        : std::min(board2d_active_doc_idx_, board2d_docs_.size() - 1);
+    const size_t safe_step = (board2d_docs_.empty() || board2d_docs_[safe_doc].keyframes.empty())
+        ? 0
+        : std::min(board2d_active_step_idx_, board2d_docs_[safe_doc].keyframes.size() - 1);
+
+    nlohmann::json active_j = board2d_docs_.empty()
+        ? nlohmann::json(nullptr)
+        : board2dDocumentToJsonLocked(board2d_docs_[safe_doc]);
+
+    return {
+        {"boards", std::move(boards_j)},
+        {"activeBoardIndex", safe_doc},
+        {"activeStepIndex", safe_step},
+        {"canUndo", board2d_cmd_stack_.canUndo()},
+        {"canRedo", board2d_cmd_stack_.canRedo()},
+        {"activeBoard", std::move(active_j)}
+    };
 }
 
 } // namespace replaylark::bridge
