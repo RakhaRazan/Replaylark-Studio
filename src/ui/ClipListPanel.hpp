@@ -23,6 +23,7 @@ struct ClipListPanelCallbacks {
     std::function<void()> on_play_video;
     std::function<void()> on_pause_video;
     std::function<void(const std::string& sequence_id, size_t clip_count)> on_sent_to_editor;
+    std::function<void(const TaggedClip& clip)> on_send_single_clip_to_editor;
     std::function<void(const std::string& message, bool show_undo)> on_toast;
 };
 
@@ -78,7 +79,8 @@ private:
         const CodingBoardModel& board,
         const ThemeManager& theme,
         const LocalizationManager& i18n,
-        const std::vector<TaggedClip>& visible_clips
+        const std::vector<TaggedClip>& visible_clips,
+        const ClipListPanelCallbacks& callbacks
     );
 
     void renderClipRow(
@@ -87,6 +89,7 @@ private:
         int visual_index,
         const std::vector<TaggedClip>& display_order,
         bool allow_drag_reorder,
+        bool has_video,
         const ThemeManager& theme,
         const LocalizationManager& i18n,
         const ClipListPanelCallbacks& callbacks,

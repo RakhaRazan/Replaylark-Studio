@@ -137,6 +137,50 @@ void TimelinePanel::renderActionBar(
         return {};
     };
 
+    const auto delete_strip_by_id = [&](const std::string& strip_id) {
+        if (strip_id.empty()) {
+            return;
+        }
+        const auto* s = sequence.findStripById(strip_id);
+        if (s == nullptr) {
+            return;
+        }
+        if (s->type == timeline::StripType::StopFrame) {
+            (void)ops.removeStopFrame(strip_id);
+        } else {
+            std::vector<timeline::TimelineStrip> before = sequence.strips();
+            std::vector<timeline::TimelineStrip> after = before;
+            after.erase(
+                std::remove_if(
+                    after.begin(),
+                    after.end(),
+                    [&](const timeline::TimelineStrip& item) {
+                        return item.id == strip_id || item.parent_strip_id == strip_id;
+                    }
+                ),
+                after.end()
+            );
+            (void)timeline::TimelineOperations::commitSequenceMutation(
+                sequence,
+                command_stack,
+                project_db,
+                "Delete strip",
+                std::move(before),
+                std::move(after)
+            );
+        }
+        if (selected_strip_id_ == strip_id) {
+            selected_strip_id_.clear();
+        }
+        if (callbacks.on_toast) {
+            callbacks.on_toast("Klip dihapus dari timeline");
+        }
+    };
+
+    const std::string active_target_id = selected_or_under_playhead();
+    const bool has_target = !active_target_id.empty();
+    const bool has_any_strips = !sequence.strips().empty();
+
     const float row_y = ImGui::GetCursorPosY();
     const float bar_h = m.control_h;
     const float btn_h = m.control_h_sm;
@@ -144,19 +188,54 @@ void TimelinePanel::renderActionBar(
 
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(m.sp_4, m.sp_4));
 
-    // Split (S)
+    // Undo / Redo quick buttons
     ImGui::SetCursorPosY(btn_y);
+    ImGui::BeginDisabled(!command_stack.canUndo());
+    if (Ui::CompactButton("Undo##tl_undo", theme)) {
+        const std::string lbl = command_stack.undoLabel();
+        if (command_stack.undo() && callbacks.on_toast) {
+            callbacks.on_toast("Undo: " + lbl);
+        }
+    }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("%s", command_stack.canUndo() ? "Undo (Ctrl+Z)" : "Tidak ada aksi untuk dibatalkan");
+    }
+
+    ImGui::SameLine(0.0f, m.sp_4);
+    ImGui::SetCursorPosY(btn_y);
+    ImGui::BeginDisabled(!command_stack.canRedo());
+    if (Ui::CompactButton("Redo##tl_redo", theme)) {
+        const std::string lbl = command_stack.redoLabel();
+        if (command_stack.redo() && callbacks.on_toast) {
+            callbacks.on_toast("Redo: " + lbl);
+        }
+    }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("%s", command_stack.canRedo() ? "Redo (Ctrl+Y)" : "Tidak ada aksi untuk diulangi");
+    }
+
+    ImGui::SameLine(0.0f, m.sp_4);
+    ImGui::SetCursorPosY(btn_y);
+
+    // Split (S)
+    ImGui::BeginDisabled(!has_target);
     const std::string split_lbl = std::string(icons::kScissors) + "  " + i18n.tr("timeline.split") + "##tl_split";
     if (Ui::CompactButton(split_lbl.c_str(), theme)) {
-        const std::string target_id = selected_or_under_playhead();
-        if (!target_id.empty()) {
-            const auto res = ops.splitStripAt(target_id, playhead_ms_);
-            if (res.ok()) {
-                selected_strip_id_ = res.value().right_strip_id;
-            } else if (callbacks.on_toast) {
-                callbacks.on_toast(res.error().message);
+        const auto res = ops.splitStripAt(active_target_id, playhead_ms_);
+        if (res.ok()) {
+            selected_strip_id_ = res.value().right_strip_id;
+            if (callbacks.on_toast) {
+                callbacks.on_toast("Klip dipotong pada playhead");
             }
+        } else if (callbacks.on_toast) {
+            callbacks.on_toast(res.error().message);
         }
+    }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !has_target) {
+        ImGui::SetTooltip("Pilih klip di timeline atau arahkan playhead ke klip terlebih dahulu");
     }
 
     ImGui::SameLine(0.0f, m.sp_4);
@@ -168,47 +247,79 @@ void TimelinePanel::renderActionBar(
         : (stop_frame_preset_idx_ == 2) ? 2000
         : static_cast<TimecodeMs>(std::llround(std::clamp(custom_stop_frame_sec_, 0.5f, 10.0f) * 1000.0f));
 
+    ImGui::BeginDisabled(!has_target);
     const std::string sf_lbl = std::string(icons::kCirclePause) + "  " + i18n.tr("timeline.add_stop_frame") + "##tl_add_sf";
     if (Ui::CompactButton(sf_lbl.c_str(), theme)) {
-        const std::string target_id = selected_or_under_playhead();
-        if (!target_id.empty()) {
-            const auto res = ops.addStopFrame(target_id, playhead_ms_, hold_ms);
-            if (!res.ok() && callbacks.on_toast) {
-                callbacks.on_toast(res.error().message);
+        const auto res = ops.addStopFrame(active_target_id, playhead_ms_, hold_ms);
+        if (res.ok()) {
+            if (callbacks.on_toast) {
+                callbacks.on_toast("Stop-frame ditambahkan (" + formatTimecodeShort(hold_ms) + ")");
             }
+        } else if (callbacks.on_toast) {
+            callbacks.on_toast(res.error().message);
         }
+    }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !has_target) {
+        ImGui::SetTooltip("Pilih klip video di timeline terlebih dahulu");
     }
 
     ImGui::SameLine(0.0f, m.sp_4);
     ImGui::SetCursorPosY(row_y + (bar_h - ImGui::GetFrameHeight()) * 0.5f);
-    ImGui::SetNextItemWidth(68.0f);
+    ImGui::SetNextItemWidth(62.0f);
     const char* sf_items[] = { "0.5s", "1.0s", "2.0s", "Custom" };
     ImGui::Combo("##tl_sf_dur", &stop_frame_preset_idx_, sf_items, 4);
     if (stop_frame_preset_idx_ == 3) {
         ImGui::SameLine(0.0f, m.sp_4);
         ImGui::SetCursorPosY(row_y + (bar_h - ImGui::GetFrameHeight()) * 0.5f);
-        ImGui::SetNextItemWidth(54.0f);
+        ImGui::SetNextItemWidth(52.0f);
         ImGui::DragFloat("##tl_sf_custom", &custom_stop_frame_sec_, 0.1f, 0.5f, 10.0f, "%.1fs");
     }
 
     ImGui::SameLine(0.0f, m.sp_4);
     ImGui::SetCursorPosY(btn_y);
+    ImGui::BeginDisabled(!has_target);
     const std::string dup_lbl = std::string(icons::kCopy) + "  " + i18n.tr("timeline.duplicate_cut") + "##tl_dup";
     if (Ui::CompactButton(dup_lbl.c_str(), theme)) {
-        const std::string target_id = selected_or_under_playhead();
-        if (!target_id.empty()) {
-            const auto res = ops.duplicateStrip(target_id);
-            if (res.ok()) {
-                selected_strip_id_ = res.value();
+        const auto res = ops.duplicateStrip(active_target_id);
+        if (res.ok()) {
+            selected_strip_id_ = res.value();
+            if (callbacks.on_toast) {
+                callbacks.on_toast("Klip diduplikasi di timeline");
             }
+        } else if (callbacks.on_toast) {
+            callbacks.on_toast(res.error().message);
         }
+    }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !has_target) {
+        ImGui::SetTooltip("Pilih klip di timeline terlebih dahulu");
     }
 
     ImGui::SameLine(0.0f, m.sp_4);
     ImGui::SetCursorPosY(btn_y);
+    ImGui::BeginDisabled(!has_target);
+    if (Ui::IconButton((std::string(icons::kTrash2) + "##tl_del_sel").c_str(), theme, btn_h)) {
+        delete_strip_by_id(active_target_id);
+    }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("%s", has_target ? "Hapus klip terpilih (Del)" : "Pilih klip di timeline terlebih dahulu");
+    }
+
+    ImGui::SameLine(0.0f, m.sp_4);
+    ImGui::SetCursorPosY(btn_y);
+    ImGui::BeginDisabled(!has_any_strips);
     const std::string gap_lbl = std::string(icons::kMinimize2) + "  " + i18n.tr("timeline.remove_gaps") + "##tl_gaps";
     if (Ui::CompactButton(gap_lbl.c_str(), theme)) {
-        (void)ops.removeGapsBetweenStrips(timeline::kTrackVideo, true);
+        const auto gres = ops.removeGapsBetweenStrips(timeline::kTrackVideo, true);
+        if (callbacks.on_toast) {
+            callbacks.on_toast(gres.ok() ? "Celah antar klip dirapikan" : gres.error().message);
+        }
+    }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !has_any_strips) {
+        ImGui::SetTooltip("Timeline masih kosong");
     }
 
     ImGui::SameLine(0.0f, m.sp_4);
@@ -249,6 +360,9 @@ void TimelinePanel::renderActionBar(
                 std::move(before),
                 std::move(after)
             );
+            if (callbacks.on_toast) {
+                callbacks.on_toast("Musik latar ditambahkan ke timeline");
+            }
         }
     }
 
@@ -328,43 +442,73 @@ void TimelinePanel::renderActionBar(
         ImGui::TextUnformatted(formatTimecodeShort(vo_recorder_.recordedDurationMs()).c_str());
     }
 
-    // Right-aligned zoom slider + beside-track readout + tabular timecode + 32 px solid accent Render Video CTA
+    // Right-aligned zoom controls (- / slider / + / Fit) + tabular timecode + 32 px solid accent Render Video CTA
     const std::string render_txt = std::string(icons::kVideo) + "  " + i18n.tr("timeline.render_video");
     const float render_btn_w = ImGui::CalcTextSize(render_txt.c_str()).x + m.sp_24;
-    char zoom_buf[24] = {};
-    std::snprintf(zoom_buf, sizeof(zoom_buf), "%.0fpx/s", pixels_per_sec_);
     const std::string tc_str = formatTimecodeShort(playhead_ms_);
-
-    ImGui::PushFont(theme.fontCaption());
-    const float zoom_readout_w = ImGui::CalcTextSize("220px/s").x;
-    ImGui::PopFont();
     const float tc_readout_w = ImGui::CalcTextSize(tc_str.c_str()).x;
-    const float zoom_slider_w = 76.0f;
+    const float zoom_slider_w = 64.0f;
+    const float zoom_btn_w = 22.0f;
+    const float fit_btn_w = 32.0f;
     const float right_group_w =
-        zoom_slider_w + m.sp_8 + zoom_readout_w + m.sp_12 + tc_readout_w + m.sp_12 + render_btn_w;
+        zoom_btn_w + m.sp_4 + zoom_slider_w + m.sp_4 + zoom_btn_w + m.sp_4 + fit_btn_w +
+        m.sp_8 + tc_readout_w + m.sp_8 + render_btn_w;
     const float content_max_x = ImGui::GetWindowContentRegionMax().x;
     const float target_right_x = std::max(ImGui::GetCursorPosX() + m.sp_8, content_max_x - right_group_w);
 
-    ImGui::SetCursorPos(ImVec2(target_right_x, row_y + (bar_h - ImGui::GetFrameHeight()) * 0.5f));
+    float rx = target_right_x;
+    ImGui::SetCursorPos(ImVec2(rx, btn_y));
+    if (ImGui::Button("-##tl_zoom_out", ImVec2(zoom_btn_w, btn_h))) {
+        pixels_per_sec_ = std::clamp(pixels_per_sec_ * 0.8f, 12.0f, 220.0f);
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Perkecil zoom timeline");
+    }
+    rx += zoom_btn_w + m.sp_4;
+
+    ImGui::SetCursorPos(ImVec2(rx, row_y + (bar_h - ImGui::GetFrameHeight()) * 0.5f));
     ImGui::SetNextItemWidth(zoom_slider_w);
     ImGui::SliderFloat("##tl_zoom", &pixels_per_sec_, 12.0f, 220.0f, "");
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Zoom timeline (%.0f px/s) - Ctrl+Scroll", pixels_per_sec_);
+    }
+    rx += zoom_slider_w + m.sp_4;
 
-    float rx = target_right_x + zoom_slider_w + m.sp_8;
-    ImGui::PushFont(theme.fontCaption());
-    ImGui::SetCursorPos(ImVec2(rx, row_y + (bar_h - ImGui::GetTextLineHeight()) * 0.5f));
-    ImGui::TextColored(pal.text_secondary, "%s", zoom_buf);
-    ImGui::PopFont();
+    ImGui::SetCursorPos(ImVec2(rx, btn_y));
+    if (ImGui::Button("+##tl_zoom_in", ImVec2(zoom_btn_w, btn_h))) {
+        pixels_per_sec_ = std::clamp(pixels_per_sec_ * 1.25f, 12.0f, 220.0f);
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Perbesar zoom timeline");
+    }
+    rx += zoom_btn_w + m.sp_4;
 
-    rx += zoom_readout_w + m.sp_12;
+    ImGui::SetCursorPos(ImVec2(rx, btn_y));
+    if (ImGui::Button("Fit##tl_zoom_fit", ImVec2(fit_btn_w, btn_h))) {
+        const TimecodeMs total_ms = std::max<TimecodeMs>(1000, sequence.totalDurationMs());
+        const float fit_pps = (std::max(120.0f, last_track_area_w_ - 24.0f) * 1000.0f) / static_cast<float>(total_ms);
+        pixels_per_sec_ = std::clamp(fit_pps, 12.0f, 220.0f);
+        scroll_x_px_ = 0.0f;
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Sesuaikan zoom ke seluruh durasi timeline");
+    }
+    rx += fit_btn_w + m.sp_8;
+
     ImGui::SetCursorPos(ImVec2(rx, row_y + (bar_h - ImGui::GetTextLineHeight()) * 0.5f));
     ImGui::TextColored(pal.text_primary, "%s", tc_str.c_str());
 
-    rx += tc_readout_w + m.sp_12;
+    rx += tc_readout_w + m.sp_8;
     ImGui::SetCursorPos(ImVec2(rx, row_y));
+    ImGui::BeginDisabled(!has_any_strips);
     if (Ui::PrimaryButton((render_txt + "##tl_render_btn").c_str(), theme, render_btn_w, bar_h)) {
         if (callbacks.on_open_render_dialog) {
             callbacks.on_open_render_dialog();
         }
+    }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !has_any_strips) {
+        ImGui::SetTooltip("Tambahkan minimal satu klip ke timeline sebelum render video");
     }
 
     ImGui::PopStyleVar();
@@ -496,6 +640,9 @@ void TimelinePanel::renderTitleCardModal(
                 if (callbacks.on_playhead_changed) {
                     callbacks.on_playhead_changed(0);
                 }
+                if (callbacks.on_toast) {
+                    callbacks.on_toast("Title card ditambahkan ke awal timeline");
+                }
                 tc_error_msg_.clear();
                 tc_modal_open_ = false;
                 ImGui::CloseCurrentPopup();
@@ -544,11 +691,48 @@ void TimelinePanel::render(
                 const auto res = ops.splitStripAt(target_id, playhead_ms_);
                 if (res.ok()) {
                     selected_strip_id_ = res.value().right_strip_id;
+                    if (callbacks.on_toast) {
+                        callbacks.on_toast("Klip dipotong pada playhead");
+                    }
+                } else if (callbacks.on_toast) {
+                    callbacks.on_toast(res.error().message);
                 }
             }
         }
-        if (ImGui::IsKeyPressed(ImGuiKey_Backspace, false)) {
+        if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) && !selected_strip_id_.empty()) {
+            const auto* s = sequence.findStripById(selected_strip_id_);
+            if (s != nullptr) {
+                if (s->type == timeline::StripType::StopFrame) {
+                    (void)ops.removeStopFrame(selected_strip_id_);
+                } else {
+                    std::vector<timeline::TimelineStrip> before = sequence.strips();
+                    std::vector<timeline::TimelineStrip> after = before;
+                    after.erase(
+                        std::remove_if(
+                            after.begin(),
+                            after.end(),
+                            [&](const timeline::TimelineStrip& item) {
+                                return item.id == selected_strip_id_ || item.parent_strip_id == selected_strip_id_;
+                            }
+                        ),
+                        after.end()
+                    );
+                    (void)timeline::TimelineOperations::commitSequenceMutation(
+                        sequence, command_stack, project_db, "Delete strip",
+                        std::move(before), std::move(after)
+                    );
+                }
+                selected_strip_id_.clear();
+                if (callbacks.on_toast) {
+                    callbacks.on_toast("Klip dihapus dari timeline");
+                }
+            }
+        }
+        if (ImGui::IsKeyPressed(ImGuiKey_Backspace, false) && !sequence.strips().empty()) {
             (void)ops.removeGapsBetweenStrips(timeline::kTrackVideo, true);
+            if (callbacks.on_toast) {
+                callbacks.on_toast("Celah antar klip dirapikan");
+            }
         }
     }
 
@@ -574,6 +758,7 @@ void TimelinePanel::render(
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     const float track_area_x = origin.x + kHeaderW;
     const float track_area_w = std::max(60.0f, scroll_avail.x - kHeaderW);
+    last_track_area_w_ = track_area_w;
 
     // Interactive invisible canvas covering ruler + all 28 px tracks.
     ImGui::InvisibleButton(
@@ -814,16 +999,22 @@ void TimelinePanel::render(
                             std::llround((dx_px / pixels_per_sec_) * 1000.0f)
                         );
                         if (std::llabs(delta_ms) >= 10) {
-                            (void)ops.moveStrip(
-                                drag_strip_id_,
-                                s->track_index,
-                                std::max<TimecodeMs>(0, drag_origin_start_ms_ + delta_ms)
-                            );
+                            if (ops.moveStrip(
+                                    drag_strip_id_,
+                                    s->track_index,
+                                    std::max<TimecodeMs>(0, drag_origin_start_ms_ + delta_ms)
+                                ).ok() && callbacks.on_toast) {
+                                callbacks.on_toast("Posisi klip di timeline diperbarui");
+                            }
                         }
                     } else if (drag_mode_ == DragMode::TrimLeft) {
-                        (void)ops.trimStripEdge(drag_strip_id_, true, xToMs(mouse.x));
+                        if (ops.trimStripEdge(drag_strip_id_, true, xToMs(mouse.x)).ok() && callbacks.on_toast) {
+                            callbacks.on_toast("Durasi awal klip disesuaikan");
+                        }
                     } else if (drag_mode_ == DragMode::TrimRight) {
-                        (void)ops.trimStripEdge(drag_strip_id_, false, xToMs(mouse.x));
+                        if (ops.trimStripEdge(drag_strip_id_, false, xToMs(mouse.x)).ok() && callbacks.on_toast) {
+                            callbacks.on_toast("Durasi akhir klip disesuaikan");
+                        }
                     }
                 }
             }
@@ -858,18 +1049,27 @@ void TimelinePanel::render(
 
         if (ImGui::MenuItem(i18n.tr("timeline.split_here").c_str(), nullptr, false, has_strip)) {
             const auto res = ops.splitStripAt(context_strip_id_, playhead_ms_);
-            if (!res.ok() && callbacks.on_toast) {
+            if (res.ok()) {
+                selected_strip_id_ = res.value().right_strip_id;
+                if (callbacks.on_toast) callbacks.on_toast("Klip dipotong pada playhead");
+            } else if (callbacks.on_toast) {
                 callbacks.on_toast(res.error().message);
             }
         }
         if (ImGui::MenuItem(i18n.tr("timeline.add_stop_frame").c_str(), nullptr, false, has_strip)) {
             const auto res = ops.addStopFrame(context_strip_id_, playhead_ms_, 500);
-            if (!res.ok() && callbacks.on_toast) {
+            if (res.ok()) {
+                if (callbacks.on_toast) callbacks.on_toast("Stop-frame ditambahkan");
+            } else if (callbacks.on_toast) {
                 callbacks.on_toast(res.error().message);
             }
         }
         if (ImGui::MenuItem(i18n.tr("timeline.duplicate_cut").c_str(), nullptr, false, has_strip)) {
-            (void)ops.duplicateStrip(context_strip_id_);
+            const auto res = ops.duplicateStrip(context_strip_id_);
+            if (res.ok()) {
+                selected_strip_id_ = res.value();
+                if (callbacks.on_toast) callbacks.on_toast("Klip diduplikasi");
+            }
         }
         if (ImGui::MenuItem(i18n.tr("timeline.export_single_clip").c_str(), nullptr, false, has_strip)) {
             if (callbacks.on_export_single_clip) {
@@ -906,9 +1106,15 @@ void TimelinePanel::render(
             if (selected_strip_id_ == context_strip_id_) {
                 selected_strip_id_.clear();
             }
+            if (callbacks.on_toast) {
+                callbacks.on_toast("Klip dihapus dari timeline");
+            }
         }
-        if (ImGui::MenuItem(i18n.tr("timeline.remove_gaps").c_str())) {
+        if (ImGui::MenuItem(i18n.tr("timeline.remove_gaps").c_str(), nullptr, false, !sequence.strips().empty())) {
             (void)ops.removeGapsBetweenStrips(context_track_index_, true);
+            if (callbacks.on_toast) {
+                callbacks.on_toast("Celah antar klip dirapikan");
+            }
         }
         ImGui::EndPopup();
     }

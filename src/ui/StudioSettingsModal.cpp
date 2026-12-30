@@ -1005,7 +1005,10 @@ void StudioSettingsModal::renderTab06Storage(
     const LocalizationManager& i18n,
     const PortablePaths& paths,
     const std::filesystem::path& active_proxy_path,
-    const std::function<void()>& on_test_dual_screen
+    const std::function<void()>& on_test_dual_screen,
+    bool is_dual_screen_open,
+    const std::string& dual_screen_status,
+    const std::function<void(const std::string&)>& on_toast
 ) {
     const ThemePalette& pal = theme.palette();
 
@@ -1048,6 +1051,9 @@ void StudioSettingsModal::renderTab06Storage(
             static_cast<double>(freed) / (1024.0 * 1024.0)
         );
         cache_status_note_ = msg;
+        if (on_toast) {
+            on_toast(msg);
+        }
     }
     if (!cache_status_note_.empty()) {
         ImGui::SameLine(0.0f, 10.0f);
@@ -1110,10 +1116,23 @@ void StudioSettingsModal::renderTab06Storage(
         &s.dual_screen_borderless
     );
 
-    if (ImGui::Button((i18n.tr("dual_screen.test_window") + "##dual_test_btn").c_str())) {
+    if (is_dual_screen_open) {
+        pushAccentButtonStyle(pal);
+    }
+    const std::string test_lbl = is_dual_screen_open
+        ? "Tutup Jendela Presentasi##dual_test_btn"
+        : (i18n.tr("dual_screen.test_window") + "##dual_test_btn");
+    if (ImGui::Button(test_lbl.c_str())) {
         if (on_test_dual_screen) {
             on_test_dual_screen();
         }
+    }
+    if (is_dual_screen_open) {
+        popAccentButtonStyle();
+    }
+    if (is_dual_screen_open && !dual_screen_status.empty()) {
+        ImGui::SameLine(0.0f, 10.0f);
+        ImGui::TextColored(pal.positive, "Aktif: %s (ESC untuk tutup)", dual_screen_status.c_str());
     }
 }
 
@@ -1123,7 +1142,8 @@ void StudioSettingsModal::renderTab07Diagnostics(
     const HardwareCapabilities& hw,
     const PortablePaths& paths,
     float current_fps,
-    const std::string& active_decoder
+    const std::string& active_decoder,
+    const std::function<void(const std::string&)>& on_toast
 ) {
     const ThemePalette& pal = theme.palette();
 
@@ -1185,6 +1205,24 @@ void StudioSettingsModal::renderTab07Diagnostics(
 
         ImGui::EndTable();
     }
+
+    ImGui::Spacing();
+    if (ImGui::Button("Salin Diagnostik##CopyDiagBtn", ImVec2(0.0f, 28.0f))) {
+        const std::string diag =
+            std::string("Replaylark v1.0.0 Diagnostics\n") +
+            "FPS: " + fps_buf + "\n" +
+            "Hardware Tier: " + tier_buf + "\n" +
+            "GPU: " + hw.selected_gpu.name + "\n" +
+            "VRAM: " + vram_buf + "\n" +
+            "System RAM: " + sys_ram_buf + "\n" +
+            "Process RAM: " + proc_ram_buf + "\n" +
+            "Active Decoder: " + dec_label + "\n" +
+            "Runtime Mode: " + mode_str + "\n";
+        ImGui::SetClipboardText(diag.c_str());
+        if (on_toast) {
+            on_toast("Diagnostik sistem disalin ke clipboard");
+        }
+    }
 }
 
 void StudioSettingsModal::render(
@@ -1202,7 +1240,10 @@ void StudioSettingsModal::render(
     const std::function<void()>& on_vision_settings_changed,
     const std::function<void()>& on_unload_ai_models,
     float current_fps,
-    const std::string& active_decoder
+    const std::string& active_decoder,
+    bool is_dual_screen_open,
+    const std::string& dual_screen_status,
+    const std::function<void(const std::string&)>& on_toast
 ) {
     if (!is_open_) {
         return;
@@ -1340,10 +1381,28 @@ void StudioSettingsModal::render(
                     );
                     break;
                 case 5:
-                    renderTab06Storage(theme, s, i18n, paths, active_proxy_path, on_test_dual_screen);
+                    renderTab06Storage(
+                        theme,
+                        s,
+                        i18n,
+                        paths,
+                        active_proxy_path,
+                        on_test_dual_screen,
+                        is_dual_screen_open,
+                        dual_screen_status,
+                        on_toast
+                    );
                     break;
                 case 6:
-                    renderTab07Diagnostics(theme, i18n, hw, paths, current_fps, active_decoder);
+                    renderTab07Diagnostics(
+                        theme,
+                        i18n,
+                        hw,
+                        paths,
+                        current_fps,
+                        active_decoder,
+                        on_toast
+                    );
                     break;
                 default: break;
             }

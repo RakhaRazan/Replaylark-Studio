@@ -115,6 +115,8 @@ public:
     void jumpSeconds(double delta_sec);
     void seekToTimeMs(TimecodeMs ms);
     void setPlaybackRate(double rate);
+    bool isLooping() const noexcept { return loop_playback_; }
+    void setLooping(bool loop) noexcept { loop_playback_ = loop; }
 
     // Optional live RGBA frame override (used by Workspace 2 when playhead enters a board2d strip).
     void setOverrideFrameRgba(const uint8_t* rgba, int width, int height);
@@ -133,8 +135,12 @@ public:
         }
         return compositor_.outputTextureId() != 0 ? compositor_.outputTextureId() : rgba_tex_;
     }
-    int videoFrameWidth() const noexcept { return fbo_w_; }
-    int videoFrameHeight() const noexcept { return fbo_h_; }
+    int videoFrameWidth() const noexcept {
+        return (has_override_frame_ && override_tex_.valid()) ? override_tex_.width() : fbo_w_;
+    }
+    int videoFrameHeight() const noexcept {
+        return (has_override_frame_ && override_tex_.valid()) ? override_tex_.height() : fbo_h_;
+    }
 
     TimecodeMs currentTimeMs() const noexcept { return current_time_ms_; }
     TimecodeMs durationMs() const noexcept { return duration_ms_; }
@@ -232,6 +238,7 @@ private:
     TimecodeMs current_time_ms_ = 0;
     TimecodeMs duration_ms_ = 0;
     double playback_rate_ = 1.0;
+    bool loop_playback_ = false;
     bool is_scrubbing_ = false;
     bool was_playing_before_scrub_ = false;
     bool initialized_ = false;

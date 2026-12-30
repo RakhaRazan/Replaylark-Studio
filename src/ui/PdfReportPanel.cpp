@@ -510,14 +510,24 @@ void PdfReportPanel::renderLeftBuilderPanel(
         const auto picked = showOpenLogoDialog();
         if (!picked.empty()) {
             loadClubLogoTexture(picked);
+            if (cb.on_toast) {
+                cb.on_toast("Logo klub dimuat untuk sampul laporan");
+            }
         }
     }
     ImGui::SameLine(0.0f, 4.0f);
-    ImGui::BeginDisabled(config_.club_logo_path.empty());
+    const bool no_logo = config_.club_logo_path.empty();
+    ImGui::BeginDisabled(no_logo);
     if (ImGui::Button((ui_i18n.tr("report.clear_logo") + "##ClearClubLogo").c_str(), ImVec2(-1.0f, 0.0f))) {
         loadClubLogoTexture({});
+        if (cb.on_toast) {
+            cb.on_toast("Logo klub dihapus");
+        }
     }
     ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && no_logo) {
+        ImGui::SetTooltip("Belum ada logo klub yang dipilih");
+    }
 
     if (logo_tex_.valid()) {
         const float aspect = static_cast<float>(logo_tex_.width()) / static_cast<float>(std::max(1, logo_tex_.height()));
@@ -558,9 +568,13 @@ void PdfReportPanel::renderLeftBuilderPanel(
     ImGui::SetNextItemWidth(-1.0f);
     ImGui::InputTextWithHint("##FilterRepItems", ui_i18n.tr("report.filter_items").c_str(), filter_buf_, sizeof(filter_buf_));
 
-    const float q_w = (ImGui::GetContentRegionAvail().x - 8.0f) / 3.0f;
+    const bool no_items = model_.items.empty();
+    ImGui::BeginDisabled(no_items);
     if (ImGui::SmallButton((ui_i18n.tr("report.select_all") + "##SelAllRep").c_str())) {
         for (auto& it : model_.items) it.included = true;
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && no_items) {
+        ImGui::SetTooltip("Belum ada item laporan untuk dipilih");
     }
     ImGui::SameLine(0.0f, 4.0f);
     if (ImGui::SmallButton((ui_i18n.tr("report.annotated_only") + "##SelAnnRep").c_str())) {
@@ -569,11 +583,17 @@ void PdfReportPanel::renderLeftBuilderPanel(
                            !it.drawing_scene_id.empty() || !it.notes.empty());
         }
     }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && no_items) {
+        ImGui::SetTooltip("Belum ada item laporan untuk difilter");
+    }
     ImGui::SameLine(0.0f, 4.0f);
     if (ImGui::SmallButton((ui_i18n.tr("report.clear_selection") + "##ClrRep").c_str())) {
         for (auto& it : model_.items) it.included = false;
     }
-    (void)q_w;
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && no_items) {
+        ImGui::SetTooltip("Belum ada item laporan");
+    }
+    ImGui::EndDisabled();
 
     ImGui::Spacing();
 
@@ -956,6 +976,9 @@ void PdfReportPanel::renderCenterA4Preview(
         --current_page_;
     }
     ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && current_page_ <= 1) {
+        ImGui::SetTooltip("Sudah di halaman pertama");
+    }
 
     ImGui::SameLine(0.0f, um.sp_8);
     ImGui::SetCursorPosY(bar_y + (btn_h - ImGui::GetTextLineHeight()) * 0.5f);
@@ -968,6 +991,9 @@ void PdfReportPanel::renderCenterA4Preview(
         ++current_page_;
     }
     ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && current_page_ >= total_pages) {
+        ImGui::SetTooltip("Sudah di halaman terakhir");
+    }
 
     ImGui::SameLine(0.0f, um.sp_16);
     ImGui::SetCursorPosY(bar_y);
@@ -1046,6 +1072,9 @@ void PdfReportPanel::renderRightNotesAndExportPanel(
 
         if (ImGui::Button((ui_i18n.tr("report.recapture_snapshot") + "##RecapSnap").c_str(), ImVec2(-1.0f, 0.0f))) {
             invalidateThumbnail(sel_item->id);
+            if (cb.on_toast) {
+                cb.on_toast("Snapshot item laporan diperbarui");
+            }
         }
     }
 

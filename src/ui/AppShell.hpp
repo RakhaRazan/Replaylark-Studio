@@ -32,6 +32,7 @@
 #include "ui/StudioSettingsModal.hpp"
 #include "ui/ThemeManager.hpp"
 #include "ui/TimelinePanel.hpp"
+#include "ui/ToastManager.hpp"
 #include "ui/ViewportCanvas.hpp"
 #include "telestration/SceneGraph.hpp"
 #include "vision/ByteTracker.hpp"
@@ -127,9 +128,16 @@ private:
     void renderWorkspaceReport(float x, float y, float w, float h);
     void handleTaggingHotkeys();
     void showToast(const std::string& message, bool show_undo = false);
+    void showToast(const std::string& message, ToastKind kind, bool show_undo = false);
     void renderToastOverlay(float viewport_w, float viewport_h);
+    void renderAboutModal();
     void renderNewProjectModal();
     void renderRelinkVideoModal();
+    void saveActiveProjectAndSettings();
+    void executeUndoWithToast();
+    void executeRedoWithToast();
+    void appendSingleClipToEditorSequence(const TaggedClip& clip);
+    void presentDualScreenFrame();
     void pollAsyncProjectCreation();
     void promptOpenProjectDialog();
     void promptImportSportscodeXml();
@@ -210,10 +218,12 @@ private:
     bool relink_popup_req_ = false;
     std::filesystem::path relink_missing_path_;
 
-    // Non-blocking toast banner state
-    std::string toast_message_;
-    bool toast_show_undo_ = false;
-    double toast_expire_time_sec_ = 0.0;
+    // About / Help modal
+    bool about_modal_open_ = false;
+    bool about_popup_req_ = false;
+
+    // Non-blocking bottom-right stacked Toast notification manager
+    ToastManager toast_manager_;
 
     // Workspace 2 state (Telestration, Pitch Calibration, & 0-VRAM Tracking)
     int draw_mode_idx_ = 1; // 0 = Static, 1 = Hybrid 3D, 2 = Dynamic 3D
@@ -251,6 +261,7 @@ private:
     std::vector<board2d::BoardDocument> board2d_documents_;
     Board2DPanel board2d_panel_;
     std::vector<uint8_t> board2d_preview_rgba_;
+    GlTexture board2d_presenter_tex_;
 
     // Workspace 4 state (Auto PDF Tactical Report Studio)
     PdfReportPanel pdf_report_panel_;

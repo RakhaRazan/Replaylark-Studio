@@ -105,6 +105,7 @@ private:
     std::string selected_strip_id_;
     std::string context_strip_id_;
     int context_track_index_ = timeline::kTrackVideo;
+    float last_track_area_w_ = 640.0f;
 
     // Quick stop-frame duration selector: 0 = 0.5s, 1 = 1.0s, 2 = 2.0s, 3 = Custom
     int stop_frame_preset_idx_ = 0;

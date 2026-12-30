@@ -461,25 +461,48 @@ void Board2DPanel::render(
         active_step_index_ = doc.keyframes.size() - 1;
     }
 
-    // Keyboard shortcuts (safely suppressed when typing in text inputs).
+    // Keyboard shortcuts (safely suppressed when typing in text inputs; Ctrl+Z/Y handled globally in AppShell).
     const ImGuiIO& io = ImGui::GetIO();
     if (!io.WantTextInput) {
         if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
-            is_playing_ = !is_playing_;
-            if (is_playing_ && playhead_ms_ >= doc.totalDurationMs()) {
-                playhead_ms_ = 0;
+            if (doc.keyframes.size() <= 1 && !is_playing_) {
+                if (cb.on_toast) {
+                    cb.on_toast("Tambahkan minimal 2 langkah (step) untuk memutar animasi");
+                }
+            } else {
+                is_playing_ = !is_playing_;
+                if (is_playing_ && playhead_ms_ >= doc.totalDurationMs()) {
+                    playhead_ms_ = 0;
+                }
             }
         }
-        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
-            (void)command_stack.undo();
-            if (active_step_index_ >= doc.keyframes.size()) {
-                active_step_index_ = doc.keyframes.size() - 1;
-            }
-        }
-        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Y, false)) {
-            (void)command_stack.redo();
-            if (active_step_index_ >= doc.keyframes.size()) {
-                active_step_index_ = doc.keyframes.size() - 1;
+        if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
+            if (!selected_token_id_.empty()) {
+                board2d::BoardDocument before = doc;
+                board2d::BoardDocument after = doc;
+                auto& players = after.keyframes[active_step_index_].players;
+                players.erase(
+                    std::remove_if(players.begin(), players.end(), [&](const auto& p) { return p.id == selected_token_id_; }),
+                    players.end()
+                );
+                selected_token_id_.clear();
+                board2d::BoardDocument::commitMutation(
+                    doc, command_stack, db, "Delete Token", std::move(before), std::move(after)
+                );
+                if (cb.on_toast) cb.on_toast("Token pemain dihapus");
+            } else if (!selected_ann_id_.empty()) {
+                board2d::BoardDocument before = doc;
+                board2d::BoardDocument after = doc;
+                auto& anns = after.keyframes[active_step_index_].annotations;
+                anns.erase(
+                    std::remove_if(anns.begin(), anns.end(), [&](const auto& a) { return a.id == selected_ann_id_; }),
+                    anns.end()
+                );
+                selected_ann_id_.clear();
+                board2d::BoardDocument::commitMutation(
+                    doc, command_stack, db, "Delete Annotation", std::move(before), std::move(after)
+                );
+                if (cb.on_toast) cb.on_toast("Anotasi papan dihapus");
             }
         }
     }
@@ -524,7 +547,7 @@ void Board2DPanel::render(
 
     // 3. Right 260 px Step Inspector
     ImGui::BeginChild("##Board2DStepInspector", ImVec2(right_w, top_h), ImGuiChildFlags_Border);
-    renderRightStepInspector(doc, command_stack, db, theme, i18n);
+    renderRightStepInspector(doc, command_stack, db, theme, i18n, cb);
     ImGui::EndChild();
 
     const float v_extra = std::max(0.0f, kGap - ImGui::GetStyle().ItemSpacing.y);
@@ -596,6 +619,9 @@ void Board2DPanel::renderLeftSquadPanel(
         active_step_index_ = 0;
         stopPlayback();
         resetSelection();
+        if (cb.on_toast) {
+            cb.on_toast("Papan taktik baru dibuat");
+        }
         return;
     }
     ImGui::SameLine(0.0f, 4.0f);
@@ -612,10 +638,14 @@ void Board2DPanel::renderLeftSquadPanel(
         active_step_index_ = 0;
         stopPlayback();
         resetSelection();
+        if (cb.on_toast) {
+            cb.on_toast("Papan taktik diduplikasi");
+        }
         return;
     }
     ImGui::SameLine(0.0f, 4.0f);
-    ImGui::BeginDisabled(documents.size() <= 1);
+    const bool single_doc = (documents.size() <= 1);
+    ImGui::BeginDisabled(single_doc);
     if (ImGui::Button((i18n.tr("board2d.doc_delete") + "##DelBoardDoc").c_str(), ImVec2(doc_btn_w, 0.0f))) {
         const std::string del_id = doc.id;
         if (cb.on_delete_document) {
@@ -630,10 +660,16 @@ void Board2DPanel::renderLeftSquadPanel(
         active_step_index_ = 0;
         stopPlayback();
         resetSelection();
+        if (cb.on_toast) {
+            cb.on_toast("Papan taktik dihapus");
+        }
         ImGui::EndDisabled();
         return;
     }
     ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && single_doc) {
+        ImGui::SetTooltip("Minimal harus ada 1 papan taktik");
+    }
 
     // Document Name Input
     if (synced_doc_id_ != doc.id) {
@@ -755,6 +791,9 @@ void Board2DPanel::renderLeftSquadPanel(
             board2d::BoardDocument::commitMutation(
                 doc, command_stack, db, std::string("Apply ") + fmts[i].id, std::move(before), std::move(after)
             );
+            if (cb.on_toast) {
+                cb.on_toast(std::string("Formasi ") + fmts[i].id + " diterapkan");
+            }
         }
         if (!full_row && (i % 2 == 0)) {
             ImGui::SameLine(0.0f, 4.0f);
@@ -1153,7 +1192,8 @@ void Board2DPanel::renderRightStepInspector(
     CommandStack& command_stack,
     ProjectDatabase* db,
     const ThemeManager& theme,
-    const LocalizationManager& i18n
+    const LocalizationManager& i18n,
+    const Board2DPanelCallbacks& cb
 ) {
     const ThemePalette& pal = theme.palette();
     const UiMetrics& m = theme.metrics();
@@ -1220,6 +1260,7 @@ void Board2DPanel::renderRightStepInspector(
             board2d::BoardDocument::commitMutation(
                 doc, command_stack, db, "Reset Ball Curve", std::move(before), std::move(after)
             );
+            if (cb.on_toast) cb.on_toast("Kurva lintasan bola direset");
         }
     }
 
@@ -1271,6 +1312,7 @@ void Board2DPanel::renderRightStepInspector(
                     board2d::BoardDocument::commitMutation(
                         doc, command_stack, db, "Reset Token Curve", std::move(before), std::move(after)
                     );
+                    if (cb.on_toast) cb.on_toast("Kurva lintasan pemain direset");
                 }
             }
             if (ImGui::Button((i18n.tr("board2d.delete_token") + "##DelTokBtn").c_str(), ImVec2(-1.0f, 0.0f))) {
@@ -1285,6 +1327,7 @@ void Board2DPanel::renderRightStepInspector(
                 board2d::BoardDocument::commitMutation(
                     doc, command_stack, db, "Delete Token", std::move(before), std::move(after)
                 );
+                if (cb.on_toast) cb.on_toast("Token pemain dihapus");
             }
             ImGui::Spacing();
             ImGui::Separator();
@@ -1352,6 +1395,7 @@ void Board2DPanel::renderRightStepInspector(
                 board2d::BoardDocument::commitMutation(
                     doc, command_stack, db, "Delete Annotation", std::move(before), std::move(after)
                 );
+                if (cb.on_toast) cb.on_toast("Anotasi papan dihapus");
             }
             ImGui::Spacing();
             ImGui::Separator();
@@ -1388,9 +1432,15 @@ void Board2DPanel::renderBottomKeyframeStrip(
         std::string(is_playing_ ? icons::kPause : icons::kPlay) + "  " +
         (is_playing_ ? i18n.tr("board2d.pause") : i18n.tr("board2d.play")) + "##B2DPlayBtn";
     if (Ui::CompactButton(play_lbl.c_str(), theme)) {
-        is_playing_ = !is_playing_;
-        if (is_playing_ && playhead_ms_ >= doc.totalDurationMs()) {
-            playhead_ms_ = 0;
+        if (doc.keyframes.size() <= 1 && !is_playing_) {
+            if (cb.on_toast) {
+                cb.on_toast("Tambahkan minimal 2 langkah (step) untuk memutar animasi");
+            }
+        } else {
+            is_playing_ = !is_playing_;
+            if (is_playing_ && playhead_ms_ >= doc.totalDurationMs()) {
+                playhead_ms_ = 0;
+            }
         }
     }
     ImGui::SameLine(0.0f, 6.0f);
@@ -1410,6 +1460,9 @@ void Board2DPanel::renderBottomKeyframeStrip(
         );
         active_step_index_ = new_idx;
         stopPlayback();
+        if (cb.on_toast) {
+            cb.on_toast("Langkah " + std::to_string(new_idx + 1) + " ditambahkan");
+        }
     }
     ImGui::SameLine(0.0f, 6.0f);
     if (ImGui::Button((i18n.tr("board2d.duplicate_step") + "##B2DDupStep").c_str())) {
@@ -1421,9 +1474,13 @@ void Board2DPanel::renderBottomKeyframeStrip(
         );
         active_step_index_ = new_idx;
         stopPlayback();
+        if (cb.on_toast) {
+            cb.on_toast("Langkah diduplikasi ke Step " + std::to_string(new_idx + 1));
+        }
     }
     ImGui::SameLine(0.0f, 6.0f);
-    ImGui::BeginDisabled(doc.keyframes.size() <= 1);
+    const bool single_step = (doc.keyframes.size() <= 1);
+    ImGui::BeginDisabled(single_step);
     if (ImGui::Button((i18n.tr("board2d.delete_step") + "##B2DDelStep").c_str())) {
         board2d::BoardDocument before = doc;
         board2d::BoardDocument after = doc;
@@ -1435,9 +1492,15 @@ void Board2DPanel::renderBottomKeyframeStrip(
                 active_step_index_ = doc.keyframes.size() - 1;
             }
             stopPlayback();
+            if (cb.on_toast) {
+                cb.on_toast("Langkah dihapus");
+            }
         }
     }
     ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && single_step) {
+        ImGui::SetTooltip("Minimal harus ada 1 langkah pada papan taktik");
+    }
 
     // Right-aligned Export PNG / Export MP4 / Primary Accent Insert into Video Timeline
     const std::string png_lbl = i18n.tr("board2d.export_png") + "##B2DExportPng";

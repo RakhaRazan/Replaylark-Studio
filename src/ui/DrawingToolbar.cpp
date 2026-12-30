@@ -45,7 +45,8 @@ void DrawingToolbar::render(
     bool is_calibrating,
     bool& turf_keying_enabled,
     int64_t active_clip_duration_ms,
-    const DrawingToolbarCallbacks& callbacks
+    const DrawingToolbarCallbacks& callbacks,
+    bool has_video
 ) {
     const ThemePalette& pal = theme.palette();
     const UiMetrics& m = theme.metrics();
@@ -105,11 +106,13 @@ void DrawingToolbar::render(
         }
         const ImVec2 btn_pos = ImGui::GetCursorScreenPos();
         const std::string cal_lbl = std::string(icons::kCrosshair) + "##CalibratePitchBtn";
+        ImGui::BeginDisabled(!has_video);
         if (ImGui::Button(cal_lbl.c_str(), ImVec2(btn_w, btn_h))) {
             if (callbacks.on_toggle_calibration) {
                 callbacks.on_toggle_calibration();
             }
         }
+        ImGui::EndDisabled();
         if (is_calibrating) {
             popSecondaryToggleActive();
         }
@@ -121,11 +124,15 @@ void DrawingToolbar::render(
                 ThemePalette::toU32(pal.semantic_positive)
             );
         }
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            const std::string tip = is_pitch_calibrated
-                ? (i18n.tr("telestration.calibrate_pitch") + " (" + i18n.tr("telestration.calibrated_badge") + ")")
-                : i18n.tr("telestration.calibrate_pitch");
-            ImGui::SetTooltip("%s", tip.c_str());
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
+            if (!has_video) {
+                ImGui::SetTooltip("Impor video terlebih dahulu untuk kalibrasi lapangan");
+            } else {
+                const std::string tip = is_pitch_calibrated
+                    ? (i18n.tr("telestration.calibrate_pitch") + " (" + i18n.tr("telestration.calibrated_badge") + ")")
+                    : i18n.tr("telestration.calibrate_pitch");
+                ImGui::SetTooltip("%s", tip.c_str());
+            }
         }
     }
 
@@ -134,21 +141,27 @@ void DrawingToolbar::render(
             pushSecondaryToggleActive(pal);
         }
         const std::string trf_lbl = std::string(icons::kLayers) + "##TurfKeyBtn";
+        ImGui::BeginDisabled(!has_video);
         if (ImGui::Button(trf_lbl.c_str(), ImVec2(btn_w, btn_h))) {
             turf_keying_enabled = !turf_keying_enabled;
             if (callbacks.on_toggle_turf_keying) {
                 callbacks.on_toggle_turf_keying(turf_keying_enabled);
             }
         }
+        ImGui::EndDisabled();
         if (turf_keying_enabled) {
             popSecondaryToggleActive();
         }
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            ImGui::SetTooltip(
-                "%s - %s",
-                i18n.tr("toolbar.turf_keying").c_str(),
-                i18n.tr("telestration.turf_keying_tooltip").c_str()
-            );
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
+            if (!has_video) {
+                ImGui::SetTooltip("Impor video terlebih dahulu untuk mengaktifkan Turf Keying");
+            } else {
+                ImGui::SetTooltip(
+                    "%s - %s",
+                    i18n.tr("toolbar.turf_keying").c_str(),
+                    i18n.tr("telestration.turf_keying_tooltip").c_str()
+                );
+            }
         }
     }
 
@@ -177,25 +190,32 @@ void DrawingToolbar::render(
 
     for (size_t i = 0; i < kTools.size(); ++i) {
         const bool is_active = (active_tool == kTools[i].tool);
+        const bool disabled = (!has_video && kTools[i].tool != DrawingTool::Select);
         ImGui::PushID(static_cast<int>(200 + i));
         if (is_active) {
             pushSolidAccentBtn(pal);
         }
+        ImGui::BeginDisabled(disabled);
         if (ImGui::Button(kTools[i].icon, ImVec2(btn_w, btn_h))) {
             active_tool = kTools[i].tool;
             if (callbacks.on_tool_changed) {
                 callbacks.on_tool_changed(active_tool);
             }
         }
+        ImGui::EndDisabled();
         if (is_active) {
             popSolidAccentBtn();
         }
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            ImGui::SetTooltip(
-                "%s (%s)",
-                i18n.tr(kTools[i].i18n_key).c_str(),
-                kTools[i].shortcut
-            );
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
+            if (disabled) {
+                ImGui::SetTooltip("Impor video terlebih dahulu untuk menggambar di kanvas");
+            } else {
+                ImGui::SetTooltip(
+                    "%s (%s)",
+                    i18n.tr(kTools[i].i18n_key).c_str(),
+                    kTools[i].shortcut
+                );
+            }
         }
         ImGui::PopID();
     }

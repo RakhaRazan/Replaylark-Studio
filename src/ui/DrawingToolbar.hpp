@@ -43,7 +43,8 @@ public:
         bool is_calibrating,
         bool& turf_keying_enabled,
         int64_t active_clip_duration_ms,
-        const DrawingToolbarCallbacks& callbacks
+        const DrawingToolbarCallbacks& callbacks,
+        bool has_video = true
     );
 
     bool shouldShowLongClipBanner(

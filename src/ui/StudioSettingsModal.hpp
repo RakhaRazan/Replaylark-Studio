@@ -37,7 +37,10 @@ public:
         const std::function<void()>& on_vision_settings_changed = nullptr,
         const std::function<void()>& on_unload_ai_models = nullptr,
         float current_fps = 0.0f,
-        const std::string& active_decoder = {}
+        const std::string& active_decoder = {},
+        bool is_dual_screen_open = false,
+        const std::string& dual_screen_status = {},
+        const std::function<void(const std::string&)>& on_toast = nullptr
     );
 
 private:
@@ -73,7 +76,10 @@ private:
         const LocalizationManager& i18n,
         const PortablePaths& paths,
         const std::filesystem::path& active_proxy_path,
-        const std::function<void()>& on_test_dual_screen
+        const std::function<void()>& on_test_dual_screen,
+        bool is_dual_screen_open,
+        const std::string& dual_screen_status,
+        const std::function<void(const std::string&)>& on_toast
     );
     void renderTab07Diagnostics(
         const ThemeManager& theme,
@@ -81,7 +87,8 @@ private:
         const HardwareCapabilities& hw,
         const PortablePaths& paths,
         float current_fps,
-        const std::string& active_decoder
+        const std::string& active_decoder,
+        const std::function<void(const std::string&)>& on_toast
     );
     void resetCurrentTab(ThemeManager& theme, StudioSettings& s, LocalizationManager& i18n);
 

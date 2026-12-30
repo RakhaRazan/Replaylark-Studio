@@ -217,6 +217,7 @@ add_executable(ReplaylarkCore WIN32
     src/render/ExportJobQueue.cpp
     src/render/DualScreenPresenter.cpp
     src/ui/ThemeManager.cpp
+    src/ui/ToastManager.cpp
     src/ui/HardwareStatusBar.cpp
     src/ui/StudioSettingsModal.cpp
     src/ui/ViewportCanvas.cpp

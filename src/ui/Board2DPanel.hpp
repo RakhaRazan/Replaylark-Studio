@@ -43,6 +43,7 @@ public:
     size_t activeDocIndex() const noexcept { return active_doc_index_; }
     size_t activeStepIndex() const noexcept { return active_step_index_; }
     bool isPlaying() const noexcept { return is_playing_; }
+    TimecodeMs playheadMs() const noexcept { return playhead_ms_; }
 
     // Renders the complete 4-zone Workspace 3 UI inside the active ImGui window.
     void render(
@@ -80,7 +81,8 @@ private:
         CommandStack& command_stack,
         ProjectDatabase* db,
         const ThemeManager& theme,
-        const LocalizationManager& i18n
+        const LocalizationManager& i18n,
+        const Board2DPanelCallbacks& cb
     );
 
     void renderBottomKeyframeStrip(

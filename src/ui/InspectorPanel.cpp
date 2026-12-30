@@ -115,18 +115,27 @@ void InspectorPanel::render(
         if (ImGui::Button((i18n.tr("telestration.set_default") + "##SetDefBtn").c_str(), ImVec2(0.0f, 24.0f))) {
             if (StatePresetStore::isValidObjectType(obj_type_str)) {
                 (void)state_store.setDefaultState(obj_type_str, obj->style.toJson());
+                if (callbacks.on_toast) {
+                    callbacks.on_toast("Gaya disimpan sebagai default alat ini");
+                }
             }
         }
         ImGui::SameLine(0.0f, 4.0f);
         const bool can_del_preset =
             selected_preset_idx_ >= 0 &&
             selected_preset_idx_ < static_cast<int>(matching_presets.size());
-        if (!can_del_preset) ImGui::BeginDisabled();
+        ImGui::BeginDisabled(!can_del_preset);
         if (ImGui::Button((i18n.tr("telestration.delete_state") + "##DelStBtn").c_str(), ImVec2(0.0f, 24.0f))) {
             (void)state_store.deleteState(matching_presets[static_cast<size_t>(selected_preset_idx_)]->preset_id);
             selected_preset_idx_ = -1;
+            if (callbacks.on_toast) {
+                callbacks.on_toast("Preset gaya dihapus");
+            }
         }
-        if (!can_del_preset) ImGui::EndDisabled();
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !can_del_preset) {
+            ImGui::SetTooltip("Pilih preset tersimpan terlebih dahulu");
+        }
 
         if (show_save_preset_input_) {
             ImGui::SetNextItemWidth(175.0f);
@@ -144,6 +153,9 @@ void InspectorPanel::render(
                 preset.style = obj->style.toJson();
                 (void)state_store.saveState(preset);
                 show_save_preset_input_ = false;
+                if (callbacks.on_toast) {
+                    callbacks.on_toast("Preset gaya '" + preset.name + "' disimpan");
+                }
             }
             popAccentBtn();
         }
@@ -296,6 +308,7 @@ void InspectorPanel::render(
             ImGui::TextColored(pal.muted, "%s", i18n.tr("telestration.tracking_section").c_str());
 
             if (!tracking_state.is_tracking_async) {
+                ImGui::BeginDisabled(!tracking_state.has_video);
                 pushAccentBtn(pal);
                 if (ImGui::Button((i18n.tr("telestration.track_player") + "##TrackPlr").c_str(), ImVec2(-1.0f, 26.0f))) {
                     if (callbacks.on_start_player_tracking) {
@@ -303,12 +316,22 @@ void InspectorPanel::render(
                     }
                 }
                 popAccentBtn();
+                ImGui::EndDisabled();
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !tracking_state.has_video) {
+                    ImGui::SetTooltip("Impor video terlebih dahulu untuk pelacakan pemain");
+                }
             }
 
+            const bool has_track_link = !obj->linked_entity_id.empty();
+            ImGui::BeginDisabled(!has_track_link);
             if (ImGui::Button((i18n.tr("telestration.correct_position") + "##CorrPos").c_str(), ImVec2(-1.0f, 24.0f))) {
                 if (callbacks.on_correct_player_position) {
                     callbacks.on_correct_player_position(obj->id);
                 }
+            }
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !has_track_link) {
+                ImGui::SetTooltip("Aktifkan pelacakan pemain terlebih dahulu");
             }
 
             bool manual_mode = obj->linked_entity_id.empty();
@@ -405,10 +428,15 @@ void InspectorPanel::render(
     // 5. Collapsible Turf Keying Fine-Tune Section (live GPU FrameCompositor updates)
     if (ImGui::CollapsingHeader((i18n.tr("telestration.turf_fine_tune") + "##TurfFineTune").c_str())) {
         auto& tp = scene_graph.scene().turf_params;
+        ImGui::BeginDisabled(!tracking_state.has_video);
         if (ImGui::Button((i18n.tr("telestration.auto_sample_grass") + "##AutoSampleGrass").c_str(), ImVec2(-1.0f, 24.0f))) {
             if (callbacks.on_auto_sample_grass) {
                 callbacks.on_auto_sample_grass();
             }
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !tracking_state.has_video) {
+            ImGui::SetTooltip("Impor video terlebih dahulu untuk mengambil sampel warna rumput");
         }
         ImGui::SetNextItemWidth(-1.0f);
         modified |= ImGui::SliderFloat((i18n.tr("telestration.turf_hue_min") + "##THMin").c_str(), &tp.h_min, 0.0f, 180.0f, "%.0f");

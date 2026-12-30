@@ -22,6 +22,7 @@ struct InspectorCallbacks {
     std::function<void(const std::string&)> on_correct_player_position;
     std::function<void(const std::string&, bool)> on_toggle_manual_mode;
     std::function<void()> on_auto_sample_grass;
+    std::function<void(const std::string&)> on_toast;
 };
 
 struct PlayerTrackingUiState {
@@ -31,6 +32,7 @@ struct PlayerTrackingUiState {
     bool ai_model_ready = false;
     int detected_track_count = 0;
     bool show_ai_boxes = true;
+    bool has_video = true;
 };
 
 // Right 290 px Object Inspector, Saved States, Player Tracking, & Turf Keying Fine-Tune.

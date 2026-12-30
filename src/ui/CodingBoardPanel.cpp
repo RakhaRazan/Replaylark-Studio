@@ -72,6 +72,9 @@ bool CodingBoardPanel::triggerButton(
     const CodingBoardPanelCallbacks& callbacks
 ) {
     if (clip_manager == nullptr || media_duration_ms <= 0) {
+        if (callbacks.on_toast) {
+            callbacks.on_toast("Impor video terlebih dahulu untuk mulai menandai klip", false);
+        }
         return false;
     }
 
@@ -110,12 +113,14 @@ bool CodingBoardPanel::triggerButton(
             clip_manager->selectClip(add_res.value(), false);
             if (callbacks.on_toast) {
                 callbacks.on_toast(
-                    i18n.tr("tagging.tagged_toast") + ": " + trig.label +
-                        " [" + formatClockTimecode(trig.in_ms) + "]",
+                    "Klip '" + trig.label + "' ditambahkan [" + formatClockTimecode(trig.in_ms) + "]",
                     true
                 );
             }
             return true;
+        }
+        if (callbacks.on_toast) {
+            callbacks.on_toast("Gagal menyimpan klip: " + add_res.error().message, false);
         }
     }
 
@@ -193,10 +198,18 @@ void CodingBoardPanel::renderTopBar(
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
     if (ImGui::Combo("##cb_template_combo", &selected_template_idx_, template_labels, 3)) {
         std::string filename;
+        std::string loaded_name;
         if (selected_template_idx_ == 0) {
             filename = "Pro_Tactical.json";
+            loaded_name = t_pro;
         } else if (selected_template_idx_ == 1) {
             filename = "Simple_Youth.json";
+            loaded_name = t_youth;
+        } else {
+            edit_mode_ = true;
+            if (callbacks.on_toast) {
+                callbacks.on_toast("Mode edit papan kustom aktif", false);
+            }
         }
         if (!filename.empty() && board.loadBuiltInTemplate(templates_dir, filename).ok()) {
             if (db != nullptr && db->isOpen()) {
@@ -204,6 +217,9 @@ void CodingBoardPanel::renderTopBar(
             }
             if (callbacks.on_board_changed) {
                 callbacks.on_board_changed();
+            }
+            if (callbacks.on_toast) {
+                callbacks.on_toast("Template papan dimuat: " + loaded_name, false);
             }
         }
     }
@@ -233,6 +249,14 @@ void CodingBoardPanel::renderTopBar(
         if (!board.isGlobalLiveToggleMode()) {
             board.cancelAllPendingClips();
         }
+        if (callbacks.on_toast) {
+            callbacks.on_toast(
+                board.isGlobalLiveToggleMode()
+                    ? "Mode rekam Live (Start / Stop) aktif"
+                    : "Mode Pre-Roll / Post-Roll otomatis aktif",
+                false
+            );
+        }
     }
     ImGui::PopStyleColor(3);
     if (ImGui::IsItemHovered()) {
@@ -256,8 +280,13 @@ void CodingBoardPanel::renderTopBar(
         "##cb_edit_toggle";
     if (ImGui::Button(edit_label.c_str(), ImVec2(half_w, 26.0f))) {
         edit_mode_ = !edit_mode_;
-        if (!edit_mode_ && db != nullptr && db->isOpen()) {
-            (void)board.saveToDatabase(*db, true);
+        if (!edit_mode_) {
+            if (db != nullptr && db->isOpen()) {
+                (void)board.saveToDatabase(*db, true);
+            }
+            if (callbacks.on_toast) {
+                callbacks.on_toast("Perubahan papan tag disimpan", false);
+            }
         }
     }
     ImGui::PopStyleColor(3);
@@ -308,6 +337,52 @@ void CodingBoardPanel::renderTaggingGrid(
                                             static_cast<float>(cols));
     const float btn_h = 44.0f;
     const float pulse_phase = 0.5f + 0.5f * std::sin(static_cast<float>(ImGui::GetTime()) * 6.0f);
+
+    // Active Live Recording Indicator Banner whenever a moment tag is open.
+    for (const auto& b : board.buttons()) {
+        const auto pend = board.pendingClip(b.id);
+        if (pend.has_value()) {
+            const TimecodeMs elapsed_ms = std::max<TimecodeMs>(0, playhead_ms - pend->start_ms);
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.card);
+            ImGui::PushStyleColor(ImGuiCol_Border, pal.negative);
+            if (ImGui::BeginChild("##cb_active_rec_banner", ImVec2(-1.0f, 54.0f), ImGuiChildFlags_Border)) {
+                ImDrawList* rdl = ImGui::GetWindowDrawList();
+                const ImVec2 rp = ImGui::GetCursorScreenPos();
+                ImVec4 dot_col = pal.negative;
+                dot_col.w = 0.45f + 0.55f * pulse_phase;
+                rdl->AddCircleFilled(ImVec2(rp.x + 6.0f, rp.y + 8.0f), 4.5f, ThemePalette::toU32(dot_col));
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 16.0f);
+                ImGui::TextColored(
+                    pal.negative,
+                    "REC: %s (%.1fs)",
+                    b.label.c_str(),
+                    static_cast<double>(elapsed_ms) / 1000.0
+                );
+                if (ImGui::SmallButton("Selesai##cb_rec_finish")) {
+                    (void)triggerButton(
+                        board,
+                        clip_manager,
+                        b.id,
+                        playhead_ms,
+                        media_duration_ms,
+                        i18n,
+                        callbacks
+                    );
+                }
+                ImGui::SameLine(0.0f, 6.0f);
+                if (ImGui::SmallButton("Batal##cb_rec_cancel")) {
+                    board.cancelAllPendingClips();
+                    if (callbacks.on_toast) {
+                        callbacks.on_toast("Perekaman tag dibatalkan", false);
+                    }
+                }
+            }
+            ImGui::EndChild();
+            ImGui::PopStyleColor(2);
+            ImGui::Spacing();
+            break;
+        }
+    }
 
     if (ImGui::BeginChild("##cb_grid_scroll", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None)) {
         ImGuiStorage* storage = ImGui::GetStateStorage();
@@ -378,6 +453,21 @@ void CodingBoardPanel::renderTaggingGrid(
                 const bool hovered = ImGui::IsItemHovered();
                 const bool held = ImGui::IsItemActive();
                 ImGui::EndDisabled();
+
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
+                    if (!has_video) {
+                        ImGui::SetTooltip("Impor video terlebih dahulu untuk menandai momen");
+                    } else {
+                        const std::string hk_tip = hotkey_router.effectiveHotkeyForButton(btn);
+                        ImGui::SetTooltip(
+                            "%s%s\nPre-roll: -%.0fs | Post-roll: +%.0fs",
+                            btn.label.c_str(),
+                            hk_tip.empty() ? "" : (" [" + hk_tip + "]").c_str(),
+                            static_cast<double>(btn.pre_roll_ms) / 1000.0,
+                            static_cast<double>(btn.post_roll_ms) / 1000.0
+                        );
+                    }
+                }
 
                 if (clicked && has_video) {
                     triggerButton(
@@ -537,6 +627,9 @@ void CodingBoardPanel::renderBoardEditor(
             if (db != nullptr && db->isOpen()) {
                 (void)board.saveToDatabase(*db, true);
             }
+            if (callbacks.on_toast) {
+                callbacks.on_toast("Tombol tag baru ditambahkan", false);
+            }
         }
     }
 
@@ -549,8 +642,12 @@ void CodingBoardPanel::renderBoardEditor(
         const std::filesystem::path out_path =
             templates_dir / PortablePaths::utf8ToWide(safe_name + ".json");
         const auto exp_res = CodingBoardSerializer::exportToFile(board.toBoardData(true), out_path);
-        if (exp_res.ok() && callbacks.on_toast) {
-            callbacks.on_toast(i18n.tr("tagging.saved_template") + ": " + safe_name + ".json", false);
+        if (callbacks.on_toast) {
+            if (exp_res.ok()) {
+                callbacks.on_toast(i18n.tr("tagging.saved_template") + ": " + safe_name + ".json", false);
+            } else {
+                callbacks.on_toast("Gagal menyimpan template: " + exp_res.error().message, false);
+            }
         }
     }
 
@@ -660,22 +757,48 @@ void CodingBoardPanel::renderBoardEditor(
                 }
 
                 // Reorder & Delete controls.
-                if (ImGui::SmallButton((i18n.tr("tagging.move_up") + "##ed_up").c_str()) && idx > 0) {
+                ImGui::BeginDisabled(idx == 0);
+                if (ImGui::SmallButton((i18n.tr("tagging.move_up") + "##ed_up").c_str())) {
                     (void)board.reorderButton(btn.id, static_cast<int>(idx) - 1);
+                    if (db != nullptr && db->isOpen()) {
+                        (void)board.saveToDatabase(*db, true);
+                    }
+                    if (callbacks.on_toast) {
+                        callbacks.on_toast("Urutan tombol dipindahkan ke atas", false);
+                    }
+                }
+                ImGui::EndDisabled();
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && idx == 0) {
+                    ImGui::SetTooltip("Tombol sudah berada di posisi paling atas");
                 }
                 ImGui::SameLine();
-                if (ImGui::SmallButton((i18n.tr("tagging.move_down") + "##ed_dn").c_str()) &&
-                    idx + 1 < ids.size()) {
+                const bool is_last = (idx + 1 >= ids.size());
+                ImGui::BeginDisabled(is_last);
+                if (ImGui::SmallButton((i18n.tr("tagging.move_down") + "##ed_dn").c_str())) {
                     (void)board.reorderButton(btn.id, static_cast<int>(idx) + 1);
+                    if (db != nullptr && db->isOpen()) {
+                        (void)board.saveToDatabase(*db, true);
+                    }
+                    if (callbacks.on_toast) {
+                        callbacks.on_toast("Urutan tombol dipindahkan ke bawah", false);
+                    }
+                }
+                ImGui::EndDisabled();
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && is_last) {
+                    ImGui::SetTooltip("Tombol sudah berada di posisi paling bawah");
                 }
                 ImGui::SameLine();
                 ImGui::PushStyleColor(ImGuiCol_Button, pal.negative);
                 ImGui::PushStyleColor(ImGuiCol_Text, pal.accent_text);
                 if (ImGui::SmallButton((i18n.tr("tagging.delete_button") + "##ed_del").c_str())) {
+                    const std::string del_label = btn.label;
                     (void)board.removeButton(btn.id);
                     editing_button_id_.clear();
                     if (db != nullptr && db->isOpen()) {
                         (void)board.saveToDatabase(*db, true);
+                    }
+                    if (callbacks.on_toast) {
+                        callbacks.on_toast("Tombol '" + del_label + "' dihapus", false);
                     }
                 }
                 ImGui::PopStyleColor(2);

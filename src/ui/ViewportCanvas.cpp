@@ -691,6 +691,12 @@ void ViewportCanvas::update(bool handle_shortcuts) {
     if (isPlaying() && !is_scrubbing_) {
         const TimecodeMs master_ms = audio_engine_.currentAudioTimeMs();
         if (duration_ms_ > 0 && master_ms >= duration_ms_) {
+            if (loop_playback_) {
+                seekToTimeMs(0);
+                audio_engine_.setRate(playback_rate_);
+                audio_engine_.play();
+                return;
+            }
             pause();
             const int64_t last_idx = std::max<int64_t>(0, video_decoder_.totalFrames() - 1);
             auto last_f = video_decoder_.seekToFrame(last_idx);
@@ -742,6 +748,29 @@ std::string ViewportCanvas::formatTimecodeFf(TimecodeMs ms, double fps) {
 
 std::string ViewportCanvas::formattedTimecode() const {
     const double fps = hasVideo() ? video_decoder_.mediaInfo().fps() : 30.0;
+    if (duration_ms_ < 3600000) {
+        // Compact MM:SS.ff / MM:SS.ff for clips and standard halves under 1 hour.
+        auto fmtShort = [fps](TimecodeMs ms) -> std::string {
+            if (ms < 0) ms = 0;
+            const double safe_fps = (fps > 1.0 && fps <= 240.0) ? fps : 30.0;
+            const int64_t total_sec = ms / 1000;
+            const int64_t minutes = total_sec / 60;
+            const int64_t seconds = total_sec % 60;
+            const int64_t rem_ms = ms % 1000;
+            const int frames = static_cast<int>(std::floor((static_cast<double>(rem_ms) * safe_fps) / 1000.0));
+            char buf[32] = {};
+            std::snprintf(
+                buf,
+                sizeof(buf),
+                "%02lld:%02lld.%02d",
+                static_cast<long long>(minutes),
+                static_cast<long long>(seconds),
+                frames
+            );
+            return std::string(buf);
+        };
+        return fmtShort(current_time_ms_) + " / " + fmtShort(duration_ms_);
+    }
     return formatTimecodeFf(current_time_ms_, fps) + " / " + formatTimecodeFf(duration_ms_, fps);
 }
 
@@ -1057,23 +1086,44 @@ void ViewportCanvas::render(
         }
         ImGui::PopItemWidth();
 
-        // Mute toggle + Volume slider (0% - 100%).
-        ImGui::SameLine(0.0f, 10.0f);
-        const bool muted = audio_engine_.isMuted() || !audio_engine_.hasAudio();
-        const std::string mute_lbl =
-            std::string(muted ? icons::kVolumeX : icons::kVolume2) + "##MuteBtn";
-        if (Ui::IconButton(mute_lbl.c_str(), theme, tr_h)) {
-            if (audio_engine_.hasAudio()) {
-                audio_engine_.setMuted(!audio_engine_.isMuted());
-            }
+        // Loop playback toggle.
+        ImGui::SameLine(0.0f, 6.0f);
+        if (loop_playback_) {
+            pushAccentButton(pal);
+        }
+        if (ImGui::Button((std::string(icons::kRefreshCw) + "##LoopToggleBtn").c_str(), ImVec2(tr_h, tr_h))) {
+            loop_playback_ = !loop_playback_;
+        }
+        if (loop_playback_) {
+            popAccentButton();
         }
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("%s", (muted ? i18n.tr("transport.muted") : i18n.tr("transport.audio")).c_str());
+            ImGui::SetTooltip("%s", loop_playback_ ? "Loop aktif (klik untuk mematikan)" : "Ulangi pemutaran (Loop)");
+        }
+
+        // Mute toggle + Volume slider (0% - 100%).
+        ImGui::SameLine(0.0f, 8.0f);
+        const bool has_audio = audio_engine_.hasAudio();
+        const bool muted = audio_engine_.isMuted() || !has_audio;
+        const std::string mute_lbl =
+            std::string(muted ? icons::kVolumeX : icons::kVolume2) + "##MuteBtn";
+        ImGui::BeginDisabled(!has_audio);
+        if (Ui::IconButton(mute_lbl.c_str(), theme, tr_h)) {
+            audio_engine_.setMuted(!audio_engine_.isMuted());
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            if (!has_audio) {
+                ImGui::SetTooltip("Video ini tidak memiliki trek audio");
+            } else {
+                ImGui::SetTooltip("%s", (muted ? i18n.tr("transport.muted") : i18n.tr("transport.audio")).c_str());
+            }
         }
 
         ImGui::SameLine(0.0f, 6.0f);
         float vol_pct = audio_engine_.volume() * 100.0f;
-        ImGui::PushItemWidth(76.0f);
+        ImGui::BeginDisabled(!has_audio);
+        ImGui::PushItemWidth(72.0f);
         if (ImGui::SliderFloat("##VolumeSlider", &vol_pct, 0.0f, 100.0f, "%.0f%%")) {
             audio_engine_.setVolume(vol_pct / 100.0f);
             if (vol_pct > 0.0f && audio_engine_.isMuted()) {
@@ -1081,6 +1131,10 @@ void ViewportCanvas::render(
             }
         }
         ImGui::PopItemWidth();
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !has_audio) {
+            ImGui::SetTooltip("Video ini tidak memiliki trek audio");
+        }
 
         // Optional Lineup Overlay toggle button in transport bar (Workspace 1).
         if (show_lineup_overlay != nullptr) {
@@ -1351,6 +1405,8 @@ void ViewportCanvas::renderTelestrationOverlay(
                 }
             }
             ImGui::SameLine(0.0f, 4.0f);
+            const bool has_mapping = !tele.calib_points->empty() || has_h;
+            ImGui::BeginDisabled(!has_mapping);
             if (ImGui::Button((i18n.tr("telestration.remove_mapping") + "##CalRem").c_str(), ImVec2(78.0f, 22.0f))) {
                 tele.calib_points->clear();
                 pending_calib_video_pt_ = false;
@@ -1360,6 +1416,10 @@ void ViewportCanvas::renderTelestrationOverlay(
                 if (tele.on_calibration_changed) {
                     tele.on_calibration_changed();
                 }
+            }
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !has_mapping) {
+                ImGui::SetTooltip("Belum ada titik kalibrasi untuk dihapus");
             }
             ImGui::SameLine(0.0f, 4.0f);
             pushAccentButton(pal);

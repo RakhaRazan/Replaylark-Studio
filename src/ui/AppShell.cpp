@@ -207,6 +207,7 @@ void AppShell::openVideoFile(const std::filesystem::path& path) {
     opened_video_path_ = path;
     const auto vp_res = viewport_.openVideo(path, *hw_, settings_mgr_->settings(), paths_->cacheDir());
     if (!vp_res.ok()) {
+        showToast("Gagal membuka video: " + vp_res.error().message, ToastKind::Error);
         return;
     }
 
@@ -242,6 +243,10 @@ void AppShell::openVideoFile(const std::filesystem::path& path) {
     }
 
     clip_list_panel_.setActiveVideoSource(path, paths_->cacheDir());
+    showToast(
+        "Video dimuat: " + PortablePaths::wideToUtf8(path.filename().wstring()),
+        ToastKind::Success
+    );
 }
 
 Result<void> AppShell::openExistingProjectDir(const std::filesystem::path& project_dir) {
@@ -303,6 +308,10 @@ Result<void> AppShell::openExistingProjectDir(const std::filesystem::path& proje
     board2d_panel_.stopPlayback();
 
     active_tab_ = WorkspaceTab::Tagging;
+    showToast(
+        "Proyek dibuka: " + PortablePaths::wideToUtf8(project_dir.filename().wstring()),
+        ToastKind::Success
+    );
     return Result<void>::success();
 }
 
@@ -360,6 +369,7 @@ void AppShell::shutdown() noexcept {
 
     // 2. Stop media workers (ProxyGenerator, ThumbnailStripGen, VideoDecoder) and release GL textures
     //    while the OpenGL context is still active.
+    board2d_presenter_tex_.reset();
     clip_list_panel_.shutdown();
     lineup_overlay_panel_.shutdown();
     pdf_report_panel_.shutdown();
@@ -482,7 +492,7 @@ bool AppShell::renderOneFrame() {
     }
     renderNewProjectModal();
     renderRelinkVideoModal();
-    renderToastOverlay(w, h);
+    renderAboutModal();
 
     if (render_export_dialog_.isOpen()) {
         const render::OffscreenRenderContext rctx = buildOffscreenRenderContext();
@@ -520,26 +530,16 @@ bool AppShell::renderOneFrame() {
             unloadAiModels();
         },
         ImGui::GetIO().Framerate,
-        viewport_.activeDecoderLabel(*hw_)
+        viewport_.activeDecoderLabel(*hw_),
+        dual_screen_presenter_.isOpen(),
+        dual_screen_presenter_.activeMonitorLabel(),
+        [this](const std::string& msg) {
+            showToast(msg, ToastKind::Success);
+        }
     );
 
-    if (dual_screen_presenter_.isOpen()) {
-        if (!ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
-            closeDualScreenPresenter();
-        } else {
-            const bool was_open = dual_screen_presenter_.isOpen();
-            dual_screen_presenter_.presentFrame(
-                viewport_.outputTextureId(),
-                viewport_.videoFrameWidth(),
-                viewport_.videoFrameHeight()
-            );
-            if (was_open && !dual_screen_presenter_.isOpen() &&
-                dual_screen_presenter_.wasHotUnplugged()) {
-                showToast(i18n_->tr("dual_screen.hot_unplug_toast"), false);
-            }
-        }
-    }
-    dual_screen_active_ = dual_screen_presenter_.isOpen();
+    presentDualScreenFrame();
+    renderToastOverlay(w, h);
 
     ImGui::Render();
 
@@ -648,8 +648,16 @@ void AppShell::renderTopBar(float width) {
                 }
                 ImGui::EndMenu();
             }
-            if (ImGui::MenuItem(i18n_->tr("tagging.close_project").c_str(), nullptr, false, project_db_.isOpen())) {
+            if (ImGui::MenuItem("Simpan Proyek", "Ctrl+S", false, project_db_.isOpen() || settings_mgr_ != nullptr)) {
+                saveActiveProjectAndSettings();
+            }
+            const bool proj_open = project_db_.isOpen();
+            if (ImGui::MenuItem(i18n_->tr("tagging.close_project").c_str(), nullptr, false, proj_open)) {
                 closeProject();
+                showToast("Proyek ditutup", ToastKind::Info);
+            }
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !proj_open) {
+                ImGui::SetTooltip("Tidak ada proyek yang sedang terbuka");
             }
             ImGui::Separator();
             if (ImGui::MenuItem(i18n_->tr("menus.file_import_video").c_str())) {
@@ -659,16 +667,20 @@ void AppShell::renderTopBar(float width) {
             if (ImGui::MenuItem((i18n_->tr("menus.file_import_tags") + "...").c_str(), nullptr, false, has_project)) {
                 promptImportSportscodeXml();
             }
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !has_project) {
+                ImGui::SetTooltip("Impor video atau buka proyek terlebih dahulu");
+            }
             if (ImGui::BeginMenu(i18n_->tr("menus.file_export_tags").c_str(), has_project)) {
                 const bool has_sel = clip_manager_ && !clip_manager_->selectedClipIds().empty();
-                if (ImGui::MenuItem(i18n_->tr("tagging.export_all_xml").c_str())) {
+                const bool has_any_clips = clip_manager_ && !clip_manager_->clips().empty();
+                if (ImGui::MenuItem(i18n_->tr("tagging.export_all_xml").c_str(), nullptr, false, has_any_clips)) {
                     promptExportInterchange(true, false);
                 }
                 if (ImGui::MenuItem(i18n_->tr("tagging.export_selected_xml").c_str(), nullptr, false, has_sel)) {
                     promptExportInterchange(true, true);
                 }
                 ImGui::Separator();
-                if (ImGui::MenuItem(i18n_->tr("tagging.export_all_csv").c_str())) {
+                if (ImGui::MenuItem(i18n_->tr("tagging.export_all_csv").c_str(), nullptr, false, has_any_clips)) {
                     promptExportInterchange(false, false);
                 }
                 if (ImGui::MenuItem(i18n_->tr("tagging.export_selected_csv").c_str(), nullptr, false, has_sel)) {
@@ -677,16 +689,40 @@ void AppShell::renderTopBar(float width) {
                 ImGui::EndMenu();
             }
             ImGui::Separator();
-            if (ImGui::MenuItem((i18n_->tr("menus.file_export_video") + "...").c_str())) {
+            const bool can_export_video = !editor_sequence_.strips().empty();
+            const bool can_export_still = !editor_sequence_.strips().empty() || viewport_.hasVideo();
+            if (ImGui::MenuItem((i18n_->tr("menus.file_export_video") + "...").c_str(), nullptr, false, can_export_video)) {
                 render_export_dialog_.openForMontage(
                     active_project_dir_.empty() ? paths_->projectsDir() : active_project_dir_
                 );
             }
-            if (ImGui::MenuItem((i18n_->tr("menus.file_export_still") + "...").c_str())) {
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !can_export_video) {
+                ImGui::SetTooltip("Tambahkan minimal satu klip ke timeline Editor terlebih dahulu");
+            }
+            if (ImGui::MenuItem((i18n_->tr("menus.file_export_still") + "...").c_str(), nullptr, false, can_export_still)) {
+                if (editor_sequence_.strips().empty() && viewport_.hasVideo()) {
+                    // Populate a full-video reference strip so still-frame export works directly on an imported video.
+                    timeline::TimelineStrip strip;
+                    strip.id = editor_sequence_.generateUniqueStripId("vid");
+                    strip.sequence_id = editor_sequence_.metadata().id;
+                    strip.type = timeline::StripType::Video;
+                    strip.track_index = timeline::kTrackVideo;
+                    strip.timeline_start_ms = 0;
+                    strip.media_id = active_project_media_id_;
+                    strip.media_duration_ms = viewport_.durationMs();
+                    strip.source_in_ms = 0;
+                    strip.source_out_ms = std::max<TimecodeMs>(1000, viewport_.durationMs());
+                    strip.drawing_scene_id = editor_scene_graph_.scene().id;
+                    strip.timeline_duration_ms = strip.source_out_ms;
+                    editor_sequence_.addStrip(std::move(strip));
+                }
                 render_export_dialog_.openForStillFrame(
-                    timeline_panel_.playheadMs(),
+                    editor_sequence_.strips().empty() ? viewport_.currentTimeMs() : timeline_panel_.playheadMs(),
                     active_project_dir_.empty() ? paths_->projectsDir() : active_project_dir_
                 );
+            }
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !can_export_still) {
+                ImGui::SetTooltip("Impor video atau tambahkan klip ke timeline terlebih dahulu");
             }
             ImGui::Separator();
             if (ImGui::MenuItem(i18n_->tr("menus.file_settings").c_str())) {
@@ -701,19 +737,37 @@ void AppShell::renderTopBar(float width) {
 
         menuButton(i18n_->tr("menus.edit"), "##MenuEdit", "##PopupEdit");
         if (ImGui::BeginPopup("##PopupEdit")) {
-            if (ImGui::MenuItem(i18n_->tr("menus.edit_undo").c_str(), "Ctrl+Z", false, command_stack_.canUndo())) {
-                (void)command_stack_.undo();
+            const bool can_undo = command_stack_.canUndo();
+            if (ImGui::MenuItem(i18n_->tr("menus.edit_undo").c_str(), "Ctrl+Z", false, can_undo)) {
+                executeUndoWithToast();
             }
-            if (ImGui::MenuItem(i18n_->tr("menus.edit_redo").c_str(), "Ctrl+Y", false, command_stack_.canRedo())) {
-                (void)command_stack_.redo();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !can_undo) {
+                ImGui::SetTooltip("Tidak ada aksi untuk dibatalkan");
+            }
+            const bool can_redo = command_stack_.canRedo();
+            if (ImGui::MenuItem(i18n_->tr("menus.edit_redo").c_str(), "Ctrl+Y", false, can_redo)) {
+                executeRedoWithToast();
+            }
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !can_redo) {
+                ImGui::SetTooltip("Tidak ada aksi untuk diulangi");
             }
             ImGui::EndPopup();
         }
 
         menuButton(i18n_->tr("menus.view"), "##MenuView", "##PopupView");
         if (ImGui::BeginPopup("##PopupView")) {
-            ImGui::MenuItem("Coding Board Panel", nullptr, &show_coding_panel_);
-            ImGui::MenuItem("Clip Manager Panel", nullptr, &show_clip_panel_);
+            if (ImGui::MenuItem("Coding Board Panel", nullptr, &show_coding_panel_)) {
+                showToast(
+                    show_coding_panel_ ? "Panel Coding Board ditampilkan" : "Panel Coding Board disembunyikan",
+                    ToastKind::Info
+                );
+            }
+            if (ImGui::MenuItem("Clip Manager Panel", nullptr, &show_clip_panel_)) {
+                showToast(
+                    show_clip_panel_ ? "Panel Daftar Klip ditampilkan" : "Panel Daftar Klip disembunyikan",
+                    ToastKind::Info
+                );
+            }
             ImGui::Separator();
             bool ds_checked = dual_screen_active_;
             if (ImGui::MenuItem(i18n_->tr("menus.view_dual_screen").c_str(), "F11", &ds_checked)) {
@@ -724,6 +778,20 @@ void AppShell::renderTopBar(float width) {
 
         menuButton("Tools", "##MenuTools", "##PopupTools");
         if (ImGui::BeginPopup("##PopupTools")) {
+            if (ImGui::MenuItem(i18n_->tr("menus.view_dual_screen").c_str(), "F11")) {
+                (void)toggleDualScreenPresenter();
+            }
+            const bool has_vid = viewport_.hasVideo();
+            if (ImGui::MenuItem(i18n_->tr("telestration.calibrate_pitch").c_str(), nullptr, false, has_vid)) {
+                active_tab_ = WorkspaceTab::VideoEditor;
+                is_calibrating_pitch_ = true;
+                active_tool_ = DrawingTool::Select;
+                showToast("Mode kalibrasi lapangan aktif - klik 4 titik di lapangan", ToastKind::Info);
+            }
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !has_vid) {
+                ImGui::SetTooltip("Impor video terlebih dahulu untuk kalibrasi lapangan");
+            }
+            ImGui::Separator();
             if (ImGui::MenuItem(i18n_->tr("menus.file_settings").c_str())) {
                 settings_modal_.open();
             }
@@ -732,8 +800,17 @@ void AppShell::renderTopBar(float width) {
 
         menuButton(i18n_->tr("menus.help"), "##MenuHelp", "##PopupHelp");
         if (ImGui::BeginPopup("##PopupHelp")) {
-            ImGui::TextUnformatted("Replaylark v1.0.0");
-            ImGui::TextColored(pal.text_secondary, "%s", i18n_->tr("app.tagline").c_str());
+            if (ImGui::MenuItem("Pintasan Keyboard...")) {
+                openSettingsTab(4);
+            }
+            if (ImGui::MenuItem("Diagnostik Sistem...")) {
+                openSettingsTab(6);
+            }
+            ImGui::Separator();
+            if (ImGui::MenuItem("Tentang Replaylark...")) {
+                about_modal_open_ = true;
+                about_popup_req_ = true;
+            }
             ImGui::EndPopup();
         }
 
@@ -825,6 +902,16 @@ void AppShell::renderTopBar(float width) {
         if (dual_screen_active_) {
             ImGui::PopStyleColor();
             popAccentButton();
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+            if (dual_screen_active_) {
+                ImGui::SetTooltip(
+                    "Layar Ganda aktif (%s) - klik untuk menutup (F11 / ESC)",
+                    dual_screen_presenter_.activeMonitorLabel().c_str()
+                );
+            } else {
+                ImGui::SetTooltip("Buka Layar Ganda / Presenter pada monitor kedua (F11)");
+            }
         }
 
         ImGui::SetCursorPos(ImVec2(right_start_x + dual_w + m.sp_8, ctrl_y));
@@ -964,6 +1051,10 @@ void AppShell::renderWorkspaceTagging(float x, float y, float w, float h) {
                     appendClipsToEditorSequence();
                     active_tab_ = WorkspaceTab::VideoEditor;
                 };
+                cl_callbacks.on_send_single_clip_to_editor = [this](const TaggedClip& clip) {
+                    appendSingleClipToEditorSequence(clip);
+                    active_tab_ = WorkspaceTab::VideoEditor;
+                };
 
                 clip_list_panel_.render(
                     *clip_manager_,
@@ -1010,17 +1101,34 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
         const float insp_w = m.right_panel_w;
         const float vp_w = std::max(260.0f, avail.x - rail_w - insp_w - kGap * 2.0f);
 
-        // Keyboard tool shortcut V (Select) & Ctrl+Z / Ctrl+Y Undo/Redo.
-        if (!ImGui::GetIO().WantTextInput) {
-            if (ImGui::IsKeyPressed(ImGuiKey_V)) {
-                active_tool_ = DrawingTool::Select;
-            }
-            if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z)) {
-                (void)command_stack_.undo();
-                persistEditorScene();
-            } else if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Y)) {
-                (void)command_stack_.redo();
-                persistEditorScene();
+        // Keyboard tool shortcuts (V = Select, 1..8 = Drawing Tools, Delete = Delete selected graphic).
+        // Note: Global Ctrl+Z / Ctrl+Y / Ctrl+S / F11 are handled once in handleTaggingHotkeys().
+        if (!ImGui::GetIO().WantTextInput && !settings_modal_.isOpen() && !render_export_dialog_.isOpen()) {
+            const ImGuiIO& eio = ImGui::GetIO();
+            if (!eio.KeyCtrl && !eio.KeyAlt) {
+                if (ImGui::IsKeyPressed(ImGuiKey_V, false)) {
+                    active_tool_ = DrawingTool::Select;
+                }
+                if (viewport_.hasVideo()) {
+                    static constexpr std::array<std::pair<ImGuiKey, DrawingTool>, 8> kNumTools = {{
+                        {ImGuiKey_1, DrawingTool::PlayerRing},
+                        {ImGuiKey_2, DrawingTool::Spotlight},
+                        {ImGuiKey_3, DrawingTool::ArrowPath},
+                        {ImGuiKey_4, DrawingTool::ZonePolygon},
+                        {ImGuiKey_5, DrawingTool::RulerMeasure},
+                        {ImGuiKey_6, DrawingTool::OffsideLine},
+                        {ImGuiKey_7, DrawingTool::ConnectedLine},
+                        {ImGuiKey_8, DrawingTool::TextCallout}
+                    }};
+                    for (const auto& [key, tool] : kNumTools) {
+                        if (ImGui::IsKeyPressed(key, false)) {
+                            active_tool_ = tool;
+                        }
+                    }
+                }
+                if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) && !selected_editor_obj_id_.empty()) {
+                    deleteEditorObjectCommand(selected_editor_obj_id_);
+                }
             }
         }
 
@@ -1030,18 +1138,25 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
                           ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
         {
             DrawingToolbarCallbacks tb_cb;
-            tb_cb.on_mode_changed = [this](telestration::DrawMode m) {
-                draw_mode_idx_ = static_cast<int>(m);
+            tb_cb.on_mode_changed = [this](telestration::DrawMode m_new) {
+                draw_mode_idx_ = static_cast<int>(m_new);
                 persistEditorScene();
+                const char* mode_name = (m_new == telestration::DrawMode::Static) ? "Static 2D"
+                    : (m_new == telestration::DrawMode::Hybrid3D ? "Hybrid 3D" : "Dynamic 3D");
+                showToast(std::string("Mode gambar: ") + mode_name, ToastKind::Info);
             };
             tb_cb.on_toggle_calibration = [this]() {
                 is_calibrating_pitch_ = !is_calibrating_pitch_;
                 if (is_calibrating_pitch_) {
                     active_tool_ = DrawingTool::Select;
+                    showToast("Mode kalibrasi lapangan aktif - klik 4 titik referensi", ToastKind::Info);
+                } else {
+                    showToast("Mode kalibrasi lapangan selesai", ToastKind::Info);
                 }
             };
-            tb_cb.on_toggle_turf_keying = [this](bool /*enabled*/) {
+            tb_cb.on_toggle_turf_keying = [this](bool enabled) {
                 persistEditorScene();
+                showToast(enabled ? "Turf Keying (overlay di bawah pemain) aktif" : "Turf Keying nonaktif", ToastKind::Info);
             };
 
             const int64_t clip_dur_ms = viewport_.hasVideo() ? viewport_.durationMs() : 0;
@@ -1054,7 +1169,8 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
                 is_calibrating_pitch_,
                 editor_scene_graph_.scene().turf_key_enabled,
                 clip_dur_ms,
-                tb_cb
+                tb_cb,
+                viewport_.hasVideo()
             );
         }
         ImGui::EndChild();
@@ -1238,7 +1354,9 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
                 }
             };
             insp_cb.on_auto_sample_grass = [this]() { autoSampleEditorTurf(); };
+            insp_cb.on_toast = [this](const std::string& msg) { showToast(msg, ToastKind::Success); };
 
+            tracking_ui_state_.has_video = viewport_.hasVideo();
             inspector_panel_.render(
                 theme_,
                 *i18n_,
@@ -1528,55 +1646,179 @@ void AppShell::renderWorkspaceReport(float x, float y, float w, float h) {
 }
 
 void AppShell::showToast(const std::string& message, bool show_undo) {
-    toast_message_ = message;
-    toast_show_undo_ = show_undo;
-    toast_expire_time_sec_ = ImGui::GetTime() + 4.0;
+    showToast(message, show_undo ? ToastKind::Success : ToastKind::Info, show_undo);
+}
+
+void AppShell::showToast(const std::string& message, ToastKind kind, bool show_undo) {
+    std::optional<ToastAction> act;
+    if (show_undo && command_stack_.canUndo() && i18n_ != nullptr) {
+        act = ToastAction{
+            i18n_->tr("tagging.undo_action"),
+            [this]() { executeUndoWithToast(); }
+        };
+    }
+    toast_manager_.push(message, kind, ToastManager::kDefaultDurationSec, std::move(act));
 }
 
 void AppShell::renderToastOverlay(float viewport_w, float viewport_h) {
-    if (toast_message_.empty() || ImGui::GetTime() > toast_expire_time_sec_) {
-        toast_message_.clear();
-        toast_show_undo_ = false;
+    toast_manager_.render(theme_, viewport_w, viewport_h, HardwareStatusBar::kHeightPx);
+}
+
+void AppShell::saveActiveProjectAndSettings() {
+    if (project_db_.isOpen()) {
+        (void)coding_board_.saveToDatabase(project_db_, true);
+        persistEditorScene();
+        (void)editor_sequence_.saveToDatabase(project_db_);
+    }
+    if (settings_mgr_ != nullptr && paths_ != nullptr) {
+        (void)settings_mgr_->save(paths_->settingsPath());
+    }
+    showToast("Proyek & pengaturan tersimpan", ToastKind::Success);
+}
+
+void AppShell::executeUndoWithToast() {
+    if (!command_stack_.canUndo()) {
+        return;
+    }
+    const std::string lbl = command_stack_.undoLabel();
+    if (command_stack_.undo()) {
+        persistEditorScene();
+        showToast("Undo: " + lbl, ToastKind::Info);
+    }
+}
+
+void AppShell::executeRedoWithToast() {
+    if (!command_stack_.canRedo()) {
+        return;
+    }
+    const std::string lbl = command_stack_.redoLabel();
+    if (command_stack_.redo()) {
+        persistEditorScene();
+        showToast("Redo: " + lbl, ToastKind::Info);
+    }
+}
+
+void AppShell::renderAboutModal() {
+    if (!about_modal_open_) {
+        return;
+    }
+    const ThemePalette& pal = theme_.palette();
+    const std::string popup_id = "Tentang Replaylark##AboutModal";
+    if (about_popup_req_) {
+        ImGui::OpenPopup(popup_id.c_str());
+        about_popup_req_ = false;
+    }
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(440.0f, 290.0f), ImGuiCond_Always);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, pal.bg_panel);
+    ImGui::PushStyleColor(ImGuiCol_Border, pal.border);
+
+    bool open_flag = about_modal_open_;
+    if (ImGui::BeginPopupModal(popup_id.c_str(), &open_flag,
+                               ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
+        ImGui::PushFont(theme_.fontPanelTitle());
+        ImGui::TextColored(pal.text_primary, "Replaylark v1.0.0");
+        ImGui::PopFont();
+        ImGui::TextColored(pal.text_secondary, "%s", i18n_->tr("app.tagline").c_str());
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        if (hw_ != nullptr) {
+            ImGui::TextColored(pal.text_secondary, "GPU: %s", hw_->selected_gpu.name.c_str());
+            ImGui::TextColored(pal.text_secondary, "Hardware Tier: Tier %d (%s)",
+                               static_cast<int>(hw_->tier), hardwareTierToString(hw_->tier));
+        }
+        ImGui::Spacing();
+        ImGui::TextColored(pal.text_primary, "Pintasan Utama:");
+        ImGui::TextColored(pal.text_secondary, "  Space          Putar / Jeda video atau animasi");
+        ImGui::TextColored(pal.text_secondary, "  Left / Right   Langkah 1 frame mundur / maju");
+        ImGui::TextColored(pal.text_secondary, "  Ctrl+Z / Y     Undo / Redo global");
+        ImGui::TextColored(pal.text_secondary, "  Ctrl+S         Simpan proyek & pengaturan");
+        ImGui::TextColored(pal.text_secondary, "  F11 / ESC      Buka / Tutup Layar Ganda");
+
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        pushAccentButton(pal);
+        if (ImGui::Button("Tutup##AboutCloseBtn", ImVec2(110.0f, 28.0f))) {
+            about_modal_open_ = false;
+            ImGui::CloseCurrentPopup();
+        }
+        popAccentButton();
+        ImGui::EndPopup();
+    } else {
+        about_modal_open_ = false;
+    }
+    ImGui::PopStyleColor(2);
+}
+
+void AppShell::presentDualScreenFrame() {
+    if (!dual_screen_presenter_.isOpen()) {
+        dual_screen_active_ = false;
         return;
     }
 
-    const ThemePalette& pal = theme_.palette();
-    const float toast_y = viewport_h - HardwareStatusBar::kHeightPx - 48.0f;
-    ImGui::SetNextWindowPos(
-        ImVec2(viewport_w * 0.5f, toast_y),
-        ImGuiCond_Always,
-        ImVec2(0.5f, 1.0f)
-    );
-    ImGui::SetNextWindowBgAlpha(0.94f);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, pal.card);
-    ImGui::PushStyleColor(ImGuiCol_Border, pal.accent);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 6.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 7.0f));
+    if (!ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        closeDualScreenPresenter();
+        return;
+    }
 
-    constexpr ImGuiWindowFlags kToastFlags =
-        ImGuiWindowFlags_NoDecoration |
-        ImGuiWindowFlags_AlwaysAutoResize |
-        ImGuiWindowFlags_NoSavedSettings |
-        ImGuiWindowFlags_NoFocusOnAppearing |
-        ImGuiWindowFlags_NoNav;
+    const bool was_open = dual_screen_presenter_.isOpen();
+    GLuint tex_id = 0;
+    int tex_w = 0;
+    int tex_h = 0;
 
-    if (ImGui::Begin("##TaggingToastOverlay", nullptr, kToastFlags)) {
-        ImGui::TextColored(pal.ink, "%s", toast_message_.c_str());
-        if (toast_show_undo_ && command_stack_.canUndo()) {
-            ImGui::SameLine(0.0f, 10.0f);
-            pushAccentButton(pal);
-            if (ImGui::SmallButton((i18n_->tr("tagging.undo_action") + "##ToastUndo").c_str())) {
-                (void)command_stack_.undo();
-                toast_message_.clear();
-                toast_show_undo_ = false;
+    if (active_tab_ == WorkspaceTab::Board2D && !board2d_documents_.empty()) {
+        const size_t doc_idx = std::min(board2d_panel_.activeDocIndex(), board2d_documents_.size() - 1);
+        const auto& doc = board2d_documents_[doc_idx];
+        const TimecodeMs sample_ms = board2d_panel_.isPlaying()
+            ? board2d_panel_.playheadMs()
+            : doc.keyframeStartMs(board2d_panel_.activeStepIndex());
+        constexpr int kBoardW = 1280;
+        constexpr int kBoardH = 720;
+        if (board2d::BoardExporter::renderFrameToRgba(
+                doc, sample_ms, kBoardW, kBoardH, board2d_preview_rgba_, true).ok()) {
+            if (!board2d_presenter_tex_.valid() ||
+                board2d_presenter_tex_.width() != kBoardW ||
+                board2d_presenter_tex_.height() != kBoardH) {
+                GLuint id = 0;
+                glGenTextures(1, &id);
+                board2d_presenter_tex_.assign(id, kBoardW, kBoardH);
+                glBindTexture(GL_TEXTURE_2D, id);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kBoardW, kBoardH, 0, GL_RGBA, GL_UNSIGNED_BYTE, board2d_preview_rgba_.data());
+            } else {
+                glBindTexture(GL_TEXTURE_2D, board2d_presenter_tex_.id());
+                glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, kBoardW, kBoardH, GL_RGBA, GL_UNSIGNED_BYTE, board2d_preview_rgba_.data());
             }
-            popAccentButton();
+            glBindTexture(GL_TEXTURE_2D, 0);
+            tex_id = board2d_presenter_tex_.id();
+            tex_w = kBoardW;
+            tex_h = kBoardH;
+        }
+    } else if (viewport_.hasVideo() || viewport_.hasOverrideFrame()) {
+        tex_id = viewport_.outputTextureId();
+        tex_w = viewport_.videoFrameWidth();
+        tex_h = viewport_.videoFrameHeight();
+    }
+
+    dual_screen_presenter_.presentFrame(tex_id, tex_w, tex_h);
+    if (was_open && !dual_screen_presenter_.isOpen()) {
+        if (dual_screen_presenter_.wasHotUnplugged()) {
+            showToast(i18n_->tr("dual_screen.hot_unplug_toast"), ToastKind::Warning);
+        } else {
+            showToast("Layar Ganda ditutup", ToastKind::Info);
         }
     }
-    ImGui::End();
-
-    ImGui::PopStyleVar(2);
-    ImGui::PopStyleColor(2);
+    dual_screen_active_ = dual_screen_presenter_.isOpen();
 }
 
 void AppShell::handleTaggingHotkeys() {
@@ -1585,7 +1827,22 @@ void AppShell::handleTaggingHotkeys() {
         settings_modal_.isOpen() ||
         new_project_modal_open_ ||
         relink_modal_open_ ||
+        about_modal_open_ ||
+        render_export_dialog_.isOpen() ||
         ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+
+    // Global F11 Dual-Screen Presenter toggle (works across all workspaces outside text inputs).
+    if (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_F11, false)) {
+        (void)toggleDualScreenPresenter();
+    }
+
+    // Global Ctrl+1..4 workspace switcher outside modals/text inputs.
+    if (!io.WantTextInput && !modal_open && io.KeyCtrl && !io.KeyAlt) {
+        if (ImGui::IsKeyPressed(ImGuiKey_1, false)) active_tab_ = WorkspaceTab::Tagging;
+        else if (ImGui::IsKeyPressed(ImGuiKey_2, false)) active_tab_ = WorkspaceTab::VideoEditor;
+        else if (ImGui::IsKeyPressed(ImGuiKey_3, false)) active_tab_ = WorkspaceTab::Board2D;
+        else if (ImGui::IsKeyPressed(ImGuiKey_4, false)) active_tab_ = WorkspaceTab::PdfReport;
+    }
 
     const HotkeyContextMode mode =
         io.WantTextInput
@@ -1606,18 +1863,13 @@ void AppShell::handleTaggingHotkeys() {
         const HotkeyDispatchResult res = hotkey_router_.routeKey(in, mode, coding_board_);
         switch (res.action) {
             case HotkeyActionKind::EditUndo:
-                (void)command_stack_.undo();
+                executeUndoWithToast();
                 break;
             case HotkeyActionKind::EditRedo:
-                (void)command_stack_.redo();
+                executeRedoWithToast();
                 break;
             case HotkeyActionKind::FileSave:
-                if (project_db_.isOpen()) {
-                    (void)coding_board_.saveToDatabase(project_db_, true);
-                }
-                if (settings_mgr_ != nullptr && paths_ != nullptr) {
-                    (void)settings_mgr_->save(paths_->settingsPath());
-                }
+                saveActiveProjectAndSettings();
                 break;
             case HotkeyActionKind::TransportPlayPause:
                 if (active_tab_ == WorkspaceTab::Tagging) viewport_.togglePlayPause();
@@ -1819,6 +2071,9 @@ void AppShell::renderNewProjectModal() {
         }
         popAccentButton();
         ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !can_create) {
+            ImGui::SetTooltip("Isi judul proyek dan pilih file video terlebih dahulu");
+        }
 
         ImGui::EndPopup();
     } else if (!np_creating_async_) {
@@ -1975,6 +2230,11 @@ void AppShell::promptExportInterchange(bool is_xml, bool selected_only) {
         for (const auto& c : clip_manager_->clips()) {
             rows.push_back(c.toRow());
         }
+    }
+
+    if (rows.empty()) {
+        showToast("Belum ada klip untuk diekspor", ToastKind::Warning);
+        return;
     }
 
     const std::string stem = active_project_dir_.empty()
@@ -2178,6 +2438,7 @@ void AppShell::createEditorObjectCommand(
     );
     active_tool_ = DrawingTool::Select;
     persistEditorScene();
+    showToast("Objek gambar ditambahkan (" + t_str + ")", ToastKind::Success, true);
 }
 
 void AppShell::deleteEditorObjectCommand(const std::string& obj_id) {
@@ -2189,6 +2450,7 @@ void AppShell::deleteEditorObjectCommand(const std::string& obj_id) {
         std::make_unique<DeleteGraphicObjectCommand>(editor_scene_graph_, selected_editor_obj_id_, existing->toJson())
     );
     persistEditorScene();
+    showToast("Objek gambar dihapus", ToastKind::Info, true);
 }
 
 void AppShell::duplicateEditorObjectCommand(const std::string& obj_id) {
@@ -2210,6 +2472,7 @@ void AppShell::duplicateEditorObjectCommand(const std::string& obj_id) {
         std::make_unique<AddGraphicObjectCommand>(editor_scene_graph_, selected_editor_obj_id_, copy->toJson())
     );
     persistEditorScene();
+    showToast("Objek gambar diduplikasi", ToastKind::Success, true);
 }
 
 void AppShell::recomputeEditorHomography() {
@@ -2259,6 +2522,7 @@ void AppShell::autoSampleEditorTurf() {
     int fw = 0, fh = 0;
     const auto cap = viewport_.captureCurrentFrameRgba(rgba, fw, fh);
     if (!cap.ok() || !cap.value() || fw <= 0 || fh <= 0) {
+        showToast("Impor video terlebih dahulu untuk mengambil sampel rumput", ToastKind::Warning);
         return;
     }
 
@@ -2276,6 +2540,7 @@ void AppShell::autoSampleEditorTurf() {
         editor_scene_graph_.scene().turf_params = vision::TurfSegmentation::estimateFromFrame(mat_bgr);
     }
     persistEditorScene();
+    showToast("Warna rumput berhasil disampel otomatis", ToastKind::Success);
 }
 
 void AppShell::switchEditorPitchBlueprint(const std::string& blueprint_id) {
@@ -2311,21 +2576,29 @@ bool AppShell::toggleDualScreenPresenter() {
         return false;
     }
 
+    const auto& s = settings_mgr_->settings();
     const auto res = dual_screen_presenter_.open(
         gl_ctx_.window(),
-        settings_mgr_->settings().dual_screen_monitor_index
+        s.dual_screen_monitor_index,
+        s.dual_screen_borderless
     );
     if (!res.ok()) {
-        showToast(res.error().message, false);
+        showToast("Gagal membuka Layar Ganda: " + res.error().message, ToastKind::Error);
         dual_screen_active_ = false;
         return false;
     }
 
     dual_screen_active_ = true;
-    if (dual_screen_presenter_.isBorderlessExtendMode()) {
-        showToast(i18n_->tr("dual_screen.active_toast"), false);
+    if (dual_screen_presenter_.isSingleMonitorPreview()) {
+        showToast(
+            "Hanya 1 monitor terdeteksi - Jendela Preview Presenter dibuka (ESC / F11 untuk tutup)",
+            ToastKind::Warning
+        );
     } else {
-        showToast(i18n_->tr("dual_screen.single_monitor_hint"), false);
+        showToast(
+            "Layar Ganda aktif di " + dual_screen_presenter_.activeMonitorLabel() + " (ESC / F11 untuk tutup)",
+            ToastKind::Success
+        );
     }
     return true;
 }
@@ -2334,7 +2607,7 @@ void AppShell::closeDualScreenPresenter() noexcept {
     if (dual_screen_presenter_.isOpen()) {
         dual_screen_presenter_.close();
         if (i18n_ != nullptr) {
-            showToast(i18n_->tr("dual_screen.closed_toast"), false);
+            showToast("Layar Ganda ditutup", ToastKind::Info);
         }
     }
     dual_screen_active_ = false;
@@ -2365,6 +2638,32 @@ render::OffscreenRenderContext AppShell::buildOffscreenRenderContext() const {
         ctx.hw_caps = *hw_;
     }
     return ctx;
+}
+
+void AppShell::appendSingleClipToEditorSequence(const TaggedClip& clip) {
+    TimecodeMs cursor_ms = editor_sequence_.totalDurationMs();
+    timeline::TimelineStrip strip;
+    strip.id = editor_sequence_.generateUniqueStripId("clip");
+    strip.sequence_id = editor_sequence_.metadata().id;
+    strip.type = timeline::StripType::Video;
+    strip.track_index = timeline::kTrackVideo;
+    strip.timeline_start_ms = cursor_ms;
+    strip.media_id = clip.media_id.empty() ? active_project_media_id_ : clip.media_id;
+    strip.media_duration_ms = viewport_.durationMs();
+    strip.source_in_ms = clip.in_ms;
+    strip.source_out_ms = clip.out_ms;
+    strip.tagged_clip_id = clip.id;
+    strip.drawing_scene_id = editor_scene_graph_.scene().id;
+    strip.timeline_duration_ms = timeline::TimeRemapper::effectiveDurationMs(strip);
+    const std::string new_id = strip.id;
+    editor_sequence_.addStrip(std::move(strip));
+    if (project_db_.isOpen()) {
+        (void)editor_sequence_.saveToDatabase(project_db_);
+    }
+    timeline_panel_.setSelectedStripId(new_id);
+    timeline_panel_.setPlayheadMs(cursor_ms);
+    updateViewportForTimelinePlayhead(cursor_ms);
+    showToast("Klip '" + clip.label + "' dikirim ke Timeline", ToastKind::Success);
 }
 
 void AppShell::appendClipsToEditorSequence() {
@@ -2529,6 +2828,7 @@ void AppShell::startAutoTrackAllPlayersAsync() {
     tracking_ui_state_.is_tracking_async = true;
     tracking_ui_state_.progress = 0.0f;
     tracking_ui_state_.status_text = "Loading ONNX model...";
+    showToast("Pelacakan pemain AI dimulai...", ToastKind::Info);
     {
         std::lock_guard<std::mutex> lock(ai_progress_mutex_);
         ai_progress_shared_ = 0.0f;
