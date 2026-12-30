@@ -240,6 +240,12 @@ std::string SequenceModel::serializeStripMetadata(const TimelineStrip& strip) {
     if (!strip.drawing_scene_id.empty()) {
         j["drawing_scene_id"] = strip.drawing_scene_id;
     }
+    if (!strip.display_label.empty()) {
+        j["display_label"] = strip.display_label;
+    }
+    if (!strip.tag_color_hex.empty()) {
+        j["tag_color_hex"] = strip.tag_color_hex;
+    }
     if (!strip.parent_strip_id.empty()) {
         j["parent_strip_id"] = strip.parent_strip_id;
     }
@@ -328,6 +334,8 @@ TimelineStrip SequenceModel::deserializeStripRow(const TimelineStripRow& row) {
                 strip.type = stripTypeFromString(parsed["nle_strip_type"].get<std::string>());
             }
             strip.media_duration_ms = parsed.value("media_duration_ms", static_cast<TimecodeMs>(0));
+            strip.display_label = parsed.value("display_label", std::string{});
+            strip.tag_color_hex = parsed.value("tag_color_hex", std::string{});
             strip.drawing_scene_id = parsed.value("drawing_scene_id", std::string{});
             strip.parent_strip_id = parsed.value("parent_strip_id", std::string{});
             strip.anchor_src_ms = parsed.value("anchor_src_ms", static_cast<TimecodeMs>(0));

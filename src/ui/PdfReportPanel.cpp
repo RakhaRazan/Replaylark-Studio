@@ -208,7 +208,7 @@ void PdfReportPanel::initialize(
     locales_dir_ = locales_dir;
     config_.assets_dir = assets_dir;
     config_.locales_dir = locales_dir;
-    config_.output_language = default_report_lang.empty() ? "id" : default_report_lang;
+    config_.output_language = default_report_lang.empty() ? "en" : default_report_lang;
 
     light_theme_ = report::PdfTemplateTheme::loadFromFile(
         assets_dir / L"templates" / L"pdf_templates" / L"Minimalist_Light.json"
@@ -265,7 +265,7 @@ void PdfReportPanel::setOutputLanguage(const std::string& lang_code) {
 }
 
 void PdfReportPanel::ensurePreviewLanguageLoaded() {
-    const std::string target = config_.output_language.empty() ? "id" : config_.output_language;
+    const std::string target = config_.output_language.empty() ? "en" : config_.output_language;
     if (loaded_preview_lang_ == target) {
         return;
     }

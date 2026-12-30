@@ -94,6 +94,8 @@ struct TimelineStrip {
 
     std::string board2d_id;
     std::string tagged_clip_id;
+    std::string display_label;
+    std::string tag_color_hex;
     std::string drawing_scene_id;
     std::string parent_strip_id;
     TimecodeMs anchor_src_ms = 0;

@@ -300,6 +300,7 @@ private:
     RenderExportDialog render_export_dialog_;
     render::DualScreenPresenter dual_screen_presenter_;
     float timeline_height_ = TimelinePanel::kDefaultHeightPx;
+    bool track0_is_auto_full_placeholder_ = false;
 
     // Auto-Suggest Moments streaming background scanner
     std::atomic<bool> suggest_cancel_flag_{false};

@@ -145,6 +145,55 @@ private:
     BoardDocument after_;
 };
 
+class BoardDocumentByIdSnapshotCommand final : public ICommand {
+public:
+    BoardDocumentByIdSnapshotCommand(
+        std::vector<BoardDocument>& documents,
+        std::string doc_id,
+        ProjectDatabase* db,
+        std::string label,
+        BoardDocument before_state,
+        BoardDocument after_state
+    )
+        : documents_(documents),
+          doc_id_(std::move(doc_id)),
+          db_(db),
+          label_(std::move(label)),
+          before_(std::move(before_state)),
+          after_(std::move(after_state)) {}
+
+    void execute() override {
+        applyState(after_);
+    }
+
+    void undo() override {
+        applyState(before_);
+    }
+
+    std::string label() const override { return label_; }
+
+private:
+    void applyState(const BoardDocument& state) {
+        for (auto& d : documents_) {
+            if (d.id == doc_id_) {
+                d = state;
+                d.ensureAtLeastOneKeyframe();
+                if (db_ != nullptr && db_->isOpen()) {
+                    (void)d.saveToDatabase(*db_);
+                }
+                return;
+            }
+        }
+    }
+
+    std::vector<BoardDocument>& documents_;
+    std::string doc_id_;
+    ProjectDatabase* db_ = nullptr;
+    std::string label_;
+    BoardDocument before_;
+    BoardDocument after_;
+};
+
 } // namespace
 
 const char* pitchModeToString(PitchMode mode) noexcept {
@@ -806,6 +855,191 @@ void BoardDocument::commitMutation(
             std::move(after_state)
         )
     );
+}
+
+void BoardDocument::commitMutationById(
+    std::vector<BoardDocument>& documents,
+    const std::string& doc_id,
+    CommandStack& command_stack,
+    ProjectDatabase* db,
+    std::string label,
+    BoardDocument before_state,
+    BoardDocument after_state
+) {
+    command_stack.pushAndExecute(
+        std::make_unique<BoardDocumentByIdSnapshotCommand>(
+            documents,
+            doc_id,
+            db,
+            std::move(label),
+            std::move(before_state),
+            std::move(after_state)
+        )
+    );
+}
+
+std::string BoardDocument::generateUniqueDocumentId(
+    const std::vector<BoardDocument>& existing,
+    ProjectDatabase* db
+) {
+    std::set<std::string> used;
+    for (const auto& d : existing) {
+        if (!d.id.empty()) {
+            used.insert(d.id);
+        }
+    }
+    for (size_t idx = 1; idx < 1000000; ++idx) {
+        std::string cand = "board2d_" + std::to_string(idx);
+        if (used.find(cand) != used.end()) {
+            continue;
+        }
+        if (db != nullptr && db->isOpen()) {
+            try {
+                const auto row_res = db->loadBoard2dDocument(cand);
+                if (row_res.ok() && row_res.value().has_value()) {
+                    continue;
+                }
+            } catch (...) {
+                // Ignore DB lookup errors and still ensure uniqueness against in-memory docs.
+            }
+        }
+        return cand;
+    }
+    return "board2d_" + std::to_string(existing.size() + 1000001);
+}
+
+void BoardDocument::ensureValidDocumentList(
+    std::vector<BoardDocument>& documents,
+    size_t& active_doc_index,
+    size_t& active_step_index
+) {
+    if (documents.empty()) {
+        documents.push_back(BoardDocument::createDefault());
+        active_doc_index = 0;
+        active_step_index = 0;
+    }
+    if (active_doc_index >= documents.size()) {
+        active_doc_index = documents.size() - 1;
+    }
+    auto& active = documents[active_doc_index];
+    active.ensureAtLeastOneKeyframe();
+    if (active_step_index >= active.keyframes.size()) {
+        active_step_index = active.keyframes.size() - 1;
+    }
+}
+
+BoardDocument::ListMutationResult BoardDocument::createNewInList(
+    std::vector<BoardDocument>& documents,
+    ProjectDatabase* db,
+    const std::string& name_prefix
+) {
+    ListMutationResult out;
+    const std::string new_id = generateUniqueDocumentId(documents, db);
+    std::string suffix = std::to_string(documents.size() + 1);
+    const size_t pos = new_id.rfind('_');
+    if (pos != std::string::npos && pos + 1 < new_id.size()) {
+        suffix = new_id.substr(pos + 1);
+    }
+    const std::string prefix = name_prefix.empty() ? "Tactical Play" : name_prefix;
+    BoardDocument nd = BoardDocument::createDefault(new_id, prefix + " " + suffix);
+    nd.ensureAtLeastOneKeyframe();
+
+    if (db != nullptr && db->isOpen()) {
+        try {
+            const auto res = nd.saveToDatabase(*db);
+            if (!res.ok()) {
+                out.db_error = res.error().message;
+            }
+        } catch (const std::exception& ex) {
+            out.db_error = ex.what();
+        } catch (...) {
+            out.db_error = "Unknown database error while saving new board";
+        }
+    }
+
+    documents.push_back(std::move(nd));
+    out.active_index = documents.size() - 1;
+    out.mutated = true;
+    return out;
+}
+
+BoardDocument::ListMutationResult BoardDocument::duplicateInList(
+    std::vector<BoardDocument>& documents,
+    size_t source_index,
+    ProjectDatabase* db,
+    const std::string& copy_suffix
+) {
+    ListMutationResult out;
+    if (documents.empty()) {
+        documents.push_back(BoardDocument::createDefault());
+    }
+    const size_t src = std::min(source_index, documents.size() - 1);
+    BoardDocument copy = documents[src];
+    copy.id = generateUniqueDocumentId(documents, db);
+    const std::string suffix = copy_suffix.empty() ? " (Copy)" : copy_suffix;
+    copy.name = copy.name + suffix;
+    copy.ensureAtLeastOneKeyframe();
+
+    if (db != nullptr && db->isOpen()) {
+        try {
+            const auto res = copy.saveToDatabase(*db);
+            if (!res.ok()) {
+                out.db_error = res.error().message;
+            }
+        } catch (const std::exception& ex) {
+            out.db_error = ex.what();
+        } catch (...) {
+            out.db_error = "Unknown database error while duplicating board";
+        }
+    }
+
+    documents.push_back(std::move(copy));
+    out.active_index = documents.size() - 1;
+    out.mutated = true;
+    return out;
+}
+
+BoardDocument::ListMutationResult BoardDocument::deleteFromList(
+    std::vector<BoardDocument>& documents,
+    size_t delete_index,
+    ProjectDatabase* db,
+    const std::function<Result<void>(const std::string&)>& on_db_delete
+) {
+    ListMutationResult out;
+    if (documents.size() <= 1) {
+        if (documents.empty()) {
+            documents.push_back(BoardDocument::createDefault());
+        }
+        out.active_index = 0;
+        out.mutated = false;
+        return out;
+    }
+
+    const size_t del_idx = std::min(delete_index, documents.size() - 1);
+    const std::string del_id = documents[del_idx].id;
+
+    try {
+        if (on_db_delete) {
+            const auto res = on_db_delete(del_id);
+            if (!res.ok()) {
+                out.db_error = res.error().message;
+            }
+        } else if (db != nullptr && db->isOpen()) {
+            const auto res = db->deleteBoard2dDocument(del_id);
+            if (!res.ok()) {
+                out.db_error = res.error().message;
+            }
+        }
+    } catch (const std::exception& ex) {
+        out.db_error = ex.what();
+    } catch (...) {
+        out.db_error = "Unknown database error while deleting board";
+    }
+
+    documents.erase(documents.begin() + static_cast<std::ptrdiff_t>(del_idx));
+    out.active_index = std::min(del_idx, documents.size() - 1);
+    out.mutated = true;
+    return out;
 }
 
 } // namespace replaylark::board2d

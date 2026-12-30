@@ -317,12 +317,13 @@ int runSelfTestHw(const PortablePaths& paths, bool force_cpu = false) {
     const bool defaults_ok =
         sm_defaults.settings().theme == "dark" &&
         sm_defaults.settings().accent == "indigo" &&
-        sm_defaults.settings().ui_language == "id" &&
+        sm_defaults.settings().ui_language == "en" &&
+        sm_defaults.settings().report_language == "en" &&
         sm_defaults.settings().unit_system == "metric";
 
     const std::filesystem::path temp_settings =
         paths.cacheDir() / (L"self_test_settings_" + std::to_wstring(::GetCurrentProcessId()) + L".json");
-    sm_defaults.mutableSettings().ui_language = "en";
+    sm_defaults.mutableSettings().ui_language = "id";
     sm_defaults.mutableSettings().accent = "blue";
     sm_defaults.mutableSettings().ring_buffer_frames = 99; // Should clamp to 24.
     const auto save_res = sm_defaults.save(temp_settings);
@@ -333,7 +334,7 @@ int runSelfTestHw(const PortablePaths& paths, bool force_cpu = false) {
 
     const bool settings_ok =
         defaults_ok && save_res.ok() && load_res.ok() &&
-        sm_loaded.settings().ui_language == "en" &&
+        sm_loaded.settings().ui_language == "id" &&
         sm_loaded.settings().accent == "blue" &&
         sm_loaded.settings().ring_buffer_frames == 24 &&
         !std::filesystem::exists(temp_settings, rm_ec);
@@ -2159,7 +2160,7 @@ int runSmokeUi(
     }
 
     LocalizationManager i18n;
-    (void)i18n.initialize(paths.localesDir(), "id");
+    (void)i18n.initialize(paths.localesDir(), "en");
 
     AppShell shell;
     auto init_res = shell.initialize(paths, hw, settings_mgr, i18n, true);

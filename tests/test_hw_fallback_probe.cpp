@@ -457,3 +457,61 @@ TEST(HwFallbackProbe, FrameRingBufferStrictMemoryCapUnder100Seeks) {
     media::FrameRingBuffer default_ring(24, 1024ull * 1024ull * 1024ull);
     EXPECT_LE(default_ring.maxBytes(), media::FrameRingBuffer::kHardMaxBytes);
 }
+
+// ---------------------------------------------------------------------------
+// 7. Default Cold-Start Language ("en"), Corrupt/Unknown Fallback & Persistence
+// ---------------------------------------------------------------------------
+TEST(HwFallbackProbe, DefaultLanguageIsEnglishAndPersistsExplicitSelection) {
+    TempTestDir tmp(L"replaylark_test_default_lang");
+
+    // 1. Missing settings.json -> ui_language == "en" and report_language == "en"
+    {
+        SettingsManager sm;
+        const auto res = sm.load(tmp.path() / L"nonexistent_settings.json");
+        ASSERT_TRUE(res.ok()) << res.error().message;
+        EXPECT_EQ(sm.settings().ui_language, "en");
+        EXPECT_EQ(sm.settings().report_language, "en");
+    }
+
+    // 2. Corrupt/empty settings.json -> returns ParseError and keeps "en"
+    {
+        const std::filesystem::path corrupt = tmp.path() / L"corrupt.json";
+        std::ofstream ofs(corrupt, std::ios::binary);
+        ofs << "{ not valid json";
+        ofs.close();
+
+        SettingsManager sm;
+        const auto res = sm.load(corrupt);
+        EXPECT_FALSE(res.ok());
+        EXPECT_EQ(sm.settings().ui_language, "en");
+        EXPECT_EQ(sm.settings().report_language, "en");
+    }
+
+    // 3. Unknown locale code "xx" -> falls back to "en"
+    {
+        const std::filesystem::path unknown_loc = tmp.path() / L"unknown_locale.json";
+        std::ofstream ofs(unknown_loc, std::ios::binary);
+        ofs << R"({"schema_version":"1.0.0","general":{"ui_language":"xx","report_language":"xx"}})";
+        ofs.close();
+
+        SettingsManager sm;
+        const auto res = sm.load(unknown_loc);
+        ASSERT_TRUE(res.ok()) << res.error().message;
+        EXPECT_EQ(sm.settings().ui_language, "en");
+        EXPECT_EQ(sm.settings().report_language, "en");
+    }
+
+    // 4. Explicit save of "id" persists across reload
+    {
+        const std::filesystem::path saved = tmp.path() / L"saved_id.json";
+        SettingsManager sm_save;
+        sm_save.mutableSettings().ui_language = "id";
+        sm_save.mutableSettings().report_language = "id";
+        ASSERT_TRUE(sm_save.save(saved).ok());
+
+        SettingsManager sm_reload;
+        ASSERT_TRUE(sm_reload.load(saved).ok());
+        EXPECT_EQ(sm_reload.settings().ui_language, "id");
+        EXPECT_EQ(sm_reload.settings().report_language, "id");
+    }
+}

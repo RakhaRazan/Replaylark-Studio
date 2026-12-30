@@ -191,7 +191,8 @@ void TimelinePanel::renderActionBar(
     const std::filesystem::path& project_dir,
     const ThemeManager& theme,
     const LocalizationManager& i18n,
-    const TimelinePanelCallbacks& callbacks
+    const TimelinePanelCallbacks& callbacks,
+    TimecodeMs loaded_video_duration_ms
 ) {
     const ThemePalette& pal = theme.palette();
     const UiMetrics& m = theme.metrics();
@@ -573,27 +574,57 @@ void TimelinePanel::renderActionBar(
     const float content_max_x = ImGui::GetWindowContentRegionMax().x;
     const float target_right_x = std::max(ImGui::GetCursorPosX() + m.sp_8, content_max_x - right_group_w);
 
+    // Dynamic zoom bounds covering 10 s clips up to 3+ hour matches.
+    const double seq_sec = static_cast<double>(sequence.totalDurationMs()) / 1000.0;
+    const double vid_sec = static_cast<double>(loaded_video_duration_ms) / 1000.0;
+    const double total_sec = std::max({seq_sec, vid_sec, 10.0});
+    const float usable_w = std::max(120.0f, last_track_area_w_);
+    const float fit_pps = (usable_w * 0.96f) / static_cast<float>(total_sec);
+    const float min_pps = std::min(fit_pps, 0.05f);
+    constexpr float kMaxPps = 240.0f;
+
+    auto applyZoomAnchoredAtMs = [&](float new_pps, TimecodeMs anchor_ms) {
+        const float clamped = std::clamp(new_pps, min_pps, kMaxPps);
+        const float anchor_sec = static_cast<float>(anchor_ms) / 1000.0f;
+        const float old_screen_off = anchor_sec * pixels_per_sec_ - scroll_x_px_;
+        pixels_per_sec_ = clamped;
+        const float max_scroll = std::max(0.0f, static_cast<float>(total_sec) * pixels_per_sec_ - usable_w + 24.0f);
+        scroll_x_px_ = std::clamp(anchor_sec * pixels_per_sec_ - old_screen_off, 0.0f, max_scroll);
+    };
+
     float rx = target_right_x;
     ImGui::SetCursorPos(ImVec2(rx, btn_y));
     if (ImGui::Button("-###tl_zoom_out", ImVec2(zoom_btn_w, btn_h))) {
-        pixels_per_sec_ = std::clamp(pixels_per_sec_ * 0.8f, 12.0f, 220.0f);
+        applyZoomAnchoredAtMs(pixels_per_sec_ * 0.8f, playhead_ms_);
     }
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("%s", i18n.tr("tooltips.zoom_out").c_str());
     }
     rx += zoom_btn_w + m.sp_4;
 
+    // Logarithmic zoom slider mapped cleanly across [min_pps, kMaxPps].
+    const float log_min = std::log(std::max(1e-4f, min_pps));
+    const float log_max = std::log(kMaxPps);
+    const float log_span = std::max(1e-4f, log_max - log_min);
+    float zoom_norm = std::clamp(
+        (std::log(std::clamp(pixels_per_sec_, min_pps, kMaxPps)) - log_min) / log_span,
+        0.0f,
+        1.0f
+    );
     ImGui::SetCursorPos(ImVec2(rx, row_y + (bar_h - ImGui::GetFrameHeight()) * 0.5f));
     ImGui::SetNextItemWidth(zoom_slider_w);
-    ImGui::SliderFloat("##tl_zoom", &pixels_per_sec_, 12.0f, 220.0f, "");
+    if (ImGui::SliderFloat("##tl_zoom", &zoom_norm, 0.0f, 1.0f, "")) {
+        const float target_pps = std::exp(log_min + zoom_norm * log_span);
+        applyZoomAnchoredAtMs(target_pps, playhead_ms_);
+    }
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("%s (%.0f px/s)", i18n.tr("timeline.zoom").c_str(), pixels_per_sec_);
+        ImGui::SetTooltip("%s (%.2f px/s)", i18n.tr("timeline.zoom").c_str(), pixels_per_sec_);
     }
     rx += zoom_slider_w + m.sp_4;
 
     ImGui::SetCursorPos(ImVec2(rx, btn_y));
     if (ImGui::Button("+###tl_zoom_in", ImVec2(zoom_btn_w, btn_h))) {
-        pixels_per_sec_ = std::clamp(pixels_per_sec_ * 1.25f, 12.0f, 220.0f);
+        applyZoomAnchoredAtMs(pixels_per_sec_ * 1.25f, playhead_ms_);
     }
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("%s", i18n.tr("tooltips.zoom_in").c_str());
@@ -602,9 +633,7 @@ void TimelinePanel::renderActionBar(
 
     ImGui::SetCursorPos(ImVec2(rx, btn_y));
     if (ImGui::Button((fit_txt + "###tl_zoom_fit").c_str(), ImVec2(fit_btn_w, btn_h))) {
-        const TimecodeMs total_ms = std::max<TimecodeMs>(1000, sequence.totalDurationMs());
-        const float fit_pps = (std::max(120.0f, last_track_area_w_ - 24.0f) * 1000.0f) / static_cast<float>(total_ms);
-        pixels_per_sec_ = std::clamp(fit_pps, 12.0f, 220.0f);
+        pixels_per_sec_ = std::clamp(fit_pps, min_pps, kMaxPps);
         scroll_x_px_ = 0.0f;
     }
     if (ImGui::IsItemHovered()) {
@@ -797,7 +826,8 @@ void TimelinePanel::render(
     telestration::SceneGraph* scene_graph,
     std::string* selected_graphic_id,
     bool has_video,
-    const MatchScanResult* scan_result
+    const MatchScanResult* scan_result,
+    TimecodeMs loaded_video_duration_ms
 ) {
     const ThemePalette& pal = theme.palette();
     timeline::TimelineOperations ops(sequence, command_stack, project_db);
@@ -866,7 +896,7 @@ void TimelinePanel::render(
         }
     }
 
-    renderActionBar(sequence, command_stack, project_db, project_dir, theme, i18n, callbacks);
+    renderActionBar(sequence, command_stack, project_db, project_dir, theme, i18n, callbacks, loaded_video_duration_ms);
     ImGui::Separator();
 
     const ImVec2 avail = ImGui::GetContentRegionAvail();
@@ -878,17 +908,41 @@ void TimelinePanel::render(
     const UiMetrics& tm = theme.metrics();
     const float kHeaderW = 112.0f;
     const float kRulerH = 22.0f;
+    const float kHScrollBarH = 11.0f;
     // Lock each track lane height to exactly 28 px (DPI-scaled) inside a scrollable track canvas.
     const float lane_h = tm.control_h_sm;
     const float canvas_h = kRulerH + lane_h * static_cast<float>(timeline::kTrackCount);
 
+    const double seq_sec = static_cast<double>(sequence.totalDurationMs()) / 1000.0;
+    const double vid_sec = static_cast<double>(loaded_video_duration_ms) / 1000.0;
+    const double total_sec = std::max({seq_sec, vid_sec, 10.0});
+    const float est_track_w = std::max(60.0f, avail.x - kHeaderW);
+    const float fit_pps = (est_track_w * 0.96f) / static_cast<float>(total_sec);
+    const float min_pps = std::min(fit_pps, 0.05f);
+    constexpr float kMaxPps = 240.0f;
+
+    if (pending_fit_to_window_) {
+        pixels_per_sec_ = std::clamp(fit_pps, min_pps, kMaxPps);
+        scroll_x_px_ = 0.0f;
+        pending_fit_to_window_ = false;
+    } else {
+        pixels_per_sec_ = std::clamp(pixels_per_sec_, min_pps, kMaxPps);
+    }
+
+    const float content_w_px = static_cast<float>(total_sec) * pixels_per_sec_;
+    const float max_scroll_x_pre = std::max(0.0f, content_w_px - est_track_w + 24.0f);
+    const bool show_hscroll = (max_scroll_x_pre > 1.0f);
+    const float tracks_child_h = std::max(32.0f, avail.y - (show_hscroll ? (kHScrollBarH + 2.0f) : 0.0f));
+
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-    ImGui::BeginChild("##tl_tracks_scroll", ImVec2(avail.x, avail.y), ImGuiChildFlags_None);
+    ImGui::BeginChild("##tl_tracks_scroll", ImVec2(avail.x, tracks_child_h), ImGuiChildFlags_None);
     const ImVec2 scroll_avail = ImGui::GetContentRegionAvail();
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     const float track_area_x = origin.x + kHeaderW;
     const float track_area_w = std::max(60.0f, scroll_avail.x - kHeaderW);
     last_track_area_w_ = track_area_w;
+    const float max_scroll_x = std::max(0.0f, static_cast<float>(total_sec) * pixels_per_sec_ - track_area_w + 24.0f);
+    scroll_x_px_ = std::clamp(scroll_x_px_, 0.0f, max_scroll_x);
 
     // Interactive invisible canvas covering ruler + all 28 px tracks.
     ImGui::SetNextItemAllowOverlap();
@@ -900,13 +954,17 @@ void TimelinePanel::render(
     const bool hovered = ImGui::IsItemHovered();
     const ImVec2 mouse = ImGui::GetIO().MousePos;
 
-    // Ctrl+Wheel horizontal zoom, plain Wheel horizontal scroll.
+    // Ctrl+Wheel horizontal zoom around mouse cursor, plain Wheel horizontal scroll.
     if (hovered && ImGui::GetIO().MouseWheel != 0.0f) {
         if (ImGui::GetIO().KeyCtrl) {
-            const float factor = ImGui::GetIO().MouseWheel > 0.0f ? 1.15f : 0.87f;
-            pixels_per_sec_ = std::clamp(pixels_per_sec_ * factor, 12.0f, 220.0f);
+            const float factor = ImGui::GetIO().MouseWheel > 0.0f ? 1.25f : 0.8f;
+            const float cursor_off = std::max(0.0f, mouse.x - track_area_x);
+            const float anchor_sec = (cursor_off + scroll_x_px_) / std::max(1e-4f, pixels_per_sec_);
+            pixels_per_sec_ = std::clamp(pixels_per_sec_ * factor, min_pps, kMaxPps);
+            const float new_max_scroll = std::max(0.0f, static_cast<float>(total_sec) * pixels_per_sec_ - track_area_w + 24.0f);
+            scroll_x_px_ = std::clamp(anchor_sec * pixels_per_sec_ - cursor_off, 0.0f, new_max_scroll);
         } else {
-            scroll_x_px_ = std::max(0.0f, scroll_x_px_ - ImGui::GetIO().MouseWheel * 40.0f);
+            scroll_x_px_ = std::clamp(scroll_x_px_ - ImGui::GetIO().MouseWheel * 48.0f, 0.0f, max_scroll_x);
         }
     }
 
@@ -1020,9 +1078,43 @@ void TimelinePanel::render(
         }
     }
 
-    const TimecodeMs step_ms = (pixels_per_sec_ >= 80.0f) ? 1000
-        : (pixels_per_sec_ >= 32.0f) ? 2000 : 5000;
+    // Adaptive ruler ticks (zero overlapping labels from 10s up to 3h+).
+    static constexpr int kTickStepsSec[] = {1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600};
+    int chosen_step_sec = 3600;
+    for (int s_step : kTickStepsSec) {
+        if (static_cast<float>(s_step) * pixels_per_sec_ >= 75.0f) {
+            chosen_step_sec = s_step;
+            break;
+        }
+    }
+    const TimecodeMs step_ms = static_cast<TimecodeMs>(chosen_step_sec) * 1000;
     const TimecodeMs first_tick = (visible_start_ms / step_ms) * step_ms;
+
+    auto formatRulerTick = [&](TimecodeMs ms) -> std::string {
+        if (ms < 0) ms = 0;
+        const int64_t total_s = ms / 1000;
+        const int64_t hrs = total_s / 3600;
+        const int64_t mins = (total_s % 3600) / 60;
+        const int64_t secs = total_s % 60;
+        const int tenths = static_cast<int>((ms % 1000) / 100);
+        char buf[32] = {};
+        if (total_sec >= 3600.0) {
+            std::snprintf(buf, sizeof(buf), "%lld:%02lld:%02lld",
+                          static_cast<long long>(hrs),
+                          static_cast<long long>(mins),
+                          static_cast<long long>(secs));
+        } else if (chosen_step_sec < 2 && pixels_per_sec_ >= 100.0f) {
+            std::snprintf(buf, sizeof(buf), "%02lld:%02lld.%d",
+                          static_cast<long long>(mins),
+                          static_cast<long long>(secs),
+                          tenths);
+        } else {
+            std::snprintf(buf, sizeof(buf), "%02lld:%02lld",
+                          static_cast<long long>(mins),
+                          static_cast<long long>(secs));
+        }
+        return std::string(buf);
+    };
 
     ImGui::PushFont(theme.fontCaption());
     for (TimecodeMs t = first_tick; t <= visible_end_ms + step_ms; t += step_ms) {
@@ -1035,7 +1127,7 @@ void TimelinePanel::render(
             ImVec2(tx, origin.y + kRulerH),
             ThemePalette::toU32(pal.text_secondary)
         );
-        const std::string lbl = formatTimecodeShort(t);
+        const std::string lbl = formatRulerTick(t);
         dl->AddText(ImVec2(tx + 3.0f, origin.y + (kRulerH - ImGui::GetTextLineHeight()) * 0.5f),
                     ThemePalette::toU32(pal.text_secondary), lbl.c_str());
     }
@@ -1082,14 +1174,27 @@ void TimelinePanel::render(
 
         const float y0 = origin.y + kRulerH + static_cast<float>(strip.track_index) * lane_h + 2.0f;
         const float y1 = y0 + lane_h - 4.0f;
-        const float cx0 = std::max(x0, track_area_x);
-        const float cx1 = std::min(x1, origin.x + avail.x);
+        // Distinct 2 px visual separation between adjacent clips on Track 0.
+        const float sep_inset = (strip.type == timeline::StripType::Video && (x1 - x0) > 6.0f) ? 1.0f : 0.0f;
+        const float cx0 = std::max(x0 + sep_inset, track_area_x);
+        const float cx1 = std::min(x1 - sep_inset, origin.x + avail.x);
+        if (cx1 <= cx0) {
+            continue;
+        }
 
         const bool is_selected = (strip.id == selected_strip_id_);
         const ImVec4 fill = stripFillColor(strip.type, pal);
-        const ImVec4 border = is_selected ? pal.accent : pal.hairline;
+        const bool has_tag_col = (strip.type == timeline::StripType::Video && !strip.tag_color_hex.empty());
+        const ImVec4 tag_col = has_tag_col ? ThemeManager::parseHexColor(strip.tag_color_hex, pal.accent) : pal.accent;
+        const ImVec4 border = is_selected ? pal.accent : (has_tag_col ? withAlpha(tag_col, 0.75f) : pal.hairline);
 
         dl->AddRectFilled(ImVec2(cx0, y0), ImVec2(cx1, y1), ThemePalette::toU32(fill), 3.0f);
+
+        // Crisp top & left phase-color accent stripe on tagged clips.
+        if (has_tag_col) {
+            dl->AddRectFilled(ImVec2(cx0, y0), ImVec2(cx1, std::min(y1, y0 + 3.0f)), ThemePalette::toU32(tag_col), 2.0f);
+            dl->AddRectFilled(ImVec2(cx0, y0), ImVec2(std::min(cx1, cx0 + 3.5f), y1), ThemePalette::toU32(tag_col), 2.0f);
+        }
 
         // Visual diagonal pause stripes on Stop-Frame segments.
         if (strip.type == timeline::StripType::StopFrame) {
@@ -1107,8 +1212,8 @@ void TimelinePanel::render(
         // Subtle left/right trim handle grips on Video & Matte strips.
         if (strip.type != timeline::StripType::StopFrame && (cx1 - cx0) > 18.0f) {
             const ImU32 grip_col = ThemePalette::toU32(withAlpha(is_selected ? pal.accent : pal.text_secondary, 0.60f));
-            dl->AddRectFilled(ImVec2(cx0 + 1.0f, y0 + 3.0f), ImVec2(cx0 + 3.5f, y1 - 3.0f), grip_col, 1.0f);
-            dl->AddRectFilled(ImVec2(cx1 - 3.5f, y0 + 3.0f), ImVec2(cx1 - 1.0f, y1 - 3.0f), grip_col, 1.0f);
+            dl->AddRectFilled(ImVec2(cx0 + (has_tag_col ? 4.0f : 1.0f), y0 + 4.0f), ImVec2(cx0 + (has_tag_col ? 6.0f : 3.5f), y1 - 3.0f), grip_col, 1.0f);
+            dl->AddRectFilled(ImVec2(cx1 - 3.5f, y0 + 4.0f), ImVec2(cx1 - 1.0f, y1 - 3.0f), grip_col, 1.0f);
         }
 
         dl->AddRect(
@@ -1123,7 +1228,17 @@ void TimelinePanel::render(
         // Strip caption clipped inside strip rect.
         std::string caption = strip.id;
         if (strip.type == timeline::StripType::Video) {
-            caption = i18n.tr("timeline.track_video") + " (" + formatTimecodeShort(strip.timeline_duration_ms) + ")";
+            if (!strip.display_label.empty()) {
+                char dur_buf[32] = {};
+                if (strip.timeline_duration_ms < 60000) {
+                    std::snprintf(dur_buf, sizeof(dur_buf), "%.1fs", static_cast<double>(strip.timeline_duration_ms) / 1000.0);
+                    caption = strip.display_label + " (" + dur_buf + ")";
+                } else {
+                    caption = strip.display_label + " (" + formatTimecodeShort(strip.timeline_duration_ms) + ")";
+                }
+            } else {
+                caption = i18n.tr("timeline.track_video") + " (" + formatTimecodeShort(strip.timeline_duration_ms) + ")";
+            }
         } else if (strip.type == timeline::StripType::Text && !strip.text_overlay.text.empty()) {
             caption = strip.text_overlay.text;
         } else if (strip.type == timeline::StripType::ColorMatte) {
@@ -1515,6 +1630,61 @@ void TimelinePanel::render(
 
     ImGui::EndChild();
     ImGui::PopStyleVar();
+
+    // Full-span horizontal scrollbar covering [0 .. total_sec * pixels_per_sec_ - track_area_w].
+    if (show_hscroll && max_scroll_x > 1.0f) {
+        const ImVec2 sb_pos = ImGui::GetCursorScreenPos();
+        const float bar_x0 = sb_pos.x + kHeaderW;
+        const float bar_w = std::max(40.0f, avail.x - kHeaderW);
+        const float total_px = std::max(bar_w + 1.0f, static_cast<float>(total_sec) * pixels_per_sec_ + 24.0f);
+        const float thumb_w = std::clamp((bar_w / total_px) * bar_w, 28.0f, bar_w);
+        const float thumb_travel = std::max(1.0f, bar_w - thumb_w);
+        const float scroll_frac = std::clamp(scroll_x_px_ / max_scroll_x, 0.0f, 1.0f);
+        const float thumb_x0 = bar_x0 + scroll_frac * thumb_travel;
+
+        ImGui::SetCursorScreenPos(ImVec2(bar_x0, sb_pos.y));
+        ImGui::InvisibleButton("##tl_hscroll_bar", ImVec2(bar_w, kHScrollBarH));
+        const bool sb_hov = ImGui::IsItemHovered();
+        const bool sb_active = ImGui::IsItemActive();
+        const ImVec2 mp = ImGui::GetIO().MousePos;
+
+        if (sb_hov && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            if (mp.x >= thumb_x0 && mp.x <= thumb_x0 + thumb_w) {
+                is_dragging_hscroll_ = true;
+                hscroll_drag_offset_x_ = mp.x - thumb_x0;
+            } else {
+                const float target_thumb = std::clamp(mp.x - bar_x0 - thumb_w * 0.5f, 0.0f, thumb_travel);
+                scroll_x_px_ = (target_thumb / thumb_travel) * max_scroll_x;
+                is_dragging_hscroll_ = true;
+                hscroll_drag_offset_x_ = thumb_w * 0.5f;
+            }
+        }
+        if (is_dragging_hscroll_) {
+            if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                const float new_thumb = std::clamp(mp.x - bar_x0 - hscroll_drag_offset_x_, 0.0f, thumb_travel);
+                scroll_x_px_ = (new_thumb / thumb_travel) * max_scroll_x;
+            } else {
+                is_dragging_hscroll_ = false;
+            }
+        }
+
+        ImDrawList* sbdl = ImGui::GetWindowDrawList();
+        sbdl->AddRectFilled(
+            ImVec2(bar_x0, sb_pos.y + 1.0f),
+            ImVec2(bar_x0 + bar_w, sb_pos.y + kHScrollBarH - 1.0f),
+            ThemePalette::toU32(pal.bg_panel),
+            4.0f
+        );
+        const ImVec4 thumb_col = (is_dragging_hscroll_ || sb_active)
+            ? pal.accent
+            : (sb_hov ? pal.text_secondary : pal.border);
+        sbdl->AddRectFilled(
+            ImVec2(thumb_x0, sb_pos.y + 2.0f),
+            ImVec2(thumb_x0 + thumb_w, sb_pos.y + kHScrollBarH - 2.0f),
+            ThemePalette::toU32(thumb_col),
+            4.0f
+        );
+    }
 
     renderTitleCardModal(sequence, command_stack, project_db, theme, i18n, callbacks);
 }

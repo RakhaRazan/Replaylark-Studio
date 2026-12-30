@@ -29,8 +29,8 @@ struct StudioSettings {
     std::string schema_version = "1.0.0";
 
     // 01 General & Language
-    std::string ui_language = "id";
-    std::string report_language = "id";
+    std::string ui_language = "en";
+    std::string report_language = "en";
     std::string unit_system = "metric";
     bool single_instance = true;
     std::string last_project_rel;

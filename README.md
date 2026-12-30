@@ -1,4 +1,4 @@
-# Replaylark v1.0.0
+# Replaylark v1.2.0
 
 **"A play button that takes flight."**
 
@@ -48,7 +48,7 @@ Replaylark is a portable, local-first football tactical video analysis studio fo
 
 ## Quickstart
 
-1. **Extract** `Replaylark-v1.0.0-Windows-x64-Portable.zip` anywhere (USB drive, desktop, or `Program Files`). No installer or administrator rights required.
+1. **Extract** `Replaylark-v1.2.0-Windows-x64-Portable.zip` anywhere (USB drive, desktop, or `Program Files`). No installer or administrator rights required.
 2. **Launch** by double-clicking `Replaylark.exe`.
    - If the folder is writable, projects, cache, settings, and logs stay portable inside `./data/` and `./logs/`.
    - If placed in a read-only folder (such as `Program Files`), Replaylark automatically redirects writable data to `%LOCALAPPDATA%\Replaylark\`.

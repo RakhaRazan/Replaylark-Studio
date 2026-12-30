@@ -14,7 +14,7 @@ class LocalizationManager {
 public:
     Result<void> initialize(
         const std::filesystem::path& locales_dir,
-        const std::string& initial_language = "id"
+        const std::string& initial_language = "en"
     );
 
     Result<void> setLanguage(const std::string& lang_code);
@@ -43,7 +43,7 @@ private:
     );
 
     std::filesystem::path locales_dir_;
-    std::string current_language_ = "id";
+    std::string current_language_ = "en";
     std::unordered_map<std::string, std::string> fallback_strings_;
     std::unordered_map<std::string, std::string> active_strings_;
     mutable std::unordered_set<std::string> warned_keys_;

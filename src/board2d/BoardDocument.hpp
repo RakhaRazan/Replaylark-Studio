@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -218,6 +219,57 @@ public:
         std::string label,
         BoardDocument before_state,
         BoardDocument after_state
+    );
+
+    // Reallocation-safe CommandStack mutation helper that looks up the document
+    // by stable `doc_id` inside `documents` instead of holding a raw reference.
+    static void commitMutationById(
+        std::vector<BoardDocument>& documents,
+        const std::string& doc_id,
+        CommandStack& command_stack,
+        ProjectDatabase* db,
+        std::string label,
+        BoardDocument before_state,
+        BoardDocument after_state
+    );
+
+    // Document-list CRUD & invariant helpers (safe against vector reallocation,
+    // ID collisions, empty lists, and out-of-bounds indices).
+    struct ListMutationResult {
+        size_t active_index = 0;
+        bool mutated = false;
+        std::string db_error;
+    };
+
+    static std::string generateUniqueDocumentId(
+        const std::vector<BoardDocument>& existing,
+        ProjectDatabase* db = nullptr
+    );
+
+    static void ensureValidDocumentList(
+        std::vector<BoardDocument>& documents,
+        size_t& active_doc_index,
+        size_t& active_step_index
+    );
+
+    static ListMutationResult createNewInList(
+        std::vector<BoardDocument>& documents,
+        ProjectDatabase* db,
+        const std::string& name_prefix = "Tactical Play"
+    );
+
+    static ListMutationResult duplicateInList(
+        std::vector<BoardDocument>& documents,
+        size_t source_index,
+        ProjectDatabase* db,
+        const std::string& copy_suffix = " (Copy)"
+    );
+
+    static ListMutationResult deleteFromList(
+        std::vector<BoardDocument>& documents,
+        size_t delete_index,
+        ProjectDatabase* db,
+        const std::function<Result<void>(const std::string&)>& on_db_delete = {}
     );
 };
 

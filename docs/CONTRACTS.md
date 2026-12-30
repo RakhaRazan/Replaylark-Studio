@@ -331,7 +331,7 @@ Persists Studio Settings (tabs `01` through `06`):
 Enumerated field constraints:
 - `appearance.theme`: `"dark"` (`Sumi Graphite` `#0F1012`) | `"light"` (`Daylight Paper` `#F7F7F5`) | `"system"`
 - `appearance.accent`: `"indigo"` (Replaylark default: `#5B4CE6`/`#331D8A` + `#F8B4CB` highlight) | `"orange"` | `"green"` | `"red"` | `"blue"`
-- `general.ui_language` & `general.report_language`: one of `id, en, es, fr, de, it, pt, nl, ru, vi, ja, ko, zh`
+- `general.ui_language` & `general.report_language`: one of `id, en, es, fr, de, it, pt, nl, ru, vi, ja, ko, zh`. Default cold-start UI and report language is `en` (English) regardless of host OS locale; release ZIPs never bundle `settings.json`.
 - `hardware.tier_override`: `"auto"` | `"tier0"` | `"tier1"` | `"tier2"`
 - `hardware.decode_backend`: `"auto"` | `"d3d11va"` | `"dxva2"` | `"sw"`
 - `hardware.encode_backend`: `"auto"` | `"nvenc"` | `"amf"` | `"qsv"` | `"libx264"`

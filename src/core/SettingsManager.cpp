@@ -62,7 +62,7 @@ void SettingsManager::validate() {
         settings_.schema_version = "1.0.0";
     }
     if (!isSupportedLanguage(settings_.ui_language)) {
-        settings_.ui_language = "id";
+        settings_.ui_language = "en";
     }
     if (!isSupportedLanguage(settings_.report_language)) {
         settings_.report_language = "en";
@@ -175,6 +175,7 @@ Result<void> SettingsManager::load(const std::filesystem::path& path) {
     try {
         root = json::parse(ss.str());
     } catch (const std::exception& ex) {
+        validate();
         return Result<void>::failure(
             ErrorCode::ParseError,
             std::string("Failed to parse settings JSON: ") + ex.what()
@@ -182,6 +183,7 @@ Result<void> SettingsManager::load(const std::filesystem::path& path) {
     }
 
     if (!root.is_object()) {
+        validate();
         return Result<void>::failure(ErrorCode::ParseError, "Settings root must be a JSON object");
     }
 

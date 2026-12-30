@@ -419,6 +419,7 @@ void AppShell::openVideoFile(const std::filesystem::path& path) {
     project_db_.close();
     active_project_media_id_.clear();
     editor_sequence_ = timeline::SequenceModel();
+    track0_is_auto_full_placeholder_ = false;
     g_timeline_manually_cleared = false;
     g_last_synced_vp_ms = -1;
 
@@ -458,7 +459,9 @@ void AppShell::openVideoFile(const std::filesystem::path& path) {
         project_db_.isOpen() ? &project_db_ : nullptr,
         true
     );
+    track0_is_auto_full_placeholder_ = true;
     timeline_panel_.setPlayheadMs(0);
+    timeline_panel_.requestFitToWindow();
 
     clip_list_panel_.setActiveVideoSource(path, paths_->cacheDir());
     start_screen_active_ = false;
@@ -527,6 +530,7 @@ Result<void> AppShell::openExistingProjectDir(const std::filesystem::path& proje
     }
     board2d_panel_.resetSelection();
     board2d_panel_.stopPlayback();
+    board2d_panel_.syncActiveBoardState(board2d_documents_);
 
     g_timeline_manually_cleared = false;
     g_last_synced_vp_ms = -1;
@@ -540,6 +544,8 @@ Result<void> AppShell::openExistingProjectDir(const std::filesystem::path& proje
             project_db_.isOpen() ? &project_db_ : nullptr,
             false
         );
+        track0_is_auto_full_placeholder_ = true;
+        timeline_panel_.requestFitToWindow();
     }
 
     active_tab_ = WorkspaceTab::Tagging;
@@ -576,6 +582,7 @@ void AppShell::closeProject() {
     active_project_dir_.clear();
     active_project_media_id_.clear();
     editor_sequence_ = timeline::SequenceModel();
+    track0_is_auto_full_placeholder_ = false;
     g_timeline_manually_cleared = false;
     g_last_synced_vp_ms = -1;
     if (clip_manager_) {
@@ -585,6 +592,7 @@ void AppShell::closeProject() {
     board2d_documents_.push_back(board2d::BoardDocument::createDefault());
     board2d_panel_.resetSelection();
     board2d_panel_.stopPlayback();
+    board2d_panel_.syncActiveBoardState(board2d_documents_);
     start_screen_active_ = true;
     tour_baseline_clip_count_ = 0;
 }
@@ -1627,6 +1635,8 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
                 project_db_.isOpen() ? &project_db_ : nullptr,
                 false
             );
+            track0_is_auto_full_placeholder_ = true;
+            timeline_panel_.requestFitToWindow();
         }
 
         // Keep Timeline playhead synchronized with Viewport playback / scrubbing.
@@ -2098,7 +2108,8 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
                 &editor_scene_graph_,
                 &selected_editor_obj_id_,
                 viewport_.hasVideo(),
-                match_scan_result_.excitement_curve.empty() ? nullptr : &match_scan_result_
+                match_scan_result_.excitement_curve.empty() ? nullptr : &match_scan_result_,
+                viewport_.hasVideo() ? viewport_.durationMs() : 0
             );
         }
         ImGui::EndChild();
@@ -2201,7 +2212,10 @@ void AppShell::renderWorkspaceBoard2D(float x, float y, float w, float h) {
         };
         bcb.on_delete_document = [this](const std::string& doc_id) {
             if (project_db_.isOpen()) {
-                (void)project_db_.deleteBoard2dDocument(doc_id);
+                const auto res = project_db_.deleteBoard2dDocument(doc_id);
+                if (!res.ok()) {
+                    showToast("DB delete failed: " + res.error().message, false);
+                }
             }
         };
         bcb.on_toast = [this](const std::string& msg) {
@@ -2415,7 +2429,7 @@ void AppShell::renderAboutModal() {
     if (ImGui::BeginPopupModal(popup_id.c_str(), &open_flag,
                                ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
         ImGui::PushFont(theme_.fontPanelTitle());
-        ImGui::TextColored(pal.text_primary, "Replaylark v1.1.0");
+        ImGui::TextColored(pal.text_primary, "Replaylark v1.2.0");
         ImGui::PopFont();
         ImGui::TextWrapped("%s", i18n_->tr("app.tagline").c_str());
         ImGui::Spacing();
@@ -3182,6 +3196,7 @@ void AppShell::createEditorPolyObjectCommand(
     command_stack_.pushAndExecute(
         std::make_unique<AddGraphicObjectCommand>(editor_scene_graph_, selected_editor_obj_id_, obj->toJson())
     );
+    track0_is_auto_full_placeholder_ = false;
     persistEditorScene();
     markTourStepCompleted(2);
     showToast(
@@ -3331,6 +3346,7 @@ void AppShell::createEditorObjectCommand(
     command_stack_.pushAndExecute(
         std::make_unique<AddGraphicObjectCommand>(editor_scene_graph_, selected_editor_obj_id_, obj->toJson())
     );
+    track0_is_auto_full_placeholder_ = false;
     persistEditorScene();
     markTourStepCompleted(2);
     showToast(
@@ -3537,7 +3553,19 @@ render::OffscreenRenderContext AppShell::buildOffscreenRenderContext() const {
 }
 
 void AppShell::appendSingleClipToEditorSequence(const TaggedClip& clip) {
-    TimecodeMs cursor_ms = editor_sequence_.totalDurationMs();
+    std::vector<timeline::TimelineStrip> before = editor_sequence_.strips();
+    const bool replace_placeholder =
+        track0_is_auto_full_placeholder_ &&
+        before.size() == 1 &&
+        before[0].type == timeline::StripType::Video &&
+        before[0].tagged_clip_id.empty() &&
+        before[0].stop_frames.empty();
+
+    std::vector<timeline::TimelineStrip> after = replace_placeholder
+        ? std::vector<timeline::TimelineStrip>{}
+        : before;
+    const TimecodeMs cursor_ms = replace_placeholder ? 0 : editor_sequence_.totalDurationMs();
+
     timeline::TimelineStrip strip;
     strip.id = editor_sequence_.generateUniqueStripId("clip");
     strip.sequence_id = editor_sequence_.metadata().id;
@@ -3549,17 +3577,29 @@ void AppShell::appendSingleClipToEditorSequence(const TaggedClip& clip) {
     strip.source_in_ms = clip.in_ms;
     strip.source_out_ms = clip.out_ms;
     strip.tagged_clip_id = clip.id;
+    strip.display_label = clip.label;
+    strip.tag_color_hex = clip.color_hex;
     strip.drawing_scene_id = editor_scene_graph_.scene().id;
     strip.timeline_duration_ms = timeline::TimeRemapper::effectiveDurationMs(strip);
     const std::string new_id = strip.id;
-    editor_sequence_.addStrip(std::move(strip));
-    if (project_db_.isOpen()) {
-        (void)editor_sequence_.saveToDatabase(project_db_);
-    }
+    after.push_back(std::move(strip));
+
+    (void)timeline::TimelineOperations::commitSequenceMutation(
+        editor_sequence_,
+        command_stack_,
+        project_db_.isOpen() ? &project_db_ : nullptr,
+        "Send clip to Editor",
+        std::move(before),
+        std::move(after)
+    );
+    track0_is_auto_full_placeholder_ = false;
+    g_timeline_manually_cleared = false;
     timeline_panel_.setSelectedStripId(new_id);
     timeline_panel_.setPlayheadMs(cursor_ms);
     updateViewportForTimelinePlayhead(cursor_ms);
-    showToast(i18n_->tr("toasts.clip_sent_to_timeline") + ": " + clip.label, ToastKind::Success);
+    g_last_synced_vp_ms = viewport_.currentTimeMs();
+    timeline_panel_.requestFitToWindow();
+    showToast(i18n_->tr("toasts.clip_sent_to_timeline") + ": " + clip.label, ToastKind::Success, true);
 }
 
 void AppShell::appendClipsToEditorSequence() {
@@ -3567,31 +3607,72 @@ void AppShell::appendClipsToEditorSequence() {
         return;
     }
     const auto& selected_ids = clip_manager_->selectedClipIds();
-    TimecodeMs cursor_ms = editor_sequence_.totalDurationMs();
+    std::vector<TaggedClip> to_send;
     for (const auto& clip : clip_manager_->clips()) {
         if (!selected_ids.empty() &&
             std::find(selected_ids.begin(), selected_ids.end(), clip.id) == selected_ids.end()) {
             continue;
         }
+        to_send.push_back(clip);
+    }
+    if (to_send.empty()) {
+        return;
+    }
+
+    std::vector<timeline::TimelineStrip> before = editor_sequence_.strips();
+    const bool replace_placeholder =
+        track0_is_auto_full_placeholder_ &&
+        before.size() == 1 &&
+        before[0].type == timeline::StripType::Video &&
+        before[0].tagged_clip_id.empty() &&
+        before[0].stop_frames.empty();
+
+    std::vector<timeline::TimelineStrip> after = replace_placeholder
+        ? std::vector<timeline::TimelineStrip>{}
+        : before;
+    const TimecodeMs first_sent_start_ms = replace_placeholder ? 0 : editor_sequence_.totalDurationMs();
+    TimecodeMs cursor_ms = first_sent_start_ms;
+    std::string first_sent_id;
+
+    int suffix_counter = static_cast<int>(after.size()) + 1;
+    for (const auto& clip : to_send) {
         timeline::TimelineStrip strip;
-        strip.id = editor_sequence_.generateUniqueStripId("clip");
+        strip.id = "clip_" + std::to_string(suffix_counter++) + "_" + clip.id;
         strip.sequence_id = editor_sequence_.metadata().id;
         strip.type = timeline::StripType::Video;
         strip.track_index = timeline::kTrackVideo;
         strip.timeline_start_ms = cursor_ms;
-        strip.media_id = clip.media_id;
+        strip.media_id = clip.media_id.empty() ? active_project_media_id_ : clip.media_id;
         strip.media_duration_ms = viewport_.durationMs();
         strip.source_in_ms = clip.in_ms;
         strip.source_out_ms = clip.out_ms;
         strip.tagged_clip_id = clip.id;
+        strip.display_label = clip.label;
+        strip.tag_color_hex = clip.color_hex;
         strip.drawing_scene_id = editor_scene_graph_.scene().id;
         strip.timeline_duration_ms = timeline::TimeRemapper::effectiveDurationMs(strip);
+        if (first_sent_id.empty()) {
+            first_sent_id = strip.id;
+        }
         cursor_ms = strip.timelineEndMs();
-        editor_sequence_.addStrip(std::move(strip));
+        after.push_back(std::move(strip));
     }
-    if (project_db_.isOpen()) {
-        (void)editor_sequence_.saveToDatabase(project_db_);
-    }
+
+    (void)timeline::TimelineOperations::commitSequenceMutation(
+        editor_sequence_,
+        command_stack_,
+        project_db_.isOpen() ? &project_db_ : nullptr,
+        "Send selected clips to Editor",
+        std::move(before),
+        std::move(after)
+    );
+    track0_is_auto_full_placeholder_ = false;
+    g_timeline_manually_cleared = false;
+    timeline_panel_.setSelectedStripId(first_sent_id);
+    timeline_panel_.setPlayheadMs(first_sent_start_ms);
+    updateViewportForTimelinePlayhead(first_sent_start_ms);
+    g_last_synced_vp_ms = viewport_.currentTimeMs();
+    timeline_panel_.requestFitToWindow();
 }
 
 void AppShell::updateViewportForTimelinePlayhead(TimecodeMs tl_ms) {

@@ -25,6 +25,14 @@ enum class Board2DTool : int {
     TextNote = 6
 };
 
+enum class PendingBoardAction : int {
+    None = 0,
+    CreateNew = 1,
+    DuplicateActive = 2,
+    DeleteActive = 3,
+    SelectIndex = 4
+};
+
 struct Board2DPanelCallbacks {
     std::function<void(const board2d::BoardDocument&)> on_insert_into_timeline;
     std::function<void(const board2d::BoardDocument&)> on_export_mp4;
@@ -39,6 +47,14 @@ public:
 
     void resetSelection() noexcept;
     void stopPlayback() noexcept;
+    void syncActiveBoardState(std::vector<board2d::BoardDocument>& documents);
+    void queueBoardAction(PendingBoardAction action, size_t select_index = 0) noexcept;
+    bool applyPendingAction(
+        std::vector<board2d::BoardDocument>& documents,
+        ProjectDatabase* db,
+        const LocalizationManager* i18n,
+        const Board2DPanelCallbacks& cb
+    );
 
     size_t activeDocIndex() const noexcept { return active_doc_index_; }
     size_t activeStepIndex() const noexcept { return active_step_index_; }
@@ -69,6 +85,7 @@ private:
     );
 
     void renderCenterPitchCanvas(
+        std::vector<board2d::BoardDocument>& documents,
         board2d::BoardDocument& doc,
         CommandStack& command_stack,
         ProjectDatabase* db,
@@ -77,6 +94,7 @@ private:
     );
 
     void renderRightStepInspector(
+        std::vector<board2d::BoardDocument>& documents,
         board2d::BoardDocument& doc,
         CommandStack& command_stack,
         ProjectDatabase* db,
@@ -86,6 +104,7 @@ private:
     );
 
     void renderBottomKeyframeStrip(
+        std::vector<board2d::BoardDocument>& documents,
         board2d::BoardDocument& doc,
         CommandStack& command_stack,
         ProjectDatabase* db,
@@ -118,6 +137,8 @@ private:
 
     size_t active_doc_index_ = 0;
     size_t active_step_index_ = 0;
+    PendingBoardAction pending_action_ = PendingBoardAction::None;
+    size_t pending_select_index_ = 0;
     board2d::TeamSide formation_target_team_ = board2d::TeamSide::Home;
     Board2DTool active_tool_ = Board2DTool::Select;
 

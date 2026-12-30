@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -214,6 +215,134 @@ TEST(Board2DTest, InsertBoard2dStripUpdatesDurationAndRollsBackOnUndo) {
     ASSERT_TRUE(stack.redo());
     EXPECT_EQ(seq.strips().size(), 1u);
     EXPECT_EQ(seq.totalDurationMs(), 6000);
+}
+
+TEST(Board2DTest, DocumentListCrudUniqueIdsClampingAndDbRoundTrip) {
+    const std::filesystem::path tmp_dir =
+        std::filesystem::temp_directory_path() / L"replaylark_test_board2d_crud";
+    std::error_code ec;
+    std::filesystem::remove_all(tmp_dir, ec);
+    std::filesystem::create_directories(tmp_dir, ec);
+
+    ProjectDatabase db;
+    ASSERT_TRUE(db.open(tmp_dir).ok());
+    ASSERT_TRUE(ProjectMigrator::migrate(db.connection()).ok());
+
+    std::vector<BoardDocument> docs;
+    size_t active_doc_idx = 5;
+    size_t active_step_idx = 9;
+
+    // Empty list auto-recovers with 1 valid default document and clamped indices.
+    BoardDocument::ensureValidDocumentList(docs, active_doc_idx, active_step_idx);
+    ASSERT_EQ(docs.size(), 1u);
+    EXPECT_EQ(active_doc_idx, 0u);
+    EXPECT_EQ(active_step_idx, 0u);
+    ASSERT_TRUE(docs[0].saveToDatabase(db).ok());
+
+    // Attempting delete when size == 1 is safely rejected.
+    {
+        const auto del_single = BoardDocument::deleteFromList(docs, 0, &db);
+        EXPECT_FALSE(del_single.mutated);
+        EXPECT_EQ(del_single.active_index, 0u);
+        ASSERT_EQ(docs.size(), 1u);
+    }
+
+    // Record an undoable mutation via commitMutationById BEFORE vector reallocations.
+    CommandStack stack;
+    {
+        BoardDocument before = docs[0];
+        BoardDocument after = docs[0];
+        after.keyframes[0].caption = "Before Realloc Caption";
+        BoardDocument::commitMutationById(
+            docs, docs[0].id, stack, &db, "Set Caption", std::move(before), std::move(after)
+        );
+        EXPECT_EQ(docs[0].keyframes[0].caption, "Before Realloc Caption");
+    }
+
+    // Repeated CreateNew -> Duplicate -> Rename -> Select -> Delete
+    const auto r_new1 = BoardDocument::createNewInList(docs, &db, "Tactical Play");
+    EXPECT_TRUE(r_new1.mutated);
+    EXPECT_TRUE(r_new1.db_error.empty());
+    EXPECT_EQ(r_new1.active_index, 1u);
+    ASSERT_EQ(docs.size(), 2u);
+    EXPECT_NE(docs[0].id, docs[1].id);
+    EXPECT_GE(docs[1].keyframes.size(), 1u);
+    EXPECT_GE(docs[1].keyframes[0].players.size(), 10u);
+
+    // Add a 2nd step to doc 1, then duplicate it.
+    (void)docs[1].addKeyframe(2500);
+    docs[1].name = "Corner Press";
+    ASSERT_TRUE(docs[1].saveToDatabase(db).ok());
+
+    const auto r_dup = BoardDocument::duplicateInList(docs, 1, &db, " (Copy)");
+    EXPECT_TRUE(r_dup.mutated);
+    EXPECT_TRUE(r_dup.db_error.empty());
+    EXPECT_EQ(r_dup.active_index, 2u);
+    ASSERT_EQ(docs.size(), 3u);
+    EXPECT_EQ(docs[2].name, "Corner Press (Copy)");
+    EXPECT_EQ(docs[2].keyframes.size(), 2u);
+    EXPECT_NE(docs[2].id, docs[0].id);
+    EXPECT_NE(docs[2].id, docs[1].id);
+
+    // Force further reallocations, then verify CommandStack undo/redo still safely
+    // finds docs[0] by ID without dangling references.
+    for (int i = 0; i < 6; ++i) {
+        const auto r = BoardDocument::createNewInList(docs, &db, "Tactical Play");
+        EXPECT_TRUE(r.mutated);
+        EXPECT_TRUE(r.db_error.empty());
+    }
+    ASSERT_TRUE(stack.canUndo());
+    ASSERT_TRUE(stack.undo());
+    EXPECT_EQ(docs[0].keyframes[0].caption, "");
+    ASSERT_TRUE(stack.canRedo());
+    ASSERT_TRUE(stack.redo());
+    EXPECT_EQ(docs[0].keyframes[0].caption, "Before Realloc Caption");
+
+    // Delete index 0 (first board), then create a new board and confirm zero ID collision.
+    const std::string deleted_first_id = docs[0].id;
+    const auto r_del0 = BoardDocument::deleteFromList(docs, 0, &db);
+    EXPECT_TRUE(r_del0.mutated);
+    EXPECT_TRUE(r_del0.db_error.empty());
+    EXPECT_EQ(r_del0.active_index, 0u);
+    const auto check_deleted0 = db.loadBoard2dDocument(deleted_first_id);
+    ASSERT_TRUE(check_deleted0.ok());
+    EXPECT_FALSE(check_deleted0.value().has_value());
+
+    // Undo after doc 0 was deleted must be a safe no-op (no crash).
+    ASSERT_TRUE(stack.undo());
+
+    // Delete last index and verify active_index clamps to new last element.
+    const size_t last_before = docs.size() - 1;
+    const std::string deleted_last_id = docs[last_before].id;
+    const auto r_del_last = BoardDocument::deleteFromList(docs, last_before, &db);
+    EXPECT_TRUE(r_del_last.mutated);
+    EXPECT_TRUE(r_del_last.db_error.empty());
+    EXPECT_EQ(r_del_last.active_index, docs.size() - 1);
+    const auto check_deleted_last = db.loadBoard2dDocument(deleted_last_id);
+    ASSERT_TRUE(check_deleted_last.ok());
+    EXPECT_FALSE(check_deleted_last.value().has_value());
+
+    // Verify all remaining IDs are strictly unique and persisted in DB.
+    std::set<std::string> seen_ids;
+    for (const auto& d : docs) {
+        EXPECT_TRUE(seen_ids.insert(d.id).second) << "Duplicate doc ID detected: " << d.id;
+    }
+    const auto db_list = BoardDocument::listFromDatabase(db);
+    ASSERT_TRUE(db_list.ok());
+    EXPECT_EQ(db_list.value().size(), docs.size());
+
+    // Deleting down to 1 leaves exactly 1 valid board and refuses further deletes.
+    while (docs.size() > 1) {
+        const auto r = BoardDocument::deleteFromList(docs, docs.size() - 1, &db);
+        EXPECT_TRUE(r.mutated);
+        EXPECT_LT(r.active_index, docs.size());
+    }
+    const auto r_refused = BoardDocument::deleteFromList(docs, 0, &db);
+    EXPECT_FALSE(r_refused.mutated);
+    EXPECT_EQ(docs.size(), 1u);
+
+    db.close();
+    std::filesystem::remove_all(tmp_dir, ec);
 }
 
 TEST(ReportEngineTest, DataAggregatorMathAndMultiPagePdfGeneration) {

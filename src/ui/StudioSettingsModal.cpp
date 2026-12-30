@@ -291,8 +291,6 @@ void StudioSettingsModal::renderTab01Appearance(
     }};
 
     const float card_w = std::max(140.0f, (ImGui::GetContentRegionAvail().x - 2.0f * m.sp_12) / 3.0f);
-    const float line_h = ImGui::GetTextLineHeightWithSpacing();
-    const float card_h = std::max(122.0f, 54.0f + line_h * 2.0f + m.sp_24);
 
     for (int i = 0; i < 3; ++i) {
         if (i > 0) {
@@ -308,8 +306,8 @@ void StudioSettingsModal::renderTab01Appearance(
 
         if (ImGui::BeginChild(
                 "##ThemeCard",
-                ImVec2(card_w, card_h),
-                ImGuiChildFlags_Border,
+                ImVec2(card_w, 0.0f),
+                ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY,
                 ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
             ImDrawList* dl = ImGui::GetWindowDrawList();
             const ImVec2 p0 = ImGui::GetCursorScreenPos();
@@ -418,14 +416,13 @@ void StudioSettingsModal::renderTab01Appearance(
 
     ImGui::Dummy(ImVec2(0.0f, m.sp_8));
 
-    // Density & Font Scale wrapped in a clean rounded card
+    // Density & Font Scale wrapped in a clean rounded card (auto-sized height for zero bottom clipping)
     ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.bg_card);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(m.sp_16, m.sp_12));
-    const float density_card_h = std::max(106.0f, line_h * 3.0f + m.sp_32 + 12.0f);
     if (ImGui::BeginChild(
             "##DensityScaleCard",
-            ImVec2(0.0f, density_card_h),
-            ImGuiChildFlags_Border,
+            ImVec2(0.0f, 0.0f),
+            ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY,
             ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
         ImGui::PushFont(theme.fontPanelTitle());
         ImGui::TextUnformatted(i18n.tr("settings.appearance.density_scale").c_str());
@@ -456,6 +453,7 @@ void StudioSettingsModal::renderTab01Appearance(
             s.ui_scale = static_cast<double>(scale_pct) / 100.0;
             theme.setFontScale(static_cast<float>(s.ui_scale));
         }
+        ImGui::Dummy(ImVec2(0.0f, 2.0f));
     }
     ImGui::EndChild();
     ImGui::PopStyleVar();
@@ -601,12 +599,10 @@ void StudioSettingsModal::renderTab03Hardware(
     // 1. Beginner-Friendly Top Summary Card ("Status Ringkas Perangkat")
     ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.bg_card);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(m.sp_16, m.sp_12));
-    const float line_h = ImGui::GetTextLineHeightWithSpacing();
-    const float summary_h = std::max(114.0f, line_h * 4.0f + m.sp_24 + 10.0f);
     if (ImGui::BeginChild(
             "##HwSummaryCard",
-            ImVec2(0.0f, summary_h),
-            ImGuiChildFlags_Border,
+            ImVec2(0.0f, 0.0f),
+            ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY,
             ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const ImVec2 win_pos = ImGui::GetWindowPos();
@@ -669,15 +665,14 @@ void StudioSettingsModal::renderTab03Hardware(
     // 2. Clean 3-Column Active Profile Summary Row (at-a-glance, non-intimidating)
     const float chip_gap = m.sp_8;
     const float chip_w = std::max(110.0f, (ImGui::GetContentRegionAvail().x - chip_gap * 2.0f) / 3.0f);
-    const float chip_h = std::max(60.0f, line_h * 2.0f + m.sp_24);
 
     auto renderMiniStat = [&](const char* id, const char* label, const std::string& val, const ImVec4& accent_c) {
         ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.bg_card);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(m.sp_12, m.sp_8));
         if (ImGui::BeginChild(
                 id,
-                ImVec2(chip_w, chip_h),
-                ImGuiChildFlags_Border,
+                ImVec2(chip_w, 0.0f),
+                ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY,
                 ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
             ImGui::PushFont(theme.fontCaption());
             ImGui::TextColored(pal.text_secondary, "%s", label);
@@ -731,8 +726,8 @@ void StudioSettingsModal::renderTab03Hardware(
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(m.sp_16, m.sp_12));
         if (ImGui::BeginChild(
                 "##HwAdvancedBox",
-                ImVec2(0.0f, 232.0f),
-                ImGuiChildFlags_Border,
+                ImVec2(0.0f, 0.0f),
+                ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY,
                 ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
             static constexpr const char* kTiers[] = {"auto", "tier0", "tier1", "tier2"};
             const std::string t0 = i18n.tr("settings.hardware.tier_auto");
@@ -889,8 +884,6 @@ void StudioSettingsModal::renderTab04Vision(
     ImGui::Dummy(ImVec2(0.0f, 2.0f));
 
     const std::filesystem::path models_dir = paths.modelsDir();
-    const float line_h = ImGui::GetTextLineHeightWithSpacing();
-    const float model_card_h = std::max(84.0f, line_h * 3.0f + m.sp_24);
 
     auto renderModelStatusCard = [&](
         const char* card_id,
@@ -909,8 +902,8 @@ void StudioSettingsModal::renderTab04Vision(
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(m.sp_16, m.sp_12));
         if (ImGui::BeginChild(
                 card_id,
-                ImVec2(0.0f, model_card_h),
-                ImGuiChildFlags_Border,
+                ImVec2(0.0f, 0.0f),
+                ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY,
                 ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
             ImDrawList* dl = ImGui::GetWindowDrawList();
             const ImVec2 wpos = ImGui::GetWindowPos();
@@ -1315,8 +1308,8 @@ void StudioSettingsModal::renderTab06Storage(
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(m.sp_16, m.sp_12));
     if (ImGui::BeginChild(
             "##StorageOverviewCard",
-            ImVec2(0.0f, 242.0f),
-            ImGuiChildFlags_Border,
+            ImVec2(0.0f, 0.0f),
+            ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY,
             ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const ImVec2 wpos = ImGui::GetWindowPos();
@@ -1422,8 +1415,8 @@ void StudioSettingsModal::renderTab06Storage(
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(m.sp_16, m.sp_12));
     if (ImGui::BeginChild(
             "##DualScreenCard",
-            ImVec2(0.0f, 186.0f),
-            ImGuiChildFlags_Border,
+            ImVec2(0.0f, 0.0f),
+            ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY,
             ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
         ImGui::PushFont(theme.fontPanelTitle());
         ImGui::TextUnformatted(i18n.tr("dual_screen.section_title").c_str());
@@ -1607,7 +1600,6 @@ void StudioSettingsModal::renderTab07Diagnostics(
     const float col_gap = m.sp_12;
     const float row_gap = m.sp_8;
     const float kpi_w = std::max(180.0f, (ImGui::GetContentRegionAvail().x - col_gap) * 0.5f);
-    const float kpi_h = 74.0f;
 
     auto renderKpiCard = [&](
         const char* id,
@@ -1621,8 +1613,8 @@ void StudioSettingsModal::renderTab07Diagnostics(
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(m.sp_12, m.sp_12));
         if (ImGui::BeginChild(
                 id,
-                ImVec2(kpi_w, kpi_h),
-                ImGuiChildFlags_Border,
+                ImVec2(kpi_w, 0.0f),
+                ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY,
                 ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
             ImDrawList* dl = ImGui::GetWindowDrawList();
             const ImVec2 wpos = ImGui::GetWindowPos();
@@ -1808,8 +1800,8 @@ void StudioSettingsModal::renderTab07Diagnostics(
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(m.sp_12, m.sp_8));
         if (ImGui::BeginChild(
                 "##QuickTestResult",
-                ImVec2(0.0f, 40.0f),
-                ImGuiChildFlags_Border,
+                ImVec2(0.0f, 0.0f),
+                ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY,
                 ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
             ImGui::TextColored(res_col, "%s", s_test_banner.c_str());
         }
@@ -1888,7 +1880,10 @@ void StudioSettingsModal::render(
         ImGui::Separator();
         ImGui::Dummy(ImVec2(0.0f, 2.0f));
 
-        const float body_h = std::max(280.0f, modal_size.y - 126.0f);
+        const ImGuiStyle& style = ImGui::GetStyle();
+        const float footer_btn_h = std::max(m.control_h, ImGui::GetFrameHeight());
+        const float footer_h = footer_btn_h + style.ItemSpacing.y * 2.0f + style.WindowPadding.y + 8.0f;
+        const float body_h = std::max(180.0f, ImGui::GetContentRegionAvail().y - footer_h);
         const float sidebar_w = 204.0f;
 
         // Left icon sidebar
@@ -2020,19 +2015,19 @@ void StudioSettingsModal::render(
         const float close_w = std::max(100.0f, ImGui::CalcTextSize(close_lbl.c_str()).x + 28.0f);
         const float save_w = std::max(128.0f, ImGui::CalcTextSize(save_lbl.c_str()).x + 28.0f);
 
-        if (ImGui::Button((reset_lbl + "##ResetTab").c_str(), ImVec2(0.0f, m.control_h))) {
+        if (ImGui::Button((reset_lbl + "##ResetTab").c_str(), ImVec2(0.0f, footer_btn_h))) {
             resetCurrentTab(theme, settings_mgr.mutableSettings(), i18n);
         }
 
         ImGui::SameLine(std::max(160.0f, ImGui::GetWindowContentRegionMax().x - close_w - save_w - m.sp_12));
-        if (ImGui::Button((close_lbl + "##CloseSettings").c_str(), ImVec2(close_w, m.control_h))) {
+        if (ImGui::Button((close_lbl + "##CloseSettings").c_str(), ImVec2(close_w, footer_btn_h))) {
             ImGui::CloseCurrentPopup();
             is_open_ = false;
         }
 
         ImGui::SameLine(0.0f, m.sp_12);
         pushAccentButtonStyle(pal);
-        if (ImGui::Button((save_lbl + "##SaveSettings").c_str(), ImVec2(save_w, m.control_h))) {
+        if (ImGui::Button((save_lbl + "##SaveSettings").c_str(), ImVec2(save_w, footer_btn_h))) {
             (void)settings_mgr.save(paths.settingsPath());
             ImGui::CloseCurrentPopup();
             is_open_ = false;

@@ -1,4 +1,4 @@
-# Replaylark v1.1.0 - Portable ZIP Packager & Isolated Cleanroom Validator
+# Replaylark v1.2.0 - Portable ZIP Packager & Isolated Cleanroom Validator
 # Compatible with Windows PowerShell 5.1+ (ASCII-safe)
 
 $ErrorActionPreference = 'Stop'
@@ -7,7 +7,7 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot = (Resolve-Path (Join-Path $ScriptDir '..')).Path
 Set-Location $RepoRoot
 
-$Version = 'v1.1.0'
+$Version = 'v1.2.0'
 $ReleaseDir = Join-Path $RepoRoot 'release'
 $StagingParent = Join-Path $ReleaseDir 'staging'
 $StagingRoot = Join-Path $StagingParent 'Replaylark'
@@ -90,11 +90,26 @@ $StagedModels = Join-Path $StagingRoot 'models'
 New-Item -ItemType Directory -Path $StagedModels -Force | Out-Null
 Copy-Item -Path (Join-Path $RepoRoot 'models\README.txt') -Destination $StagedModels -Force
 
-# Verify zero forbidden directories or .onnx weights exist in staging
+# Verify zero forbidden directories, user settings, or .onnx weights exist in staging
 foreach ($forbiddenDir in @('data', 'logs', 'cache', 'samples', '.git', 'src', 'build', 'tests')) {
     if (Test-Path (Join-Path $StagingRoot $forbiddenDir)) {
         throw "Forbidden directory found in staging tree: $forbiddenDir"
     }
+}
+$StagedSettings = @(Get-ChildItem -Path $StagingRoot -Filter 'settings.json' -Recurse -File -ErrorAction SilentlyContinue)
+if ($StagedSettings.Count -gt 0) {
+    throw "Forbidden user settings.json found in staging tree"
+}
+$StagedDb = @(Get-ChildItem -Path $StagingRoot -Filter '*.db*' -Recurse -File -ErrorAction SilentlyContinue)
+if ($StagedDb.Count -gt 0) {
+    throw "Forbidden database file found in staging tree"
+}
+$StagedEnLocale = Join-Path $StagedAssets 'locales\en.json'
+Assert-PathExists $StagedEnLocale 'assets/locales/en.json'
+try {
+    $null = Get-Content -Path $StagedEnLocale -Raw -Encoding UTF8 | ConvertFrom-Json
+} catch {
+    throw "Invalid JSON in assets/locales/en.json: $($_.Exception.Message)"
 }
 $StagedOnnx = @(Get-ChildItem -Path $StagingRoot -Filter '*.onnx' -Recurse -File -ErrorAction SilentlyContinue)
 if ($StagedOnnx.Count -gt 0) {
@@ -151,6 +166,12 @@ if (Test-Path $CleanroomDir) {
 New-Item -ItemType Directory -Path $CleanroomDir -Force | Out-Null
 
 [System.IO.Compression.ZipFile]::ExtractToDirectory($ZipPath, $CleanroomDir)
+
+# Audit extracted ZIP entries: zero settings.json and valid assets/locales/en.json
+$ZipSettings = @(Get-ChildItem -Path $CleanroomDir -Filter 'settings.json' -Recurse -File -ErrorAction SilentlyContinue)
+if ($ZipSettings.Count -gt 0) {
+    throw "Extracted ZIP unexpectedly contains settings.json"
+}
 
 $CleanroomAppDir = Join-Path $CleanroomDir 'Replaylark'
 $CleanroomExe = Join-Path $CleanroomAppDir 'Replaylark.exe'

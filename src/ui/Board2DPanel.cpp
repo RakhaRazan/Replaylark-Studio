@@ -129,11 +129,148 @@ void Board2DPanel::resetSelection() noexcept {
     selected_ann_id_.clear();
     ball_selected_ = false;
     drag_mode_ = DragMode::None;
+    drag_target_id_.clear();
+    synced_token_id_.clear();
+    synced_ann_id_.clear();
 }
 
 void Board2DPanel::stopPlayback() noexcept {
     is_playing_ = false;
     playhead_ms_ = 0;
+}
+
+void Board2DPanel::syncActiveBoardState(std::vector<board2d::BoardDocument>& documents) {
+    board2d::BoardDocument::ensureValidDocumentList(documents, active_doc_index_, active_step_index_);
+    const auto& active_doc = documents[active_doc_index_];
+    if (synced_doc_id_ != active_doc.id) {
+        copyStringToBuf(active_doc.name, doc_name_buf_, sizeof(doc_name_buf_));
+        copyStringToBuf(active_doc.keyframes[active_step_index_].caption, caption_buf_, sizeof(caption_buf_));
+        synced_doc_id_ = active_doc.id;
+        synced_step_idx_ = active_step_index_;
+        synced_token_id_.clear();
+        synced_ann_id_.clear();
+    } else if (synced_step_idx_ != active_step_index_) {
+        copyStringToBuf(active_doc.keyframes[active_step_index_].caption, caption_buf_, sizeof(caption_buf_));
+        synced_step_idx_ = active_step_index_;
+        synced_token_id_.clear();
+        synced_ann_id_.clear();
+    }
+}
+
+void Board2DPanel::queueBoardAction(PendingBoardAction action, size_t select_index) noexcept {
+    pending_action_ = action;
+    pending_select_index_ = select_index;
+}
+
+bool Board2DPanel::applyPendingAction(
+    std::vector<board2d::BoardDocument>& documents,
+    ProjectDatabase* db,
+    const LocalizationManager* i18n,
+    const Board2DPanelCallbacks& cb
+) {
+    const PendingBoardAction action = pending_action_;
+    const size_t select_idx = pending_select_index_;
+    pending_action_ = PendingBoardAction::None;
+    pending_select_index_ = 0;
+
+    if (action == PendingBoardAction::None) {
+        return false;
+    }
+
+    auto tr = [i18n](const char* key, const char* fallback) -> std::string {
+        if (i18n == nullptr) {
+            return std::string(fallback);
+        }
+        const std::string v = i18n->tr(key);
+        return (v.empty() || v == key) ? std::string(fallback) : v;
+    };
+
+    switch (action) {
+        case PendingBoardAction::CreateNew: {
+            const auto res = board2d::BoardDocument::createNewInList(documents, db, "Tactical Play");
+            active_doc_index_ = res.active_index;
+            active_step_index_ = 0;
+            stopPlayback();
+            resetSelection();
+            synced_doc_id_.clear();
+            synced_step_idx_ = static_cast<size_t>(-1);
+            syncActiveBoardState(documents);
+            if (cb.on_toast) {
+                if (!res.db_error.empty()) {
+                    cb.on_toast(tr("toasts.board2d_created", "Board created") + " (DB: " + res.db_error + ")");
+                } else {
+                    cb.on_toast(tr("toasts.board2d_created", "Board created"));
+                }
+            }
+            return res.mutated;
+        }
+        case PendingBoardAction::DuplicateActive: {
+            const std::string copy_suffix = tr("board2d.copy_suffix", " (Copy)");
+            const auto res = board2d::BoardDocument::duplicateInList(documents, active_doc_index_, db, copy_suffix);
+            active_doc_index_ = res.active_index;
+            active_step_index_ = 0;
+            stopPlayback();
+            resetSelection();
+            synced_doc_id_.clear();
+            synced_step_idx_ = static_cast<size_t>(-1);
+            syncActiveBoardState(documents);
+            if (cb.on_toast) {
+                if (!res.db_error.empty()) {
+                    cb.on_toast(tr("toasts.board2d_duplicated", "Board duplicated") + " (DB: " + res.db_error + ")");
+                } else {
+                    cb.on_toast(tr("toasts.board2d_duplicated", "Board duplicated"));
+                }
+            }
+            return res.mutated;
+        }
+        case PendingBoardAction::DeleteActive: {
+            if (documents.size() <= 1) {
+                syncActiveBoardState(documents);
+                return false;
+            }
+            std::function<Result<void>(const std::string&)> del_hook;
+            if (cb.on_delete_document) {
+                del_hook = [&cb](const std::string& del_id) -> Result<void> {
+                    cb.on_delete_document(del_id);
+                    return Result<void>::success();
+                };
+            }
+            const auto res = board2d::BoardDocument::deleteFromList(documents, active_doc_index_, db, del_hook);
+            active_doc_index_ = res.active_index;
+            active_step_index_ = 0;
+            stopPlayback();
+            resetSelection();
+            synced_doc_id_.clear();
+            synced_step_idx_ = static_cast<size_t>(-1);
+            syncActiveBoardState(documents);
+            if (cb.on_toast && res.mutated) {
+                if (!res.db_error.empty()) {
+                    cb.on_toast(tr("toasts.board2d_deleted", "Board deleted") + " (DB: " + res.db_error + ")");
+                } else {
+                    cb.on_toast(tr("toasts.board2d_deleted", "Board deleted"));
+                }
+            }
+            return res.mutated;
+        }
+        case PendingBoardAction::SelectIndex: {
+            board2d::BoardDocument::ensureValidDocumentList(documents, active_doc_index_, active_step_index_);
+            const size_t clamped = std::min(select_idx, documents.size() - 1);
+            if (clamped != active_doc_index_) {
+                active_doc_index_ = clamped;
+                active_step_index_ = 0;
+                stopPlayback();
+                resetSelection();
+                synced_doc_id_.clear();
+                synced_step_idx_ = static_cast<size_t>(-1);
+                syncActiveBoardState(documents);
+                return true;
+            }
+            return false;
+        }
+        case PendingBoardAction::None:
+        default:
+            return false;
+    }
 }
 
 std::string Board2DPanel::colorFloat3ToHex(const float rgb[3]) {
@@ -447,19 +584,8 @@ void Board2DPanel::render(
     float h,
     const Board2DPanelCallbacks& cb
 ) {
-    if (documents.empty()) {
-        documents.push_back(board2d::BoardDocument::createDefault());
-        active_doc_index_ = 0;
-    }
-    if (active_doc_index_ >= documents.size()) {
-        active_doc_index_ = 0;
-    }
-
+    syncActiveBoardState(documents);
     board2d::BoardDocument& doc = documents[active_doc_index_];
-    doc.ensureAtLeastOneKeyframe();
-    if (active_step_index_ >= doc.keyframes.size()) {
-        active_step_index_ = doc.keyframes.size() - 1;
-    }
 
     // Keyboard shortcuts (safely suppressed when typing in text inputs; Ctrl+Z/Y handled globally in AppShell).
     const ImGuiIO& io = ImGui::GetIO();
@@ -486,8 +612,8 @@ void Board2DPanel::render(
                     players.end()
                 );
                 selected_token_id_.clear();
-                board2d::BoardDocument::commitMutation(
-                    doc, command_stack, db, "Delete Token", std::move(before), std::move(after)
+                board2d::BoardDocument::commitMutationById(
+                    documents, doc.id, command_stack, db, "Delete Token", std::move(before), std::move(after)
                 );
                 if (cb.on_toast) cb.on_toast(i18n.tr("toasts.board2d_token_deleted"));
             } else if (!selected_ann_id_.empty()) {
@@ -499,8 +625,8 @@ void Board2DPanel::render(
                     anns.end()
                 );
                 selected_ann_id_.clear();
-                board2d::BoardDocument::commitMutation(
-                    doc, command_stack, db, "Delete Annotation", std::move(before), std::move(after)
+                board2d::BoardDocument::commitMutationById(
+                    documents, doc.id, command_stack, db, "Delete Annotation", std::move(before), std::move(after)
                 );
                 if (cb.on_toast) cb.on_toast(i18n.tr("toasts.board2d_annotation_deleted"));
             }
@@ -539,7 +665,7 @@ void Board2DPanel::render(
     // 2. Center Dominant Top-Down Pitch Canvas
     ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.canvas);
     ImGui::BeginChild("##Board2DPitchCanvas", ImVec2(center_w, top_h), ImGuiChildFlags_Border);
-    renderCenterPitchCanvas(doc, command_stack, db, theme, i18n);
+    renderCenterPitchCanvas(documents, doc, command_stack, db, theme, i18n);
     ImGui::EndChild();
     ImGui::PopStyleColor();
 
@@ -547,7 +673,7 @@ void Board2DPanel::render(
 
     // 3. Right 260 px Step Inspector
     ImGui::BeginChild("##Board2DStepInspector", ImVec2(right_w, top_h), ImGuiChildFlags_Border);
-    renderRightStepInspector(doc, command_stack, db, theme, i18n, cb);
+    renderRightStepInspector(documents, doc, command_stack, db, theme, i18n, cb);
     ImGui::EndChild();
 
     const float v_extra = std::max(0.0f, kGap - ImGui::GetStyle().ItemSpacing.y);
@@ -557,8 +683,12 @@ void Board2DPanel::render(
 
     // 4. Bottom Keyframe Strip
     ImGui::BeginChild("##Board2DKeyframeStrip", ImVec2(avail.x, bottom_h), ImGuiChildFlags_Border);
-    renderBottomKeyframeStrip(doc, command_stack, db, theme, i18n, cb);
+    renderBottomKeyframeStrip(documents, doc, command_stack, db, theme, i18n, cb);
     ImGui::EndChild();
+
+    // Execute any deferred structural mutation (New / Duplicate / Delete / Select)
+    // AFTER all widgets and child panels finish referencing `doc` for this frame.
+    (void)applyPendingAction(documents, db, &i18n, cb);
 }
 
 void Board2DPanel::renderLeftSquadPanel(
@@ -584,7 +714,8 @@ void Board2DPanel::renderLeftSquadPanel(
     }
     ImGui::Separator();
 
-    // Document Switcher (New / Duplicate / Delete)
+    // Document Switcher (New / Duplicate / Delete) -- all structural mutations
+    // are deferred via queueBoardAction() and executed after render() finishes.
     ImGui::Dummy(ImVec2(0.0f, 2.0f));
     ImGui::PushFont(theme.fontCaption());
     ImGui::TextColored(pal.text_secondary, "%s", i18n.tr("board2d.documents").c_str());
@@ -596,10 +727,7 @@ void Board2DPanel::renderLeftSquadPanel(
             const bool is_sel = (i == active_doc_index_);
             const std::string item_lbl = documents[i].name + "##DocItem" + std::to_string(i);
             if (ImGui::Selectable(item_lbl.c_str(), is_sel)) {
-                active_doc_index_ = i;
-                active_step_index_ = 0;
-                stopPlayback();
-                resetSelection();
+                queueBoardAction(PendingBoardAction::SelectIndex, i);
             }
             if (is_sel) {
                 ImGui::SetItemDefaultFocus();
@@ -611,68 +739,22 @@ void Board2DPanel::renderLeftSquadPanel(
 
     const float doc_btn_w = (ImGui::GetContentRegionAvail().x - 2.0f * m.sp_4) / 3.0f;
     if (ImGui::Button((i18n.tr("board2d.doc_new") + "##NewBoardDoc").c_str(), ImVec2(doc_btn_w, m.control_h_sm))) {
-        const size_t n = documents.size() + 1;
-        auto nd = board2d::BoardDocument::createDefault(
-            "board2d_" + std::to_string(n),
-            "Tactical Play " + std::to_string(n)
-        );
-        if (db != nullptr && db->isOpen()) {
-            (void)nd.saveToDatabase(*db);
-        }
-        documents.push_back(std::move(nd));
-        active_doc_index_ = documents.size() - 1;
-        active_step_index_ = 0;
-        stopPlayback();
-        resetSelection();
-        if (cb.on_toast) {
-            cb.on_toast(i18n.tr("toasts.board2d_created"));
-        }
-        return;
+        queueBoardAction(PendingBoardAction::CreateNew);
     }
     ImGui::SameLine(0.0f, m.sp_4);
     if (ImGui::Button((i18n.tr("board2d.doc_duplicate") + "##DupBoardDoc").c_str(), ImVec2(doc_btn_w, m.control_h_sm))) {
-        board2d::BoardDocument copy = doc;
-        const size_t n = documents.size() + 1;
-        copy.id = "board2d_" + std::to_string(n);
-        copy.name = doc.name + " (Copy)";
-        if (db != nullptr && db->isOpen()) {
-            (void)copy.saveToDatabase(*db);
-        }
-        documents.push_back(std::move(copy));
-        active_doc_index_ = documents.size() - 1;
-        active_step_index_ = 0;
-        stopPlayback();
-        resetSelection();
-        if (cb.on_toast) {
-            cb.on_toast(i18n.tr("toasts.board2d_duplicated"));
-        }
-        return;
+        queueBoardAction(PendingBoardAction::DuplicateActive);
     }
     ImGui::SameLine(0.0f, m.sp_4);
-    const bool single_doc = (documents.size() <= 1);
-    ImGui::BeginDisabled(single_doc);
+    const bool can_delete = (documents.size() > 1);
+    ImGui::BeginDisabled(!can_delete);
     if (ImGui::Button((i18n.tr("board2d.doc_delete") + "##DelBoardDoc").c_str(), ImVec2(doc_btn_w, m.control_h_sm))) {
-        const std::string del_id = doc.id;
-        if (cb.on_delete_document) {
-            cb.on_delete_document(del_id);
-        } else if (db != nullptr && db->isOpen()) {
-            (void)db->deleteBoard2dDocument(del_id);
+        if (can_delete) {
+            queueBoardAction(PendingBoardAction::DeleteActive);
         }
-        documents.erase(documents.begin() + static_cast<std::ptrdiff_t>(active_doc_index_));
-        if (active_doc_index_ >= documents.size()) {
-            active_doc_index_ = documents.size() - 1;
-        }
-        active_step_index_ = 0;
-        stopPlayback();
-        resetSelection();
-        if (cb.on_toast) {
-            cb.on_toast(i18n.tr("toasts.board2d_deleted"));
-        }
-        ImGui::EndDisabled();
-        return;
     }
     ImGui::EndDisabled();
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && single_doc) {
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !can_delete) {
         ImGui::SetTooltip("%s", i18n.tr("tooltips.min_one_board").c_str());
     }
 
@@ -685,7 +767,10 @@ void Board2DPanel::renderLeftSquadPanel(
     if (ImGui::InputText("##BoardDocName", doc_name_buf_, sizeof(doc_name_buf_))) {
         doc.name = doc_name_buf_;
         if (db != nullptr && db->isOpen()) {
-            (void)doc.saveToDatabase(*db);
+            const auto save_res = doc.saveToDatabase(*db);
+            if (!save_res.ok() && cb.on_toast) {
+                cb.on_toast("DB save failed: " + save_res.error().message);
+            }
         }
     }
 
@@ -713,8 +798,8 @@ void Board2DPanel::renderLeftSquadPanel(
                 board2d::BoardDocument before = doc;
                 board2d::BoardDocument after = doc;
                 after.setPitchMode(static_cast<board2d::PitchMode>(i), true);
-                board2d::BoardDocument::commitMutation(
-                    doc, command_stack, db, "Change Pitch Mode", std::move(before), std::move(after)
+                board2d::BoardDocument::commitMutationById(
+                    documents, doc.id, command_stack, db, "Change Pitch Mode", std::move(before), std::move(after)
                 );
             }
         }
@@ -733,8 +818,8 @@ void Board2DPanel::renderLeftSquadPanel(
             board2d::BoardDocument before = doc;
             board2d::BoardDocument after = doc;
             after.orientation = board2d::PitchOrientation::Horizontal;
-            board2d::BoardDocument::commitMutation(
-                doc, command_stack, db, "Horizontal Pitch", std::move(before), std::move(after)
+            board2d::BoardDocument::commitMutationById(
+                documents, doc.id, command_stack, db, "Horizontal Pitch", std::move(before), std::move(after)
             );
         }
     }
@@ -749,8 +834,8 @@ void Board2DPanel::renderLeftSquadPanel(
             board2d::BoardDocument before = doc;
             board2d::BoardDocument after = doc;
             after.orientation = board2d::PitchOrientation::Vertical;
-            board2d::BoardDocument::commitMutation(
-                doc, command_stack, db, "Vertical Pitch", std::move(before), std::move(after)
+            board2d::BoardDocument::commitMutationById(
+                documents, doc.id, command_stack, db, "Vertical Pitch", std::move(before), std::move(after)
             );
         }
     }
@@ -822,8 +907,8 @@ void Board2DPanel::renderLeftSquadPanel(
                     min_space_m
                 );
             }
-            board2d::BoardDocument::commitMutation(
-                doc, command_stack, db, std::string("Apply ") + fmts[i].id, std::move(before), std::move(after)
+            board2d::BoardDocument::commitMutationById(
+                documents, doc.id, command_stack, db, std::string("Apply ") + fmts[i].id, std::move(before), std::move(after)
             );
             if (cb.on_toast) {
                 cb.on_toast(i18n.tr("toasts.board2d_formation_applied") + ": " + fmts[i].id);
@@ -856,6 +941,30 @@ void Board2DPanel::renderLeftSquadPanel(
         {Board2DTool::TextNote,       icons::kType,          "board2d.tool_text_note",      "tooltips.board2d_text_note_desc"}
     };
     const float tool_col_w = (ImGui::GetContentRegionAvail().x - m.sp_4) * 0.5f;
+    const float frame_pad_x = ImGui::GetStyle().FramePadding.x;
+    auto fitToolLabel = [&](const char* icon, const std::string& full_label, float btn_w, bool is_active) -> std::string {
+        const float max_text_w = std::max(16.0f, btn_w - frame_pad_x * 2.0f - (is_active ? 6.0f : 0.0f));
+        const std::string combined = std::string(icon) + " " + full_label;
+        if (ImGui::CalcTextSize(combined.c_str()).x <= max_text_w) {
+            return combined;
+        }
+        // UTF-8 safe ellipsis truncation so characters are never sliced mid-glyph
+        const std::string ell = "...";
+        std::string prefix = combined;
+        while (!prefix.empty()) {
+            // Drop one full UTF-8 codepoint from the end
+            size_t end = prefix.size() - 1;
+            while (end > 0 && (static_cast<unsigned char>(prefix[end]) & 0xC0) == 0x80) {
+                --end;
+            }
+            prefix.resize(end);
+            const std::string cand = prefix + ell;
+            if (ImGui::CalcTextSize(cand.c_str()).x <= max_text_w) {
+                return cand;
+            }
+        }
+        return std::string(icon);
+    };
     for (int i = 0; i < 7; ++i) {
         const bool full_row = (i == 6);
         const bool active = (active_tool_ == tools[i].tool);
@@ -869,7 +978,9 @@ void Board2DPanel::renderLeftSquadPanel(
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal.bg_control_hover);
             ImGui::PushStyleColor(ImGuiCol_Border, pal.border);
         }
-        const std::string lbl = std::string(tools[i].icon) + " " + i18n.tr(tools[i].tr_key) + "##B2DTool" + std::to_string(i);
+        const float actual_w = full_row ? ImGui::GetContentRegionAvail().x : tool_col_w;
+        const std::string disp_lbl = fitToolLabel(tools[i].icon, i18n.tr(tools[i].tr_key), actual_w, active);
+        const std::string lbl = disp_lbl + "##B2DTool" + std::to_string(i);
         if (ImGui::Button(lbl.c_str(), ImVec2(full_row ? -FLT_MIN : tool_col_w, m.control_h))) {
             active_tool_ = tools[i].tool;
         }
@@ -902,6 +1013,7 @@ void Board2DPanel::renderLeftSquadPanel(
 }
 
 void Board2DPanel::renderCenterPitchCanvas(
+    std::vector<board2d::BoardDocument>& documents,
     board2d::BoardDocument& doc,
     CommandStack& command_stack,
     ProjectDatabase* db,
@@ -1046,8 +1158,8 @@ void Board2DPanel::renderCenterPitchCanvas(
             selected_token_id_ = tok.id;
             selected_ann_id_.clear();
             ball_selected_ = false;
-            board2d::BoardDocument::commitMutation(
-                doc, command_stack, db, "Add Player Token", std::move(before), std::move(after)
+            board2d::BoardDocument::commitMutationById(
+                documents, doc.id, command_stack, db, "Add Player Token", std::move(before), std::move(after)
             );
         } else if (active_tool_ == Board2DTool::TextNote) {
             board2d::BoardDocument before = doc;
@@ -1062,8 +1174,8 @@ void Board2DPanel::renderCenterPitchCanvas(
             selected_ann_id_ = ann.id;
             selected_token_id_.clear();
             ball_selected_ = false;
-            board2d::BoardDocument::commitMutation(
-                doc, command_stack, db, "Add Text Note", std::move(before), std::move(after)
+            board2d::BoardDocument::commitMutationById(
+                documents, doc.id, command_stack, db, "Add Text Note", std::move(before), std::move(after)
             );
             active_tool_ = Board2DTool::Select;
         } else if (active_tool_ == Board2DTool::PassArrow ||
@@ -1225,16 +1337,16 @@ void Board2DPanel::renderCenterPitchCanvas(
                 selected_ann_id_ = ann.id;
                 selected_token_id_.clear();
                 ball_selected_ = false;
-                board2d::BoardDocument::commitMutation(
-                    doc, command_stack, db, "Add Tactical Annotation",
+                board2d::BoardDocument::commitMutationById(
+                    documents, doc.id, command_stack, db, "Add Tactical Annotation",
                     std::move(drag_before_snapshot_), std::move(after)
                 );
             }
             active_tool_ = Board2DTool::Select;
         } else {
             board2d::BoardDocument after = doc;
-            board2d::BoardDocument::commitMutation(
-                doc, command_stack, db, "Move Board Element",
+            board2d::BoardDocument::commitMutationById(
+                documents, doc.id, command_stack, db, "Move Board Element",
                 std::move(drag_before_snapshot_), std::move(after)
             );
         }
@@ -1255,6 +1367,7 @@ void Board2DPanel::renderCenterPitchCanvas(
 }
 
 void Board2DPanel::renderRightStepInspector(
+    std::vector<board2d::BoardDocument>& documents,
     board2d::BoardDocument& doc,
     CommandStack& command_stack,
     ProjectDatabase* db,
@@ -1311,8 +1424,8 @@ void Board2DPanel::renderRightStepInspector(
                 board2d::BoardDocument before = doc;
                 board2d::BoardDocument after = doc;
                 after.keyframes[active_step_index_].easing = static_cast<telestration::EasingType>(i);
-                board2d::BoardDocument::commitMutation(
-                    doc, command_stack, db, "Change Step Easing", std::move(before), std::move(after)
+                board2d::BoardDocument::commitMutationById(
+                    documents, doc.id, command_stack, db, "Change Step Easing", std::move(before), std::move(after)
                 );
             }
         }
@@ -1326,8 +1439,8 @@ void Board2DPanel::renderRightStepInspector(
             board2d::BoardDocument before = doc;
             board2d::BoardDocument after = doc;
             after.keyframes[active_step_index_].ball.curve_ctrl.reset();
-            board2d::BoardDocument::commitMutation(
-                doc, command_stack, db, "Reset Ball Curve", std::move(before), std::move(after)
+            board2d::BoardDocument::commitMutationById(
+                documents, doc.id, command_stack, db, "Reset Ball Curve", std::move(before), std::move(after)
             );
             if (cb.on_toast) cb.on_toast(i18n.tr("toasts.board2d_ball_curve_reset"));
         }
@@ -1378,8 +1491,8 @@ void Board2DPanel::renderRightStepInspector(
                             break;
                         }
                     }
-                    board2d::BoardDocument::commitMutation(
-                        doc, command_stack, db, "Reset Token Curve", std::move(before), std::move(after)
+                    board2d::BoardDocument::commitMutationById(
+                        documents, doc.id, command_stack, db, "Reset Token Curve", std::move(before), std::move(after)
                     );
                     if (cb.on_toast) cb.on_toast(i18n.tr("toasts.board2d_player_curve_reset"));
                 }
@@ -1393,8 +1506,8 @@ void Board2DPanel::renderRightStepInspector(
                     players.end()
                 );
                 selected_token_id_.clear();
-                board2d::BoardDocument::commitMutation(
-                    doc, command_stack, db, "Delete Token", std::move(before), std::move(after)
+                board2d::BoardDocument::commitMutationById(
+                    documents, doc.id, command_stack, db, "Delete Token", std::move(before), std::move(after)
                 );
                 if (cb.on_toast) cb.on_toast(i18n.tr("toasts.board2d_token_deleted"));
             }
@@ -1461,8 +1574,8 @@ void Board2DPanel::renderRightStepInspector(
                     anns.end()
                 );
                 selected_ann_id_.clear();
-                board2d::BoardDocument::commitMutation(
-                    doc, command_stack, db, "Delete Annotation", std::move(before), std::move(after)
+                board2d::BoardDocument::commitMutationById(
+                    documents, doc.id, command_stack, db, "Delete Annotation", std::move(before), std::move(after)
                 );
                 if (cb.on_toast) cb.on_toast(i18n.tr("toasts.board2d_annotation_deleted"));
             }
@@ -1487,6 +1600,7 @@ void Board2DPanel::renderRightStepInspector(
 }
 
 void Board2DPanel::renderBottomKeyframeStrip(
+    std::vector<board2d::BoardDocument>& documents,
     board2d::BoardDocument& doc,
     CommandStack& command_stack,
     ProjectDatabase* db,
@@ -1530,8 +1644,8 @@ void Board2DPanel::renderBottomKeyframeStrip(
         board2d::BoardDocument before = doc;
         board2d::BoardDocument after = doc;
         const size_t new_idx = after.addKeyframe();
-        board2d::BoardDocument::commitMutation(
-            doc, command_stack, db, "Add Board Keyframe", std::move(before), std::move(after)
+        board2d::BoardDocument::commitMutationById(
+            documents, doc.id, command_stack, db, "Add Board Keyframe", std::move(before), std::move(after)
         );
         active_step_index_ = new_idx;
         stopPlayback();
@@ -1547,8 +1661,8 @@ void Board2DPanel::renderBottomKeyframeStrip(
         board2d::BoardDocument before = doc;
         board2d::BoardDocument after = doc;
         const size_t new_idx = after.duplicateKeyframe(active_step_index_);
-        board2d::BoardDocument::commitMutation(
-            doc, command_stack, db, "Duplicate Board Keyframe", std::move(before), std::move(after)
+        board2d::BoardDocument::commitMutationById(
+            documents, doc.id, command_stack, db, "Duplicate Board Keyframe", std::move(before), std::move(after)
         );
         active_step_index_ = new_idx;
         stopPlayback();
@@ -1566,8 +1680,8 @@ void Board2DPanel::renderBottomKeyframeStrip(
         board2d::BoardDocument before = doc;
         board2d::BoardDocument after = doc;
         if (after.removeKeyframe(active_step_index_)) {
-            board2d::BoardDocument::commitMutation(
-                doc, command_stack, db, "Delete Board Keyframe", std::move(before), std::move(after)
+            board2d::BoardDocument::commitMutationById(
+                documents, doc.id, command_stack, db, "Delete Board Keyframe", std::move(before), std::move(after)
             );
             if (active_step_index_ >= doc.keyframes.size()) {
                 active_step_index_ = doc.keyframes.size() - 1;

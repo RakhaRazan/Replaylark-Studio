@@ -61,8 +61,11 @@ public:
         telestration::SceneGraph* scene_graph = nullptr,
         std::string* selected_graphic_id = nullptr,
         bool has_video = false,
-        const MatchScanResult* scan_result = nullptr
+        const MatchScanResult* scan_result = nullptr,
+        TimecodeMs loaded_video_duration_ms = 0
     );
+
+    void requestFitToWindow() noexcept { pending_fit_to_window_ = true; }
 
     TimecodeMs playheadMs() const noexcept { return playhead_ms_; }
     void setPlayheadMs(TimecodeMs ms) noexcept { playhead_ms_ = ms < 0 ? 0 : ms; }
@@ -98,7 +101,8 @@ private:
         const std::filesystem::path& project_dir,
         const ThemeManager& theme,
         const LocalizationManager& i18n,
-        const TimelinePanelCallbacks& callbacks
+        const TimelinePanelCallbacks& callbacks,
+        TimecodeMs loaded_video_duration_ms
     );
 
     void renderTitleCardModal(
@@ -122,6 +126,9 @@ private:
     std::string context_graphic_id_;
     int context_track_index_ = timeline::kTrackVideo;
     float last_track_area_w_ = 640.0f;
+    bool pending_fit_to_window_ = false;
+    bool is_dragging_hscroll_ = false;
+    float hscroll_drag_offset_x_ = 0.0f;
 
     // Quick stop-frame duration selector: 0 = 0.5s, 1 = 1.0s, 2 = 2.0s, 3 = Custom
     int stop_frame_preset_idx_ = 0;
