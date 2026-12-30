@@ -796,7 +796,8 @@ void TimelinePanel::render(
     bool handle_shortcuts,
     telestration::SceneGraph* scene_graph,
     std::string* selected_graphic_id,
-    bool has_video
+    bool has_video,
+    const MatchScanResult* scan_result
 ) {
     const ThemePalette& pal = theme.palette();
     timeline::TimelineOperations ops(sequence, command_stack, project_db);
@@ -932,6 +933,93 @@ void TimelinePanel::render(
 
     const TimecodeMs visible_start_ms = xToMs(track_area_x);
     const TimecodeMs visible_end_ms = xToMs(track_area_x + track_area_w);
+
+    // Optional crowd-excitement curve & clickable suggestion diamonds on the ruler.
+    if (scan_result != nullptr && !scan_result->excitement_curve.empty() && scan_result->bucket_ms > 0) {
+        const ImVec4 ridge_fill(pal.accent.x, pal.accent.y, pal.accent.z, 0.22f);
+        const ImVec4 ridge_line(pal.accent.x, pal.accent.y, pal.accent.z, 0.55f);
+        const ImU32 fill_u32 = ThemePalette::toU32(ridge_fill);
+        const ImU32 line_u32 = ThemePalette::toU32(ridge_line);
+        const float base_y = origin.y + kRulerH - 1.0f;
+        const float max_amp = kRulerH - 5.0f;
+
+        const size_t n_b = scan_result->excitement_curve.size();
+        const size_t first_b = static_cast<size_t>(std::max<TimecodeMs>(0, visible_start_ms) / scan_result->bucket_ms);
+        const size_t last_b = std::min(n_b - 1u, static_cast<size_t>(std::max<TimecodeMs>(0, visible_end_ms) / scan_result->bucket_ms) + 1u);
+
+        ImVec2 prev_pt{};
+        bool has_prev = false;
+        for (size_t b = first_b; b <= last_b && b < n_b; ++b) {
+            const float bx = msToX(static_cast<TimecodeMs>(b) * scan_result->bucket_ms);
+            const float val = std::clamp(scan_result->excitement_curve[b], 0.0f, 1.0f);
+            const float by = base_y - val * max_amp;
+            const ImVec2 cur_pt(bx, by);
+            if (has_prev && bx >= track_area_x && prev_pt.x <= origin.x + draw_w) {
+                const ImVec2 quad[4] = {
+                    ImVec2(prev_pt.x, base_y),
+                    prev_pt,
+                    cur_pt,
+                    ImVec2(cur_pt.x, base_y)
+                };
+                dl->AddConvexPolyFilled(quad, 4, fill_u32);
+                dl->AddLine(prev_pt, cur_pt, line_u32, 1.2f);
+            }
+            prev_pt = cur_pt;
+            has_prev = true;
+        }
+
+        // Clickable pending suggestion diamond markers
+        for (const auto& sg : scan_result->suggestions) {
+            if (sg.status != SuggestionStatus::Pending) {
+                continue;
+            }
+            const float sx = msToX(sg.timestamp_ms);
+            if (sx < track_area_x || sx > origin.x + draw_w) {
+                continue;
+            }
+            const float sy = origin.y + kRulerH * 0.5f;
+            const float r = 4.5f;
+            const bool m_hov = hovered && std::hypot(mouse.x - sx, mouse.y - sy) <= 7.0f;
+            const ImVec2 dpts[4] = {
+                ImVec2(sx, sy - r),
+                ImVec2(sx + r, sy),
+                ImVec2(sx, sy + r),
+                ImVec2(sx - r, sy)
+            };
+            const ImVec4 dcol = m_hov ? pal.semantic_positive : pal.accent;
+            dl->AddConvexPolyFilled(dpts, 4, ThemePalette::toU32(dcol));
+            dl->AddPolyline(dpts, 4, ThemePalette::toU32(pal.text_primary), ImDrawFlags_Closed, 1.0f);
+
+            if (m_hov) {
+                const int sec = static_cast<int>(sg.timestamp_ms / 1000);
+                ImGui::BeginTooltip();
+                ImGui::TextColored(pal.text_primary, "%02d:%02d - %s (%d%%)",
+                                   sec / 60, sec % 60,
+                                   sg.suggested_label.c_str(),
+                                   static_cast<int>(std::lround(sg.confidence * 100.0f)));
+                if (sg.reason_code == "crowd_wide_shot") {
+                    ImGui::TextColored(pal.text_secondary, "%s +%.1f dB - %d %s",
+                                       i18n.tr("auto_suggest.reason_crowd").c_str(),
+                                       static_cast<double>(sg.crowd_peak_db),
+                                       sg.active_players,
+                                       i18n.tr("auto_suggest.reason_players_wide").c_str());
+                } else {
+                    ImGui::TextColored(pal.text_secondary, "%d %s",
+                                       sg.active_players,
+                                       i18n.tr("auto_suggest.reason_players_wide").c_str());
+                }
+                ImGui::EndTooltip();
+
+                if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                    playhead_ms_ = sg.start_ms;
+                    if (callbacks.on_playhead_changed) {
+                        callbacks.on_playhead_changed(playhead_ms_);
+                    }
+                }
+            }
+        }
+    }
+
     const TimecodeMs step_ms = (pixels_per_sec_ >= 80.0f) ? 1000
         : (pixels_per_sec_ >= 32.0f) ? 2000 : 5000;
     const TimecodeMs first_tick = (visible_start_ms / step_ms) * step_ms;

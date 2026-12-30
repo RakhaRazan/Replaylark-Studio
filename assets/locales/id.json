@@ -1008,5 +1008,26 @@
     "spot_step3": "Pilih alat gambar lalu seret di lapangan",
     "spot_step4": "Tambahkan Stop-Frame di linimasa ini",
     "spot_step5": "Buka Laporan atau Ekspor saat siap"
+  },
+  "auto_suggest": {
+    "button": "Saran Momen Otomatis",
+    "button_tip": "Memindai puncak audio penonton dan aksi pemain kamera lebar di latar belakang.",
+    "scanning": "Memindai...",
+    "stage_audio": "Memindai audio penonton",
+    "stage_vision": "Memvalidasi kamera lebar",
+    "stage_done": "Pemindaian selesai",
+    "tab_clips": "Klip",
+    "tab_suggested": "Disarankan",
+    "accept_all_high": "Terima Semua Akurasi Tinggi (>= 75%)",
+    "empty_state": "Belum ada saran tertunda. Klik Saran Momen Otomatis di atas untuk memindai.",
+    "reason_crowd": "Puncak sorakan",
+    "reason_players_wide": "pemain aktif di kamera lebar",
+    "preview": "Pratinjau",
+    "accept": "Terima",
+    "skip": "Lewati",
+    "found_prefix": "Ditemukan",
+    "found_suffix": "momen yang disarankan",
+    "accepted_toast": "Saran diterima",
+    "cancelled_toast": "Pemindaian momen dibatalkan"
   }
 }

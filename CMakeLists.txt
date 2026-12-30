@@ -210,6 +210,7 @@ add_executable(ReplaylarkCore WIN32
     src/main.cpp
     src/core/AnalystShowcase.cpp
     src/core/DemoAssetGenerator.cpp
+    src/core/MatchMomentScanner.cpp
     src/core/SamplesSelfTest.cpp
     src/render/GlContextManager.cpp
     src/render/ShaderLibrary.cpp

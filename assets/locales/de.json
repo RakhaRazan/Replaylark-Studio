@@ -1008,5 +1008,26 @@
     "spot_step3": "Zeichenwerkzeug waehlen und ziehen",
     "spot_step4": "Standbild in dieser Timeline einfuegen",
     "spot_step5": "Bericht oeffnen oder exportieren"
+  },
+  "auto_suggest": {
+    "button": "Szenen vorschlagen",
+    "button_tip": "Scannt Stadion-Audio und Weitwinkel-Spielszenen im Hintergrund.",
+    "scanning": "Scanne...",
+    "stage_audio": "Pruefe Stadion-Audio",
+    "stage_vision": "Pruefe Weitwinkel-Szenen",
+    "stage_done": "Scan abgeschlossen",
+    "tab_clips": "Clips",
+    "tab_suggested": "Vorschlaege",
+    "accept_all_high": "Alle sicheren annehmen (>= 75%)",
+    "empty_state": "Keine offenen Vorschlaege. Starten Sie oben den Szenen-Scan.",
+    "reason_crowd": "Publikumsspitze",
+    "reason_players_wide": "aktive Spieler im Weitwinkel",
+    "preview": "Vorschau",
+    "accept": "Annehmen",
+    "skip": "Ueberspr.",
+    "found_prefix": "Gefunden:",
+    "found_suffix": "vorgeschlagene Szenen",
+    "accepted_toast": "Vorschlag uebernommen",
+    "cancelled_toast": "Szenen-Scan abgebrochen"
   }
 }

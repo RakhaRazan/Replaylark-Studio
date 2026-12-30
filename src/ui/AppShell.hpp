@@ -5,6 +5,7 @@
 #include "core/CommandStack.hpp"
 #include "core/HardwareCapabilities.hpp"
 #include "core/LocalizationManager.hpp"
+#include "core/MatchMomentScanner.hpp"
 #include "core/PortablePaths.hpp"
 #include "core/SettingsManager.hpp"
 #include "core/ThreadPool.hpp"
@@ -46,6 +47,7 @@
 #include "vision/TrackKeyframeEditor.hpp"
 #include "vision/TurfSegmentation.hpp"
 
+#include <atomic>
 #include <filesystem>
 #include <future>
 #include <memory>
@@ -183,6 +185,12 @@ private:
     void updateViewportForTimelinePlayhead(TimecodeMs tl_ms);
     void markTourStepCompleted(int step_index);
     void handleTourShowMe(int step_index);
+    void startAutoSuggestScanAsync();
+    void cancelAutoSuggestScan();
+    void pollAutoSuggestScan();
+    void acceptSuggestedMoment(const std::string& suggestion_id);
+    void skipSuggestedMoment(const std::string& suggestion_id);
+    void acceptAllHighConfSuggestions();
 
     const PortablePaths* paths_ = nullptr;
     const HardwareCapabilities* hw_ = nullptr;
@@ -292,6 +300,15 @@ private:
     RenderExportDialog render_export_dialog_;
     render::DualScreenPresenter dual_screen_presenter_;
     float timeline_height_ = TimelinePanel::kDefaultHeightPx;
+
+    // Auto-Suggest Moments streaming background scanner
+    std::atomic<bool> suggest_cancel_flag_{false};
+    std::future<Result<MatchScanResult>> suggest_future_;
+    std::mutex suggest_progress_mutex_;
+    float suggest_progress_shared_ = 0.0f;
+    std::string suggest_stage_shared_;
+    bool is_scanning_suggestions_ = false;
+    MatchScanResult match_scan_result_;
 
     // Workspace 3 state (2D Animated Tactical Board)
     std::vector<board2d::BoardDocument> board2d_documents_;

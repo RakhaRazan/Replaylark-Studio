@@ -1008,5 +1008,26 @@
     "spot_step3": "Pick a drawing tool and drag on the pitch",
     "spot_step4": "Add a Stop-Frame on the timeline below",
     "spot_step5": "Open Report or Export when ready"
+  },
+  "auto_suggest": {
+    "button": "Auto-Suggest Moments",
+    "button_tip": "Scans match audio excitement and wide-shot player action in the background.",
+    "scanning": "Scanning...",
+    "stage_audio": "Scanning crowd audio",
+    "stage_vision": "Validating wide shots",
+    "stage_done": "Scan complete",
+    "tab_clips": "Clips",
+    "tab_suggested": "Suggested",
+    "accept_all_high": "Accept All High Confidence (>= 75%)",
+    "empty_state": "No pending suggestions. Click Auto-Suggest Moments above to scan this match.",
+    "reason_crowd": "Crowd peak",
+    "reason_players_wide": "active players in wide shot",
+    "preview": "Preview",
+    "accept": "Accept",
+    "skip": "Skip",
+    "found_prefix": "Found",
+    "found_suffix": "suggested moments",
+    "accepted_toast": "Accepted suggestion",
+    "cancelled_toast": "Moment scan cancelled"
   }
 }

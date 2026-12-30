@@ -1008,5 +1008,26 @@
     "spot_step3": "Choisissez un outil et tracez sur le terrain",
     "spot_step4": "Ajoutez un arret sur image ici",
     "spot_step5": "Ouvrez Rapport ou Exportez"
+  },
+  "auto_suggest": {
+    "button": "Suggerer des Moments",
+    "button_tip": "Analyse l'ambiance sonore et les plans larges en arriere-plan.",
+    "scanning": "Analyse...",
+    "stage_audio": "Analyse du son stade",
+    "stage_vision": "Validation des plans larges",
+    "stage_done": "Analyse terminee",
+    "tab_clips": "Clips",
+    "tab_suggested": "Suggeres",
+    "accept_all_high": "Tout accepter (>= 75%)",
+    "empty_state": "Aucune suggestion en attente. Cliquez sur Suggerer des Moments ci-dessus.",
+    "reason_crowd": "Pic public",
+    "reason_players_wide": "joueurs actifs en plan large",
+    "preview": "Apercu",
+    "accept": "Accepter",
+    "skip": "Ignorer",
+    "found_prefix": "Trouve",
+    "found_suffix": "moments suggeres",
+    "accepted_toast": "Suggestion acceptee",
+    "cancelled_toast": "Analyse annulee"
   }
 }

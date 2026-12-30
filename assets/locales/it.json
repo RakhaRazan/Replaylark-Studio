@@ -1008,5 +1008,26 @@
     "spot_step3": "Scegli uno strumento e disegna sul campo",
     "spot_step4": "Aggiungi un fermo immagine qui",
     "spot_step5": "Apri Report o Esporta"
+  },
+  "auto_suggest": {
+    "button": "Suggerisci Momenti",
+    "button_tip": "Analizza picchi audio dello stadio e azioni in campo largo in background.",
+    "scanning": "Scansione...",
+    "stage_audio": "Analisi audio stadio",
+    "stage_vision": "Verifica campi larghi",
+    "stage_done": "Scansione completata",
+    "tab_clips": "Clip",
+    "tab_suggested": "Suggeriti",
+    "accept_all_high": "Accetta Alta Fiducia (>= 75%)",
+    "empty_state": "Nessun suggerimento in sospeso. Clicca Suggerisci Momenti sopra.",
+    "reason_crowd": "Picco pubblico",
+    "reason_players_wide": "giocatori attivi in campo largo",
+    "preview": "Anteprima",
+    "accept": "Accetta",
+    "skip": "Salta",
+    "found_prefix": "Trovati",
+    "found_suffix": "momenti suggeriti",
+    "accepted_toast": "Suggerimento accettato",
+    "cancelled_toast": "Scansione annullata"
   }
 }

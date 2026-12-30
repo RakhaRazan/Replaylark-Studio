@@ -1008,5 +1008,26 @@
     "spot_step3": "도구를 선택해 경기장에 그려보세요",
     "spot_step4": "아래 타임라인에 정지 프레임을 추가하세요",
     "spot_step5": "완료되면 리포트 또는 내보내기를 여세요"
+  },
+  "auto_suggest": {
+    "button": "장면 자동 추천",
+    "button_tip": "백그라운드에서 관중 함성과 와이드 샷 선수 움직임을 분석합니다.",
+    "scanning": "분석 중...",
+    "stage_audio": "관중 오디오 분석 중",
+    "stage_vision": "와이드 샷 검증 중",
+    "stage_done": "분석 완료",
+    "tab_clips": "클립",
+    "tab_suggested": "추천",
+    "accept_all_high": "고신뢰 장면 모두 수락 (>= 75%)",
+    "empty_state": "대기 중인 추천이 없습니다. 위의 장면 자동 추천을 클릭하세요.",
+    "reason_crowd": "관중 피크",
+    "reason_players_wide": "명의 선수가 와이드 샷에 감지됨",
+    "preview": "미리보기",
+    "accept": "수락",
+    "skip": "건너뛰기",
+    "found_prefix": "발견:",
+    "found_suffix": "개의 추천 장면",
+    "accepted_toast": "추천 장면을 수락했습니다",
+    "cancelled_toast": "장면 분석이 취소되었습니다"
   }
 }

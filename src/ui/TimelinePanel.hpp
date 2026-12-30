@@ -2,6 +2,7 @@
 
 #include "core/CommandStack.hpp"
 #include "core/LocalizationManager.hpp"
+#include "core/MatchMomentScanner.hpp"
 #include "core/Types.hpp"
 #include "data/ProjectDatabase.hpp"
 #include "media/VoiceOverRecorder.hpp"
@@ -59,7 +60,8 @@ public:
         bool handle_shortcuts = true,
         telestration::SceneGraph* scene_graph = nullptr,
         std::string* selected_graphic_id = nullptr,
-        bool has_video = false
+        bool has_video = false,
+        const MatchScanResult* scan_result = nullptr
     );
 
     TimecodeMs playheadMs() const noexcept { return playhead_ms_; }

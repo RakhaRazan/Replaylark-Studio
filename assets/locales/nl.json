@@ -1008,5 +1008,26 @@
     "spot_step3": "Kies een tekengereedschap en sleep",
     "spot_step4": "Voeg hier een Stop-Frame toe",
     "spot_step5": "Open Rapport of Exporteer"
+  },
+  "auto_suggest": {
+    "button": "Momenten voorstellen",
+    "button_tip": "Scant stadiongeluid en breedbeeld-acties op de achtergrond.",
+    "scanning": "Scannen...",
+    "stage_audio": "Publieksgeluid scannen",
+    "stage_vision": "Breedbeeld valideren",
+    "stage_done": "Scan voltooid",
+    "tab_clips": "Clips",
+    "tab_suggested": "Voorgesteld",
+    "accept_all_high": "Alle hoge zekerheid (>= 75%)",
+    "empty_state": "Geen openstaande voorstellen. Klik hierboven op Momenten voorstellen.",
+    "reason_crowd": "Publiekspiek",
+    "reason_players_wide": "actieve spelers in breedbeeld",
+    "preview": "Bekijk",
+    "accept": "Accepteer",
+    "skip": "Overslaan",
+    "found_prefix": "Gevonden:",
+    "found_suffix": "voorgestelde momenten",
+    "accepted_toast": "Voorstel geaccepteerd",
+    "cancelled_toast": "Scan geannuleerd"
   }
 }

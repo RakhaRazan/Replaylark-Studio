@@ -224,11 +224,241 @@ void ClipListPanel::render(
     TimecodeMs playhead_ms,
     TimecodeMs media_duration_ms,
     double video_fps,
-    const ClipListPanelCallbacks& callbacks
+    const ClipListPanelCallbacks& callbacks,
+    AutoSuggestUiState* auto_suggest
 ) {
     pumpReadyThumbnails();
 
     const auto& pal = theme.palette();
+    const UiMetrics& tm = theme.metrics();
+    const float s = theme.dpiScale();
+
+    // Auto-Suggest Moments action strip + 2-tab switch: Clips (M) | Suggested (N)
+    if (auto_suggest != nullptr) {
+        const float full_w = ImGui::GetContentRegionAvail().x;
+        if (auto_suggest->is_scanning) {
+            const float cancel_w = std::round(64.0f * s);
+            const float bar_w = std::max(60.0f, full_w - cancel_w - tm.sp_4);
+            const std::string stage_lbl = auto_suggest->stage_key.empty()
+                ? i18n.tr("auto_suggest.scanning")
+                : i18n.tr(auto_suggest->stage_key);
+            char prog_txt[96] = {};
+            std::snprintf(
+                prog_txt,
+                sizeof(prog_txt),
+                "%s (%d%%)",
+                stage_lbl.c_str(),
+                std::clamp(static_cast<int>(std::lround(auto_suggest->progress * 100.0f)), 0, 100)
+            );
+            ImGui::PushStyleColor(ImGuiCol_PlotHistogram, pal.accent);
+            ImGui::ProgressBar(auto_suggest->progress, ImVec2(bar_w, tm.control_h_sm), prog_txt);
+            ImGui::PopStyleColor();
+            ImGui::SameLine(0.0f, tm.sp_4);
+            if (ImGui::Button((i18n.tr("common.cancel") + "##CancelSuggest").c_str(), ImVec2(cancel_w, tm.control_h_sm))) {
+                if (callbacks.on_cancel_auto_suggest) {
+                    callbacks.on_cancel_auto_suggest();
+                }
+            }
+        } else {
+            const std::string btn_lbl = std::string(icons::kOrbit) + "  " + i18n.tr("auto_suggest.button") + "##AutoSuggestBtn";
+            ImGui::BeginDisabled(!has_video);
+            ImGui::PushStyleColor(ImGuiCol_Button, pal.accent_subtle);
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal.bg_control_hover);
+            ImGui::PushStyleColor(ImGuiCol_Border, pal.accent);
+            ImGui::PushStyleColor(ImGuiCol_Text, pal.text_primary);
+            if (ImGui::Button(btn_lbl.c_str(), ImVec2(full_w, tm.control_h_sm))) {
+                if (callbacks.on_start_auto_suggest) {
+                    callbacks.on_start_auto_suggest();
+                }
+            }
+            ImGui::PopStyleColor(4);
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
+                ImGui::SetTooltip("%s", i18n.tr(has_video ? "auto_suggest.button_tip" : "tooltips.import_video_first").c_str());
+            }
+        }
+
+        ImGui::Dummy(ImVec2(0.0f, tm.sp_4));
+
+        // 2-Tab Switch: Clips (M) | Suggested (N)
+        const int clip_cnt = static_cast<int>(clip_manager.clips().size());
+        const int pend_cnt = (auto_suggest->scan_result != nullptr)
+            ? auto_suggest->scan_result->pendingCount()
+            : 0;
+        const float tab_gap = 4.0f;
+        const float tab_w = (full_w - tab_gap) * 0.5f;
+        const float tab_h = std::round(26.0f * s);
+
+        char t0_buf[64] = {};
+        std::snprintf(t0_buf, sizeof(t0_buf), "%s (%d)##TabClips", i18n.tr("auto_suggest.tab_clips").c_str(), clip_cnt);
+        char t1_buf[64] = {};
+        std::snprintf(t1_buf, sizeof(t1_buf), "%s (%d)##TabSuggested", i18n.tr("auto_suggest.tab_suggested").c_str(), pend_cnt);
+
+        for (int t = 0; t < 2; ++t) {
+            if (t == 1) ImGui::SameLine(0.0f, tab_gap);
+            const bool active = (active_panel_tab_ == t);
+            if (active) {
+                ImGui::PushStyleColor(ImGuiCol_Button, pal.accent);
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal.accent_hover);
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, pal.accent_active);
+                ImGui::PushStyleColor(ImGuiCol_Text, pal.accent_text);
+                ImGui::PushStyleColor(ImGuiCol_Border, pal.accent);
+            } else {
+                ImGui::PushStyleColor(ImGuiCol_Button, pal.bg_card);
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal.bg_control_hover);
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, pal.bg_control);
+                ImGui::PushStyleColor(ImGuiCol_Text, (t == 1 && pend_cnt > 0) ? pal.accent : pal.text_secondary);
+                ImGui::PushStyleColor(ImGuiCol_Border, (t == 1 && pend_cnt > 0) ? pal.accent : pal.border);
+            }
+            if (ImGui::Button(t == 0 ? t0_buf : t1_buf, ImVec2(tab_w, tab_h))) {
+                active_panel_tab_ = t;
+            }
+            ImGui::PopStyleColor(5);
+        }
+
+        ImGui::Dummy(ImVec2(0.0f, tm.sp_4));
+        ImGui::Separator();
+        ImGui::Dummy(ImVec2(0.0f, tm.sp_4));
+
+        // Suggested Moments Tab Content
+        if (active_panel_tab_ == 1) {
+            const int hi_cnt = (auto_suggest->scan_result != nullptr)
+                ? auto_suggest->scan_result->pendingHighConfidenceCount(0.75f)
+                : 0;
+            if (hi_cnt > 0) {
+                char hi_lbl[96] = {};
+                std::snprintf(
+                    hi_lbl,
+                    sizeof(hi_lbl),
+                    "%s (%d)##AcceptAllHighConf",
+                    i18n.tr("auto_suggest.accept_all_high").c_str(),
+                    hi_cnt
+                );
+                if (Ui::PrimaryButton(hi_lbl, theme, full_w, tm.control_h_sm)) {
+                    if (callbacks.on_accept_all_high_conf) {
+                        callbacks.on_accept_all_high_conf();
+                    }
+                }
+                ImGui::Dummy(ImVec2(0.0f, tm.sp_4));
+            }
+
+            if (ImGui::BeginChild("##SuggestedMomentsScroll", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None)) {
+                if (pend_cnt == 0) {
+                    ImGui::Dummy(ImVec2(0.0f, tm.sp_12));
+                    ImGui::PushTextWrapPos(0.0f);
+                    ImGui::TextColored(pal.text_secondary, "%s", i18n.tr("auto_suggest.empty_state").c_str());
+                    ImGui::PopTextWrapPos();
+                } else if (auto_suggest->scan_result != nullptr) {
+                    const float card_h = std::round(96.0f * s);
+                    for (size_t i = 0; i < auto_suggest->scan_result->suggestions.size(); ++i) {
+                        const auto& sg = auto_suggest->scan_result->suggestions[i];
+                        if (sg.status != SuggestionStatus::Pending) {
+                            continue;
+                        }
+                        ImGui::PushID(static_cast<int>(2000 + i));
+                        ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.bg_card);
+                        ImGui::PushStyleColor(ImGuiCol_Border, pal.border);
+                        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(tm.sp_8, tm.sp_8));
+                        if (ImGui::BeginChild(
+                                "##SuggCard",
+                                ImVec2(-1.0f, card_h),
+                                ImGuiChildFlags_Border,
+                                ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+                            const float iw = ImGui::GetContentRegionAvail().x;
+                            const int total_sec = static_cast<int>(sg.timestamp_ms / 1000);
+                            char ts_buf[24] = {};
+                            std::snprintf(ts_buf, sizeof(ts_buf), "%02d:%02d", total_sec / 60, total_sec % 60);
+                            const int conf_pct = std::clamp(static_cast<int>(std::lround(sg.confidence * 100.0f)), 0, 99);
+
+                            // Top row: Timestamp + Phase Tag + Confidence %
+                            ImGui::TextColored(pal.text_primary, "%s", ts_buf);
+                            ImGui::SameLine(0.0f, tm.sp_8);
+                            const ImVec4 tag_col = ThemeManager::parseHexColor(sg.color_hex, pal.accent);
+                            ImGui::TextColored(tag_col, "%s", sg.suggested_label.c_str());
+                            char pct_buf[16] = {};
+                            std::snprintf(pct_buf, sizeof(pct_buf), "%d%%", conf_pct);
+                            const float pw = ImGui::CalcTextSize(pct_buf).x;
+                            ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 6.0f, iw - pw));
+                            ImGui::TextColored(conf_pct >= 75 ? pal.semantic_positive : pal.text_secondary, "%s", pct_buf);
+
+                            // Thin confidence bar
+                            const ImVec2 pb_pos = ImGui::GetCursorScreenPos();
+                            ImDrawList* cdl = ImGui::GetWindowDrawList();
+                            cdl->AddRectFilled(pb_pos, ImVec2(pb_pos.x + iw, pb_pos.y + 3.0f), ThemePalette::toU32(pal.bg_control), 1.5f);
+                            cdl->AddRectFilled(
+                                pb_pos,
+                                ImVec2(pb_pos.x + iw * sg.confidence, pb_pos.y + 3.0f),
+                                ThemePalette::toU32(conf_pct >= 75 ? pal.semantic_positive : pal.accent),
+                                1.5f
+                            );
+                            ImGui::Dummy(ImVec2(0.0f, 5.0f));
+
+                            // Plain-language localized reason
+                            char reason_buf[160] = {};
+                            if (sg.reason_code == "crowd_wide_shot") {
+                                std::snprintf(
+                                    reason_buf,
+                                    sizeof(reason_buf),
+                                    "%s +%.1f dB - %d %s",
+                                    i18n.tr("auto_suggest.reason_crowd").c_str(),
+                                    static_cast<double>(sg.crowd_peak_db),
+                                    sg.active_players,
+                                    i18n.tr("auto_suggest.reason_players_wide").c_str()
+                                );
+                            } else {
+                                std::snprintf(
+                                    reason_buf,
+                                    sizeof(reason_buf),
+                                    "%d %s",
+                                    sg.active_players,
+                                    i18n.tr("auto_suggest.reason_players_wide").c_str()
+                                );
+                            }
+                            ImGui::PushFont(theme.fontCaption());
+                            ImGui::TextColored(pal.text_secondary, "%s", reason_buf);
+                            ImGui::PopFont();
+
+                            ImGui::Dummy(ImVec2(0.0f, 4.0f));
+
+                            // 3 instant action buttons: Preview | Accept | Skip
+                            const float bgap = 4.0f;
+                            const float bw = (iw - bgap * 2.0f) / 3.0f;
+                            const float bh = std::round(22.0f * s);
+                            if (ImGui::Button((i18n.tr("auto_suggest.preview") + "##SuggPrev").c_str(), ImVec2(bw, bh))) {
+                                if (callbacks.on_preview_suggestion) {
+                                    callbacks.on_preview_suggestion(sg);
+                                }
+                            }
+                            ImGui::SameLine(0.0f, bgap);
+                            ImGui::PushStyleColor(ImGuiCol_Button, pal.accent);
+                            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal.accent_hover);
+                            ImGui::PushStyleColor(ImGuiCol_Text, pal.accent_text);
+                            if (ImGui::Button((i18n.tr("auto_suggest.accept") + "##SuggAcc").c_str(), ImVec2(bw, bh))) {
+                                if (callbacks.on_accept_suggestion) {
+                                    callbacks.on_accept_suggestion(sg.id);
+                                }
+                            }
+                            ImGui::PopStyleColor(3);
+                            ImGui::SameLine(0.0f, bgap);
+                            if (ImGui::Button((i18n.tr("auto_suggest.skip") + "##SuggSkip").c_str(), ImVec2(bw, bh))) {
+                                if (callbacks.on_skip_suggestion) {
+                                    callbacks.on_skip_suggestion(sg.id);
+                                }
+                            }
+                        }
+                        ImGui::EndChild();
+                        ImGui::PopStyleVar();
+                        ImGui::PopStyleColor(2);
+                        ImGui::Dummy(ImVec2(0.0f, tm.sp_4));
+                        ImGui::PopID();
+                    }
+                }
+            }
+            ImGui::EndChild();
+            return;
+        }
+    }
+
     filter_.search_query = search_buf_;
 
     const std::vector<TaggedClip> visible_flat = ClipSorterFilter::filterAndSort(

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/LocalizationManager.hpp"
+#include "core/MatchMomentScanner.hpp"
 #include "core/Types.hpp"
 #include "media/ThumbnailStripGen.hpp"
 #include "render/GlContextManager.hpp"
@@ -18,6 +19,13 @@
 
 namespace replaylark {
 
+struct AutoSuggestUiState {
+    bool is_scanning = false;
+    float progress = 0.0f;
+    std::string stage_key;
+    MatchScanResult* scan_result = nullptr;
+};
+
 struct ClipListPanelCallbacks {
     std::function<void(TimecodeMs target_ms)> on_seek_to_ms;
     std::function<void()> on_play_video;
@@ -25,6 +33,12 @@ struct ClipListPanelCallbacks {
     std::function<void(const std::string& sequence_id, size_t clip_count)> on_sent_to_editor;
     std::function<void(const TaggedClip& clip)> on_send_single_clip_to_editor;
     std::function<void(const std::string& message, bool show_undo)> on_toast;
+    std::function<void()> on_start_auto_suggest;
+    std::function<void()> on_cancel_auto_suggest;
+    std::function<void(const SuggestedMoment&)> on_preview_suggestion;
+    std::function<void(const std::string& suggestion_id)> on_accept_suggestion;
+    std::function<void(const std::string& suggestion_id)> on_skip_suggestion;
+    std::function<void()> on_accept_all_high_conf;
 };
 
 class ClipListPanel {
@@ -62,8 +76,12 @@ public:
         TimecodeMs playhead_ms,
         TimecodeMs media_duration_ms,
         double video_fps,
-        const ClipListPanelCallbacks& callbacks
+        const ClipListPanelCallbacks& callbacks,
+        AutoSuggestUiState* auto_suggest = nullptr
     );
+
+    void setActiveTab(int tab) noexcept { active_panel_tab_ = (tab == 1) ? 1 : 0; }
+    int activeTab() const noexcept { return active_panel_tab_; }
 
     bool isPlayingClip() const noexcept { return clip_playback_active_; }
     bool isLoopingClip() const noexcept { return loop_clip_; }
@@ -111,6 +129,7 @@ private:
     ClipSortRule sort_rule_ = ClipSortRule::Chronological;
     ClipFilterCriteria filter_;
     char search_buf_[128] = {};
+    int active_panel_tab_ = 0; // 0 = Clips, 1 = Suggested
 
     // Inline notes/tags editor buffer synchronized with focused clip.
     std::string meta_edit_clip_id_;

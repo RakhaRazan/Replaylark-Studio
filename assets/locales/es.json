@@ -1008,5 +1008,26 @@
     "spot_step3": "Elige una herramienta y dibuja en el campo",
     "spot_step4": "Agrega una pausa en esta linea de tiempo",
     "spot_step5": "Abre Informe o Exportar al terminar"
+  },
+  "auto_suggest": {
+    "button": "Sugerir Momentos",
+    "button_tip": "Analiza el audio del estadio y planos abiertos en segundo plano.",
+    "scanning": "Escaneando...",
+    "stage_audio": "Analizando audio ambiente",
+    "stage_vision": "Validando planos abiertos",
+    "stage_done": "Analisis completado",
+    "tab_clips": "Clips",
+    "tab_suggested": "Sugeridos",
+    "accept_all_high": "Aceptar Alta Confianza (>= 75%)",
+    "empty_state": "Sin sugerencias pendientes. Haz clic en Sugerir Momentos arriba.",
+    "reason_crowd": "Pico de grada",
+    "reason_players_wide": "jugadores activos en plano abierto",
+    "preview": "Ver",
+    "accept": "Aceptar",
+    "skip": "Omitir",
+    "found_prefix": "Encontrados",
+    "found_suffix": "momentos sugeridos",
+    "accepted_toast": "Sugerencia aceptada",
+    "cancelled_toast": "Analisis de momentos cancelado"
   }
 }

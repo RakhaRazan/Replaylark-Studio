@@ -1008,5 +1008,26 @@
     "spot_step3": "Escolha uma ferramenta e desenhe",
     "spot_step4": "Adicione um quadro parado aqui",
     "spot_step5": "Abra Relatorio ou Exporte"
+  },
+  "auto_suggest": {
+    "button": "Sugerir Momentos",
+    "button_tip": "Analisa o audio da torcida e planos abertos em segundo plano.",
+    "scanning": "Analisando...",
+    "stage_audio": "Analisando audio ambiente",
+    "stage_vision": "Validando planos abertos",
+    "stage_done": "Analise concluida",
+    "tab_clips": "Clipes",
+    "tab_suggested": "Sugeridos",
+    "accept_all_high": "Aceitar Alta Confianca (>= 75%)",
+    "empty_state": "Nenhuma sugestao pendente. Clique em Sugerir Momentos acima.",
+    "reason_crowd": "Pico da torcida",
+    "reason_players_wide": "jogadores ativos em plano aberto",
+    "preview": "Ver",
+    "accept": "Aceitar",
+    "skip": "Pular",
+    "found_prefix": "Encontrados",
+    "found_suffix": "momentos sugeridos",
+    "accepted_toast": "Sugestao aceita",
+    "cancelled_toast": "Analise cancelada"
   }
 }

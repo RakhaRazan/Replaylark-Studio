@@ -405,6 +405,8 @@ void AppShell::openVideoFile(const std::filesystem::path& path) {
     if (path.empty() || hw_ == nullptr || settings_mgr_ == nullptr || paths_ == nullptr) {
         return;
     }
+    cancelAutoSuggestScan();
+    match_scan_result_ = MatchScanResult{};
     opened_video_path_ = path;
     const auto vp_res = viewport_.openVideo(path, *hw_, settings_mgr_->settings(), paths_->cacheDir());
     if (!vp_res.ok()) {
@@ -554,6 +556,8 @@ Result<void> AppShell::openExistingProjectDir(const std::filesystem::path& proje
 }
 
 void AppShell::closeProject() {
+    cancelAutoSuggestScan();
+    match_scan_result_ = MatchScanResult{};
     if (np_create_future_.valid()) {
         (void)np_create_future_.wait_for(std::chrono::seconds(5));
         np_creating_async_ = false;
@@ -594,6 +598,7 @@ void AppShell::promptOpenVideoDialog() {
 
 void AppShell::shutdown() noexcept {
     // 1. Stop all background workers before releasing OpenGL or SQLite resources (Audit Gate A1).
+    cancelAutoSuggestScan();
     cancelAutoTrackAllPlayers();
     if (ai_thread_pool_) {
         ai_thread_pool_->shutdown();
@@ -665,6 +670,7 @@ bool AppShell::renderOneFrame() {
 
     // In Workspace 1 (Tagging), HotkeyRouter owns keyboard routing (including transport + undo/redo).
     pollAsyncProjectCreation();
+    pollAutoSuggestScan();
     const bool viewport_direct_shortcuts = (active_tab_ == WorkspaceTab::VideoEditor);
     viewport_.update(viewport_direct_shortcuts);
     handleTaggingHotkeys();
@@ -1550,6 +1556,26 @@ void AppShell::renderWorkspaceTagging(float x, float y, float w, float h) {
                     appendSingleClipToEditorSequence(clip);
                     active_tab_ = WorkspaceTab::VideoEditor;
                 };
+                cl_callbacks.on_start_auto_suggest = [this]() { startAutoSuggestScanAsync(); };
+                cl_callbacks.on_cancel_auto_suggest = [this]() { cancelAutoSuggestScan(); };
+                cl_callbacks.on_preview_suggestion = [this](const SuggestedMoment& sg) {
+                    if (viewport_.hasVideo()) {
+                        viewport_.seekToTimeMs(sg.start_ms);
+                        viewport_.play();
+                    }
+                };
+                cl_callbacks.on_accept_suggestion = [this](const std::string& sid) { acceptSuggestedMoment(sid); };
+                cl_callbacks.on_skip_suggestion = [this](const std::string& sid) { skipSuggestedMoment(sid); };
+                cl_callbacks.on_accept_all_high_conf = [this]() { acceptAllHighConfSuggestions(); };
+
+                AutoSuggestUiState suggest_ui;
+                suggest_ui.is_scanning = is_scanning_suggestions_;
+                {
+                    std::lock_guard<std::mutex> lock(suggest_progress_mutex_);
+                    suggest_ui.progress = suggest_progress_shared_;
+                    suggest_ui.stage_key = suggest_stage_shared_;
+                }
+                suggest_ui.scan_result = &match_scan_result_;
 
                 clip_list_panel_.render(
                     *clip_manager_,
@@ -1560,7 +1586,8 @@ void AppShell::renderWorkspaceTagging(float x, float y, float w, float h) {
                     viewport_.currentTimeMs(),
                     viewport_.durationMs(),
                     viewport_.videoFps(),
-                    cl_callbacks
+                    cl_callbacks,
+                    &suggest_ui
                 );
             }
             ImGui::EndChild();
@@ -2070,7 +2097,8 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
                 !settings_modal_.isOpen() && !render_export_dialog_.isOpen() && !command_palette_.isOpen(),
                 &editor_scene_graph_,
                 &selected_editor_obj_id_,
-                viewport_.hasVideo()
+                viewport_.hasVideo(),
+                match_scan_result_.excitement_curve.empty() ? nullptr : &match_scan_result_
             );
         }
         ImGui::EndChild();
@@ -4887,6 +4915,171 @@ void AppShell::launchInteractiveDemo() {
     guided_tour_.reopen(settings_mgr_->mutableSettings().guided_tour);
     markTourStepCompleted(0);
     showToast(i18n_->tr("start_screen.demo_loaded_toast"), ToastKind::Success);
+}
+
+void AppShell::startAutoSuggestScanAsync() {
+    if (is_scanning_suggestions_ || !ai_thread_pool_ ||
+        paths_ == nullptr || hw_ == nullptr || settings_mgr_ == nullptr || i18n_ == nullptr) {
+        return;
+    }
+    if (!viewport_.hasVideo() || viewport_.loadedVideoPath().empty()) {
+        showToast(i18n_->tr("tooltips.import_video_first"), ToastKind::Warning);
+        return;
+    }
+
+    suggest_cancel_flag_.store(false, std::memory_order_relaxed);
+    is_scanning_suggestions_ = true;
+    {
+        std::lock_guard<std::mutex> lock(suggest_progress_mutex_);
+        suggest_progress_shared_ = 0.0f;
+        suggest_stage_shared_ = "auto_suggest.stage_audio";
+    }
+
+    const auto& s = settings_mgr_->settings();
+    MatchScanOptions opts;
+    opts.video_path = viewport_.loadedVideoPath();
+    opts.optional_yolo_model_path = vision::OnnxDetectorTracker::resolveYoloModelPath(
+        paths_->modelsDir(),
+        s.custom_yolo_model_path
+    );
+    opts.hw = *hw_;
+    opts.decode_backend = s.decode_backend;
+    opts.force_cpu = (s.onnx_execution_provider == "cpu_only") ||
+                     (hw_->tier == HardwareTier::Tier0_LegacyCpu);
+    opts.cancel_flag = &suggest_cancel_flag_;
+    opts.progress_cb = [this](float p, const std::string& stage_key) {
+        std::lock_guard<std::mutex> lock(suggest_progress_mutex_);
+        suggest_progress_shared_ = p;
+        suggest_stage_shared_ = stage_key;
+    };
+
+    suggest_future_ = ai_thread_pool_->submit([opts = std::move(opts)]() -> Result<MatchScanResult> {
+        return MatchMomentScanner::scan(opts);
+    });
+}
+
+void AppShell::cancelAutoSuggestScan() {
+    suggest_cancel_flag_.store(true, std::memory_order_relaxed);
+    if (suggest_future_.valid()) {
+        try {
+            (void)suggest_future_.get();
+        } catch (...) {
+        }
+    }
+    is_scanning_suggestions_ = false;
+}
+
+void AppShell::pollAutoSuggestScan() {
+    if (!is_scanning_suggestions_ || !suggest_future_.valid()) {
+        return;
+    }
+    if (suggest_future_.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
+        return;
+    }
+    is_scanning_suggestions_ = false;
+    auto res = suggest_future_.get();
+    if (!res.ok()) {
+        showToast(res.error().message, ToastKind::Warning);
+        return;
+    }
+    match_scan_result_ = std::move(res.value());
+    if (match_scan_result_.cancelled) {
+        showToast(i18n_->tr("auto_suggest.cancelled_toast"), ToastKind::Info);
+        return;
+    }
+
+    const int n = match_scan_result_.pendingCount();
+    if (n > 0) {
+        clip_list_panel_.setActiveTab(1);
+    }
+    char msg[128] = {};
+    std::snprintf(
+        msg,
+        sizeof(msg),
+        "%s %d %s",
+        i18n_->tr("auto_suggest.found_prefix").c_str(),
+        n,
+        i18n_->tr("auto_suggest.found_suffix").c_str()
+    );
+    showToast(msg, n > 0 ? ToastKind::Success : ToastKind::Info);
+}
+
+void AppShell::acceptSuggestedMoment(const std::string& suggestion_id) {
+    if (!clip_manager_) {
+        return;
+    }
+    for (auto& sg : match_scan_result_.suggestions) {
+        if (sg.id == suggestion_id && sg.status == SuggestionStatus::Pending) {
+            TaggedClip c;
+            c.id = "clip_" + sg.id + "_" + std::to_string(sg.timestamp_ms);
+            c.media_id = active_project_media_id_;
+            c.label = sg.suggested_label;
+            c.group_name = sg.group_name;
+            c.color_hex = sg.color_hex;
+            c.in_ms = sg.start_ms;
+            c.out_ms = sg.end_ms;
+            c.notes = "Auto-suggested (" + std::to_string(static_cast<int>(std::lround(sg.confidence * 100.0f))) + "%)";
+            std::vector<TaggedClip> batch;
+            batch.push_back(std::move(c));
+            const auto res = clip_manager_->importClipsBatch(std::move(batch));
+            if (res.ok()) {
+                sg.status = SuggestionStatus::Accepted;
+                markTourStepCompleted(1);
+                showToast(i18n_->tr("auto_suggest.accepted_toast") + ": " + sg.suggested_label, ToastKind::Success, true);
+            } else {
+                showToast(res.error().message, ToastKind::Warning);
+            }
+            return;
+        }
+    }
+}
+
+void AppShell::skipSuggestedMoment(const std::string& suggestion_id) {
+    for (auto& sg : match_scan_result_.suggestions) {
+        if (sg.id == suggestion_id && sg.status == SuggestionStatus::Pending) {
+            sg.status = SuggestionStatus::Skipped;
+            return;
+        }
+    }
+}
+
+void AppShell::acceptAllHighConfSuggestions() {
+    if (!clip_manager_) {
+        return;
+    }
+    std::vector<TaggedClip> batch;
+    std::vector<size_t> accepted_indices;
+    for (size_t i = 0; i < match_scan_result_.suggestions.size(); ++i) {
+        const auto& sg = match_scan_result_.suggestions[i];
+        if (sg.status == SuggestionStatus::Pending && sg.confidence >= 0.75f) {
+            TaggedClip c;
+            c.id = "clip_" + sg.id + "_" + std::to_string(sg.timestamp_ms);
+            c.media_id = active_project_media_id_;
+            c.label = sg.suggested_label;
+            c.group_name = sg.group_name;
+            c.color_hex = sg.color_hex;
+            c.in_ms = sg.start_ms;
+            c.out_ms = sg.end_ms;
+            c.notes = "Auto-suggested (" + std::to_string(static_cast<int>(std::lround(sg.confidence * 100.0f))) + "%)";
+            batch.push_back(std::move(c));
+            accepted_indices.push_back(i);
+        }
+    }
+    if (batch.empty()) {
+        return;
+    }
+    const auto res = clip_manager_->importClipsBatch(std::move(batch));
+    if (res.ok()) {
+        for (size_t idx : accepted_indices) {
+            match_scan_result_.suggestions[idx].status = SuggestionStatus::Accepted;
+        }
+        markTourStepCompleted(1);
+        showToast(
+            i18n_->tr("auto_suggest.accepted_toast") + " (" + std::to_string(accepted_indices.size()) + ")",
+            ToastKind::Success,
+            true
+        );
+    }
 }
 
 } // namespace replaylark

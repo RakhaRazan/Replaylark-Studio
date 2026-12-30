@@ -1008,5 +1008,26 @@
     "spot_step3": "Chon cong cu ve va keo tren san",
     "spot_step4": "Them khung dung tai dong thoi gian nay",
     "spot_step5": "Mo Bao Cao hoac Xuat khi san sang"
+  },
+  "auto_suggest": {
+    "button": "Tu Dong Goi Y Tinh Huong",
+    "button_tip": "Quet dinh am thanh khan dai va goc quay rong trong nen.",
+    "scanning": "Dang quet...",
+    "stage_audio": "Dang quet am thanh khan dai",
+    "stage_vision": "Dang kiem tra goc quay rong",
+    "stage_done": "Hoan tat quet",
+    "tab_clips": "Clip",
+    "tab_suggested": "Goi y",
+    "accept_all_high": "Chap Nhan Do Tin Cay Cao (>= 75%)",
+    "empty_state": "Chua co goi y nao. Nhan Tu Dong Goi Y Tinh Huong o tren de quet.",
+    "reason_crowd": "Dinh am thanh",
+    "reason_players_wide": "cau thu trong goc quay rong",
+    "preview": "Xem thu",
+    "accept": "Chap nhan",
+    "skip": "Bo qua",
+    "found_prefix": "Tim thay",
+    "found_suffix": "tinh huong goi y",
+    "accepted_toast": "Da chap nhan goi y",
+    "cancelled_toast": "Da huy quet tinh huong"
   }
 }

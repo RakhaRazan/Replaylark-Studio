@@ -1008,5 +1008,26 @@
     "spot_step3": "选择绘图工具并在球场上拖动",
     "spot_step4": "在下方时间轴添加定格帧",
     "spot_step5": "完成后打开报告或导出"
+  },
+  "auto_suggest": {
+    "button": "自动推荐精彩片段",
+    "button_tip": "在后台扫描现场欢呼声峰值与广角镜头中的球员动作。",
+    "scanning": "扫描中...",
+    "stage_audio": "正在扫描现场音频",
+    "stage_vision": "正在校验广角镜头",
+    "stage_done": "扫描完成",
+    "tab_clips": "片段",
+    "tab_suggested": "推荐",
+    "accept_all_high": "全部采纳高置信度 (>= 75%)",
+    "empty_state": "暂无待处理推荐。点击上方按钮开始扫描比赛。",
+    "reason_crowd": "欢呼峰值",
+    "reason_players_wide": "名活跃球员在广角画面中",
+    "preview": "预览",
+    "accept": "采纳",
+    "skip": "跳过",
+    "found_prefix": "已找到",
+    "found_suffix": "个推荐片段",
+    "accepted_toast": "已采纳推荐片段",
+    "cancelled_toast": "已取消片段扫描"
   }
 }
