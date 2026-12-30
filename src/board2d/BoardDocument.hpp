@@ -103,7 +103,7 @@ public:
 
     std::string home_name = "Home";
     std::string away_name = "Away";
-    std::string home_color_hex = "#331D8A";
+    std::string home_color_hex = "#2F6BFF";
     std::string home_text_hex = "#FFFFFF";
     std::string away_color_hex = "#E05252";
     std::string away_text_hex = "#FFFFFF";

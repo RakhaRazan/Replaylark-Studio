@@ -104,14 +104,28 @@ TurfHsvParams TurfSegmentation::estimateFromMaskedHsv(
     const cv::Mat& hsv,
     const cv::Mat& sample_mask
 ) {
-    TurfHsvParams params;
+    auto makeFallbackParams = []() noexcept {
+        TurfHsvParams fb;
+        fb.h_min = 32.0f;
+        fb.h_max = 82.0f;
+        fb.s_min = 40.0f;
+        fb.s_max = 255.0f;
+        fb.v_min = 35.0f;
+        fb.v_max = 255.0f;
+        fb.feather = 0.04f;
+        fb.key_strength = 0.90f;
+        fb.clamp();
+        return fb;
+    };
+
     if (hsv.empty() || sample_mask.empty()) {
-        return params;
+        return makeFallbackParams();
     }
 
     // Subsample stride for fast CPU execution on 1080p/4K frames.
     const int step = std::max(1, hsv.cols / 320);
 
+    size_t total_sampled = 0;
     std::vector<uint8_t> h_vals;
     std::vector<uint8_t> s_vals;
     std::vector<uint8_t> v_vals;
@@ -126,12 +140,14 @@ TurfHsvParams TurfSegmentation::estimateFromMaskedHsv(
             if (row_m[x] == 0) {
                 continue;
             }
+            ++total_sampled;
             const uint8_t h = row_hsv[x][0];
             const uint8_t s = row_hsv[x][1];
             const uint8_t v = row_hsv[x][2];
 
-            // Broad green-to-olive-to-teal turf prior (excludes white lines, dark shadows, red/blue kits).
-            if (h >= 22 && h <= 98 && s >= 28 && v >= 28) {
+            // Strict plausible stadium grass pre-filter (OpenCV HSV: H 0..179, S/V 0..255).
+            // Excludes crowd, skin tones, yellow/blue kits, white lines, and LED boards.
+            if (h >= 26 && h <= 90 && s >= 35 && v >= 30) {
                 h_vals.push_back(h);
                 s_vals.push_back(s);
                 v_vals.push_back(v);
@@ -139,25 +155,40 @@ TurfHsvParams TurfSegmentation::estimateFromMaskedHsv(
         }
     }
 
-    if (h_vals.size() < 64) {
-        return params;
+    if (total_sampled == 0 ||
+        h_vals.size() < 64 ||
+        (static_cast<double>(h_vals.size()) / static_cast<double>(total_sampled)) < 0.08) {
+        return makeFallbackParams();
     }
 
     std::sort(h_vals.begin(), h_vals.end());
     std::sort(s_vals.begin(), s_vals.end());
     std::sort(v_vals.begin(), v_vals.end());
 
-    const float h_lo = percentileFromSorted(h_vals, 0.05);
-    const float h_hi = percentileFromSorted(h_vals, 0.95);
-    const float s_lo = percentileFromSorted(s_vals, 0.08);
-    const float v_lo = percentileFromSorted(v_vals, 0.08);
+    const float h_p10 = percentileFromSorted(h_vals, 0.10);
+    const float h_p25 = percentileFromSorted(h_vals, 0.25);
+    const float h_med = percentileFromSorted(h_vals, 0.50);
+    const float h_p75 = percentileFromSorted(h_vals, 0.75);
+    const float h_p90 = percentileFromSorted(h_vals, 0.90);
+    const float h_iqr = std::max(4.0f, h_p75 - h_p25);
 
-    // Add gentle margin to cover mowed grass stripes and slight illumination gradients.
-    params.h_min = std::max(18.0f, h_lo - 6.0f);
-    params.h_max = std::min(105.0f, h_hi + 6.0f);
-    params.s_min = std::max(24.0f, s_lo - 15.0f);
+    const float h_lo = std::max(h_p10, h_med - 1.5f * h_iqr);
+    const float h_hi = std::min(h_p90, h_med + 1.5f * h_iqr);
+    const float s_lo = percentileFromSorted(s_vals, 0.10);
+    const float v_lo = percentileFromSorted(v_vals, 0.10);
+
+    // Gentle margin for mowed grass stripes, clamped to physical turf envelopes.
+    TurfHsvParams params;
+    params.h_min = std::clamp(h_lo - 4.0f, 25.0f, 92.0f);
+    params.h_max = std::clamp(h_hi + 4.0f, 25.0f, 92.0f);
+    if (params.h_max - params.h_min > 42.0f) {
+        const float center = std::clamp(h_med, 25.0f + 21.0f, 92.0f - 21.0f);
+        params.h_min = std::max(25.0f, center - 21.0f);
+        params.h_max = std::min(92.0f, center + 21.0f);
+    }
+    params.s_min = std::max(35.0f, s_lo - 10.0f);
     params.s_max = 255.0f;
-    params.v_min = std::max(24.0f, v_lo - 18.0f);
+    params.v_min = std::max(25.0f, v_lo - 12.0f);
     params.v_max = 255.0f;
     params.feather = 0.04f;
     params.key_strength = 0.90f;

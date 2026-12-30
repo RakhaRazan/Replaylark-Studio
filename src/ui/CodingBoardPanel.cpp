@@ -1,4 +1,5 @@
 #include "ui/CodingBoardPanel.hpp"
+#include "ui/IconsLucide.hpp"
 
 #include "core/PortablePaths.hpp"
 #include "data/CodingBoardSerializer.hpp"
@@ -299,43 +300,75 @@ void CodingBoardPanel::renderTaggingGrid(
         }
     }
 
+    const UiMetrics& m = theme.metrics();
     const int cols = std::clamp(board.columns(), 1, 3);
-    const float spacing = 6.0f;
+    const float spacing = m.sp_8;
     const float avail_w = ImGui::GetContentRegionAvail().x;
     const float btn_w = std::max(64.0f, (avail_w - spacing * static_cast<float>(cols - 1)) /
                                             static_cast<float>(cols));
-    const float btn_h = 42.0f;
+    const float btn_h = 44.0f;
     const float pulse_phase = 0.5f + 0.5f * std::sin(static_cast<float>(ImGui::GetTime()) * 6.0f);
 
     if (ImGui::BeginChild("##cb_grid_scroll", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None)) {
+        ImGuiStorage* storage = ImGui::GetStateStorage();
         for (const auto& group_name : ordered_groups) {
             const auto& group_buttons = grouped[group_name];
             if (group_buttons.empty()) {
                 continue;
             }
 
-            const std::string header_id = group_name + "##cb_grp_" + group_name;
-            ImGui::PushStyleColor(ImGuiCol_Header, pal.panel);
-            ImGui::PushStyleColor(ImGuiCol_HeaderHovered, pal.card_hover);
-            ImGui::PushStyleColor(ImGuiCol_HeaderActive, pal.card);
-            const bool open = ImGui::CollapsingHeader(
-                header_id.c_str(),
-                ImGuiTreeNodeFlags_DefaultOpen
-            );
-            ImGui::PopStyleColor(3);
+            // Custom Group Header: 16 px Lucide Chevron spaced strictly 8 px from title
+            const ImGuiID grp_id = ImGui::GetID(("cb_grp_open_" + group_name).c_str());
+            bool open = (storage->GetInt(grp_id, 1) != 0);
+            const ImVec2 hdr_pos = ImGui::GetCursorScreenPos();
+            const float hdr_w = ImGui::GetContentRegionAvail().x;
+            const float hdr_h = m.control_h_sm;
+            if (ImGui::InvisibleButton(("##cb_grp_btn_" + group_name).c_str(), ImVec2(hdr_w, hdr_h))) {
+                open = !open;
+                storage->SetInt(grp_id, open ? 1 : 0);
+            }
+            const bool hdr_hov = ImGui::IsItemHovered();
+            ImDrawList* hdl = ImGui::GetWindowDrawList();
+            if (hdr_hov) {
+                hdl->AddRectFilled(
+                    hdr_pos,
+                    ImVec2(hdr_pos.x + hdr_w, hdr_pos.y + hdr_h),
+                    ThemePalette::toU32(pal.bg_control_hover),
+                    m.radius_control
+                );
+            }
+            const char* chev = open ? icons::kChevronDown : icons::kChevronRight;
+            const ImVec2 chev_sz = ImGui::CalcTextSize(chev);
+            const float chev_x = hdr_pos.x + m.sp_4;
+            const float chev_y = hdr_pos.y + (hdr_h - chev_sz.y) * 0.5f;
+            hdl->AddText(ImVec2(chev_x, chev_y), ThemePalette::toU32(pal.text_secondary), chev);
+
+            const float title_x = chev_x + chev_sz.x + m.sp_8;
+            const float title_y = hdr_pos.y + (hdr_h - ImGui::GetTextLineHeight()) * 0.5f;
+            hdl->AddText(ImVec2(title_x, title_y), ThemePalette::toU32(pal.text_primary), group_name.c_str());
 
             if (!open) {
                 continue;
             }
 
+            const float grid_avail_w = ImGui::GetContentRegionAvail().x;
+            const float col_w = std::max(
+                64.0f,
+                (grid_avail_w - spacing * static_cast<float>(cols - 1)) / static_cast<float>(cols)
+            );
+            (void)btn_w;
+
             for (size_t i = 0; i < group_buttons.size(); ++i) {
                 const TagButton& btn = *group_buttons[i];
-                if (i % static_cast<size_t>(cols) != 0) {
+                const bool is_last_odd_in_2col =
+                    (cols == 2) && (group_buttons.size() % 2 == 1) && (i + 1 == group_buttons.size());
+                if (!is_last_odd_in_2col && (i % static_cast<size_t>(cols) != 0)) {
                     ImGui::SameLine(0.0f, spacing);
                 }
 
+                const float this_w = is_last_odd_in_2col ? grid_avail_w : col_w;
                 const ImVec2 pos = ImGui::GetCursorScreenPos();
-                const ImVec2 sz(btn_w, btn_h);
+                const ImVec2 sz(this_w, btn_h);
                 const std::string invis_id = "##cb_btn_" + btn.id;
 
                 ImGui::BeginDisabled(!has_video);

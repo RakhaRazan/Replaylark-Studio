@@ -55,8 +55,8 @@ private:
 
 class GlContextManager {
 public:
-    static constexpr int kMinWidthLogical = 1120;
-    static constexpr int kMinHeightLogical = 680;
+    static constexpr int kMinWidthLogical = 1280;
+    static constexpr int kMinHeightLogical = 720;
 
     GlContextManager() = default;
     ~GlContextManager();

@@ -39,7 +39,11 @@
     "tagging": "Tagging Studio",
     "editor": "Video-editor & Telestratie",
     "board2d": "2D Tactiekbord",
-    "report": "PDF Rapportstudio"
+    "report": "PDF Rapportstudio",
+    "tab_tagging": "Tagging",
+    "tab_editor": "Editor",
+    "tab_tactics": "Tactiek",
+    "tab_report": "Rapport"
   },
   "toolbar": {
     "play_pause": "Afspelen / Pauzeren",
@@ -79,7 +83,15 @@
       "nav_03": "03 Video & hardware",
       "nav_04": "04 Visie & tracking",
       "nav_05": "05 Sneltoetsen & borden",
-      "nav_06": "06 Opslag & tweede scherm"
+      "nav_06": "06 Opslag & tweede scherm",
+      "nav_07": "07 Diagnostiek",
+      "appearance": "Weergave",
+      "language": "Taal",
+      "hardware": "Hardware",
+      "tracking": "Tracking",
+      "shortcuts": "Sneltoetsen",
+      "storage": "Opslag",
+      "diagnostics": "Diagnostiek"
     },
     "general": {
       "ui_language": "Interfacetaal",
@@ -153,6 +165,19 @@
       "storage_mode": "Opslagmodus",
       "open_logs": "Logmap openen",
       "reset_defaults": "Standaard herstellen"
+    },
+    "diagnostics": {
+      "title": "Runtime-diagnostiek",
+      "fps": "Beeldsnelheid",
+      "hardware_tier": "Hardware-niveau",
+      "gpu_name": "Grafische adapter",
+      "vram": "Toegewezen VRAM",
+      "system_ram": "Systeem-RAM",
+      "process_ram": "Procesgeheugen",
+      "active_decoder": "Actieve decoder",
+      "runtime_mode": "Opslagmodus",
+      "portable": "Draagbaar",
+      "appdata": "AppData"
     }
   },
   "tagging": {
@@ -214,7 +239,7 @@
     "notes_label": "Tactische notities",
     "tags_label": "Eigen tags (kommagescheiden)",
     "apply_meta": "Notities opslaan",
-    "send_to_editor": "Selectie naar Editor ->",
+    "send_to_editor": "Selectie naar editor sturen",
     "sent_to_editor_toast": "Clips verzonden naar Video-editor",
     "lineup_button": "Opstelling",
     "lineup_title": "Opstelling-overlay",
@@ -454,8 +479,8 @@
     "easing_ease_in_out": "Vloeiend In/Uit",
     "reset_curve": "Curve resetten",
     "selected_token": "Geselecteerde pion",
-    "jersey_number": "Rugnummer",
-    "player_label": "Label",
+    "jersey_number": "Nummer",
+    "player_label": "Positie",
     "delete_token": "Pion verwijderen",
     "annotation_props": "Annotatie",
     "annotation_color": "Kleur",
@@ -465,7 +490,7 @@
     "delete_annotation": "Annotatie verwijderen",
     "step_caption": "Tactische toelichting",
     "caption_hint": "Bijv. Opbouw tegen middenblok richting laatste derde...",
-    "add_step": "+ Stap",
+    "add_step": "Stap toevoegen",
     "duplicate_step": "Stap dupliceren",
     "delete_step": "Stap verwijderen",
     "play": "Afspelen",
@@ -495,7 +520,7 @@
     "notes_label": "Notities analist",
     "scan_clip_qr": "Scan voor clip",
     "page_label": "Pagina",
-    "footer_brand": "replaylark - Een afspeelknop die vleugels krijgt.",
+    "footer_brand": "replaylark",
     "offline_placeholder": "Videobron offline - voorvertoning niet beschikbaar",
     "builder_title": "Rapportbouwer",
     "cover_section": "Omslag & wedstrijdinfo",
@@ -553,5 +578,21 @@
     "ready": "Gereed",
     "error": "Fout",
     "warning": "Waarschuwing"
+  },
+  "viewport": {
+    "empty_title": "Nog geen wedstrijdvideo",
+    "empty_hint": "Importeer een video om momenten te taggen.",
+    "empty_hint_tagging": "Importeer een video om momenten te taggen.",
+    "empty_hint_editor": "Importeer een video of stuur clips vanuit Tagging Studio."
+  },
+  "transport": {
+    "play": "Afspelen",
+    "pause": "Pauzeren",
+    "step_back": "Vorig frame",
+    "step_forward": "Volgend frame",
+    "jump_back_5s": "5 s terug",
+    "jump_forward_5s": "5 s vooruit",
+    "audio": "Audio",
+    "muted": "Gedempt"
   }
 }

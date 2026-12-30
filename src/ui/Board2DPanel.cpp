@@ -1,4 +1,5 @@
 #include "ui/Board2DPanel.hpp"
+#include "ui/IconsLucide.hpp"
 
 #include <imgui.h>
 
@@ -197,7 +198,30 @@ void Board2DPanel::drawPitchVectorImGui(
         lineM({x0, y1}, {x0, y0});
     };
 
+    auto arcM = [&](Vec2 center_m, float r_m, float a0_rad, float a1_rad, int segs) {
+        std::vector<ImVec2> pts;
+        pts.reserve(static_cast<size_t>(segs) + 1);
+        for (int i = 0; i <= segs; ++i) {
+            const float t = static_cast<float>(i) / static_cast<float>(segs);
+            const float ang = a0_rad + (a1_rad - a0_rad) * t;
+            pts.push_back(toIm(rect.pitchToPixel({
+                center_m.x + std::cos(ang) * r_m,
+                center_m.y + std::sin(ang) * r_m
+            })));
+        }
+        dl->AddPolyline(pts.data(), static_cast<int>(pts.size()), line_col, ImDrawFlags_None, lw);
+    };
+
     rectM(0.0f, 0.0f, L, W);
+
+    // 4 Corner Quarter-Arcs
+    if (!is_mini_preview) {
+        const float cr = (mode == board2d::PitchMode::Futsal) ? 0.5f : 1.5f;
+        arcM({0.0f, 0.0f}, cr, 0.0f, kPi * 0.5f, 10);
+        arcM({L, 0.0f},    cr, kPi * 0.5f, kPi, 10);
+        arcM({L, W},       cr, kPi, kPi * 1.5f, 10);
+        arcM({0.0f, W},    cr, kPi * 1.5f, kPi * 2.0f, 10);
+    }
 
     if (mode == board2d::PitchMode::HalfPitch) {
         const float cy = W * 0.5f;
@@ -205,6 +229,8 @@ void Board2DPanel::drawPitchVectorImGui(
         if (!is_mini_preview) {
             rectM(L - 5.5f, cy - 9.16f, L, cy + 9.16f);
             dl->AddCircleFilled(toIm(rect.pitchToPixel({L - 11.0f, cy})), 2.8f, line_col);
+            const float d_half = std::acos(5.5f / 9.15f);
+            arcM({L - 11.0f, cy}, 9.15f, kPi - d_half, kPi + d_half, 18);
             rectM(L, cy - 3.66f, L + 1.8f, cy + 3.66f);
         }
         return;
@@ -251,6 +277,18 @@ void Board2DPanel::drawPitchVectorImGui(
                            : 11.0f;
         dl->AddCircleFilled(toIm(rect.pitchToPixel({p_spot, cy})), 2.8f, line_col);
         dl->AddCircleFilled(toIm(rect.pitchToPixel({L - p_spot, cy})), 2.8f, line_col);
+
+        // Penalty D-Arcs outside both penalty boxes
+        if (mode == board2d::PitchMode::Full11v11) {
+            const float d_half = std::acos((pa_d - p_spot) / 9.15f);
+            arcM({p_spot, cy},     9.15f, -d_half, d_half, 18);
+            arcM({L - p_spot, cy}, 9.15f, kPi - d_half, kPi + d_half, 18);
+        } else if (mode == board2d::PitchMode::MiniSoccer) {
+            const float d_r = 5.0f;
+            const float d_half = std::acos((pa_d - p_spot) / d_r);
+            arcM({p_spot, cy},     d_r, -d_half, d_half, 16);
+            arcM({L - p_spot, cy}, d_r, kPi - d_half, kPi + d_half, 16);
+        }
 
         const float goal_w = (mode == board2d::PitchMode::Futsal) ? 3.0f
                            : (mode == board2d::PitchMode::MiniSoccer) ? 5.0f
@@ -351,13 +389,13 @@ void Board2DPanel::drawFrameStateImGui(
         }
     }
 
-    // 3. Player tokens (domain team kit colors).
+    // 3. Player tokens (high-contrast team kit fill + crisp 2 px pure white border).
     const float token_r = is_mini_preview ? 3.2f : std::clamp(scale_ref * 0.029f, 11.0f, 20.0f);
     const ImU32 home_fill = ThemePalette::toU32(ThemeManager::parseHexColor(state.home_color_hex, pal.accent));
     const ImU32 home_txt = ThemePalette::toU32(ThemeManager::parseHexColor(state.home_text_hex, pal.accent_text));
     const ImU32 away_fill = ThemePalette::toU32(ThemeManager::parseHexColor(state.away_color_hex, pal.negative));
     const ImU32 away_txt = ThemePalette::toU32(ThemeManager::parseHexColor(state.away_text_hex, pal.accent_text));
-    const ImU32 rim_col = ThemePalette::toU32(pal.pitch_lines);
+    const ImU32 rim_col = ThemePalette::toU32(pal.accent_text);
     const ImU32 sel_ring = ThemePalette::toU32(pal.accent);
 
     for (const auto& pl : state.players) {
@@ -370,7 +408,7 @@ void Board2DPanel::drawFrameStateImGui(
         }
         dl->AddCircleFilled(toIm(c), token_r, fill, is_mini_preview ? 12 : 28);
         if (!is_mini_preview) {
-            dl->AddCircle(toIm(c), token_r, rim_col, 28, 1.8f);
+            dl->AddCircle(toIm(c), token_r, rim_col, 28, 2.0f);
             if (!pl.num.empty()) {
                 const ImVec2 tsz = ImGui::CalcTextSize(pl.num.c_str());
                 dl->AddText(ImVec2(c.x - tsz.x * 0.5f, c.y - tsz.y * 0.5f), txt, pl.num.c_str());
@@ -457,19 +495,23 @@ void Board2DPanel::render(
     }
 
     const ThemePalette& pal = theme.palette();
-    const float pad = 8.0f;
-    const float bottom_h = 130.0f;
-    const float top_h = std::max(200.0f, h - bottom_h - pad * 3.0f);
-    const float left_w = 240.0f;
-    const float right_w = 260.0f;
-    const float center_w = std::max(260.0f, w - pad * 2.0f - left_w - right_w - 16.0f);
+    const UiMetrics& m = theme.metrics();
+    (void)w;
+    (void)h;
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const float kGap = m.sp_8;
+    const float bottom_h = 144.0f;
+    const float top_h = std::max(200.0f, avail.y - bottom_h - kGap);
+    const float left_w = m.left_panel_w;
+    const float right_w = m.right_panel_w;
+    const float center_w = std::max(260.0f, avail.x - left_w - right_w - kGap * 2.0f);
 
     // 1. Left 240 px Squad & Tools Panel
     ImGui::BeginChild("##Board2DSquadTools", ImVec2(left_w, top_h), ImGuiChildFlags_Border);
     renderLeftSquadPanel(documents, doc, command_stack, db, theme, i18n, cb);
     ImGui::EndChild();
 
-    ImGui::SameLine(0.0f, 8.0f);
+    ImGui::SameLine(0.0f, kGap);
 
     // 2. Center Dominant Top-Down Pitch Canvas
     ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.canvas);
@@ -478,17 +520,20 @@ void Board2DPanel::render(
     ImGui::EndChild();
     ImGui::PopStyleColor();
 
-    ImGui::SameLine(0.0f, 8.0f);
+    ImGui::SameLine(0.0f, kGap);
 
     // 3. Right 260 px Step Inspector
     ImGui::BeginChild("##Board2DStepInspector", ImVec2(right_w, top_h), ImGuiChildFlags_Border);
     renderRightStepInspector(doc, command_stack, db, theme, i18n);
     ImGui::EndChild();
 
-    ImGui::Spacing();
+    const float v_extra = std::max(0.0f, kGap - ImGui::GetStyle().ItemSpacing.y);
+    if (v_extra > 0.0f) {
+        ImGui::Dummy(ImVec2(0.0f, v_extra));
+    }
 
-    // 4. Bottom 130 px Keyframe Strip
-    ImGui::BeginChild("##Board2DKeyframeStrip", ImVec2(w - pad * 2.0f, bottom_h), ImGuiChildFlags_Border);
+    // 4. Bottom Keyframe Strip
+    ImGui::BeginChild("##Board2DKeyframeStrip", ImVec2(avail.x, bottom_h), ImGuiChildFlags_Border);
     renderBottomKeyframeStrip(doc, command_stack, db, theme, i18n, cb);
     ImGui::EndChild();
 }
@@ -503,10 +548,17 @@ void Board2DPanel::renderLeftSquadPanel(
     const Board2DPanelCallbacks& cb
 ) {
     const ThemePalette& pal = theme.palette();
+    const UiMetrics& m = theme.metrics();
 
-    ImGui::PushFont(theme.fontBold());
-    ImGui::TextUnformatted(i18n.tr("board2d.squad_tools_title").c_str());
-    ImGui::PopFont();
+    {
+        const float hdr_y = ImGui::GetCursorPosY();
+        const float hdr_h = m.control_h_sm;
+        ImGui::PushFont(theme.fontPanelTitle());
+        ImGui::SetCursorPosY(hdr_y + (hdr_h - ImGui::GetTextLineHeight()) * 0.5f);
+        ImGui::TextUnformatted(i18n.tr("board2d.squad_tools_title").c_str());
+        ImGui::PopFont();
+        ImGui::SetCursorPosY(hdr_y + hdr_h);
+    }
     ImGui::Separator();
 
     // Document Switcher (New / Duplicate / Delete)
@@ -712,25 +764,34 @@ void Board2DPanel::renderLeftSquadPanel(
     ImGui::Spacing();
     ImGui::Separator();
 
-    // Compact Tool Selector
-    ImGui::TextColored(pal.muted, "%s", i18n.tr("board2d.tools").c_str());
-    struct ToolDef { Board2DTool tool; const char* tr_key; };
+    // Compact 2-Column Icon+Label Tool Grid
+    ImGui::TextColored(pal.text_secondary, "%s", i18n.tr("board2d.tools").c_str());
+    struct ToolDef { Board2DTool tool; const char* icon; const char* tr_key; };
     const ToolDef tools[] = {
-        {Board2DTool::Select,         "board2d.tool_select"},
-        {Board2DTool::AddPlayer,      "board2d.tool_add_player"},
-        {Board2DTool::PassArrow,      "board2d.tool_pass_arrow"},
-        {Board2DTool::RunArrowDashed, "board2d.tool_run_arrow"},
-        {Board2DTool::SpaceZone,      "board2d.tool_space_zone"},
-        {Board2DTool::FormationLine,  "board2d.tool_formation_line"},
-        {Board2DTool::TextNote,       "board2d.tool_text_note"}
+        {Board2DTool::Select,         icons::kMousePointer2, "board2d.tool_select"},
+        {Board2DTool::AddPlayer,      icons::kUserPlus,      "board2d.tool_add_player"},
+        {Board2DTool::PassArrow,      icons::kArrowUpRight,  "board2d.tool_pass_arrow"},
+        {Board2DTool::RunArrowDashed, icons::kTrendingUp,    "board2d.tool_run_arrow"},
+        {Board2DTool::SpaceZone,      icons::kPentagon,      "board2d.tool_space_zone"},
+        {Board2DTool::FormationLine,  icons::kSpline,        "board2d.tool_formation_line"},
+        {Board2DTool::TextNote,       icons::kType,          "board2d.tool_text_note"}
     };
+    const float tool_col_w = (ImGui::GetContentRegionAvail().x - m.sp_4) * 0.5f;
     for (int i = 0; i < 7; ++i) {
+        const bool full_row = (i == 6);
         const bool active = (active_tool_ == tools[i].tool);
         if (active) pushAccentButton(pal);
-        if (ImGui::Button((i18n.tr(tools[i].tr_key) + "##B2DTool" + std::to_string(i)).c_str(), ImVec2(-1.0f, 0.0f))) {
+        const std::string lbl = std::string(tools[i].icon) + " " + i18n.tr(tools[i].tr_key) + "##B2DTool" + std::to_string(i);
+        if (ImGui::Button(lbl.c_str(), ImVec2(full_row ? -FLT_MIN : tool_col_w, m.control_h_sm))) {
             active_tool_ = tools[i].tool;
         }
         if (active) popAccentButton();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+            ImGui::SetTooltip("%s", i18n.tr(tools[i].tr_key).c_str());
+        }
+        if (!full_row && (i % 2 == 0)) {
+            ImGui::SameLine(0.0f, m.sp_4);
+        }
     }
 }
 
@@ -1095,14 +1156,21 @@ void Board2DPanel::renderRightStepInspector(
     const LocalizationManager& i18n
 ) {
     const ThemePalette& pal = theme.palette();
+    const UiMetrics& m = theme.metrics();
     auto& kf = doc.keyframes[active_step_index_];
 
-    ImGui::PushFont(theme.fontBold());
-    ImGui::Text("%s - %s %zu",
-                i18n.tr("board2d.inspector_title").c_str(),
-                i18n.tr("board2d.step_label").c_str(),
-                active_step_index_ + 1);
-    ImGui::PopFont();
+    {
+        const float hdr_y = ImGui::GetCursorPosY();
+        const float hdr_h = m.control_h_sm;
+        ImGui::PushFont(theme.fontPanelTitle());
+        ImGui::SetCursorPosY(hdr_y + (hdr_h - ImGui::GetTextLineHeight()) * 0.5f);
+        ImGui::Text("%s - %s %zu",
+                    i18n.tr("board2d.inspector_title").c_str(),
+                    i18n.tr("board2d.step_label").c_str(),
+                    active_step_index_ + 1);
+        ImGui::PopFont();
+        ImGui::SetCursorPosY(hdr_y + hdr_h);
+    }
     ImGui::Separator();
 
     // Step duration slider (0.5s .. 8.0s)
@@ -1174,15 +1242,17 @@ void Board2DPanel::renderRightStepInspector(
                 copyStringToBuf(tok->label, token_label_buf_, sizeof(token_label_buf_));
                 synced_token_id_ = tok->id;
             }
-            ImGui::SetNextItemWidth(-1.0f);
-            if (ImGui::InputText((i18n.tr("board2d.jersey_number") + "##TokNum").c_str(), token_num_buf_, sizeof(token_num_buf_))) {
+            ImGui::TextColored(pal.muted, "%s", i18n.tr("board2d.jersey_number").c_str());
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            if (ImGui::InputText("##TokNum", token_num_buf_, sizeof(token_num_buf_))) {
                 tok->num = token_num_buf_;
                 if (db != nullptr && db->isOpen()) {
                     (void)doc.saveToDatabase(*db);
                 }
             }
-            ImGui::SetNextItemWidth(-1.0f);
-            if (ImGui::InputText((i18n.tr("board2d.player_label") + "##TokLbl").c_str(), token_label_buf_, sizeof(token_label_buf_))) {
+            ImGui::TextColored(pal.muted, "%s", i18n.tr("board2d.player_label").c_str());
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            if (ImGui::InputText("##TokLbl", token_label_buf_, sizeof(token_label_buf_))) {
                 tok->label = token_label_buf_;
                 if (db != nullptr && db->isOpen()) {
                     (void)doc.saveToDatabase(*db);
@@ -1261,8 +1331,9 @@ void Board2DPanel::renderRightStepInspector(
                     copyStringToBuf(ann->text, ann_text_buf_, sizeof(ann_text_buf_));
                     synced_ann_id_ = ann->id;
                 }
-                ImGui::SetNextItemWidth(-1.0f);
-                if (ImGui::InputText((i18n.tr("board2d.annotation_text") + "##AnnTxt").c_str(), ann_text_buf_, sizeof(ann_text_buf_))) {
+                ImGui::TextColored(pal.muted, "%s", i18n.tr("board2d.annotation_text").c_str());
+                ImGui::SetNextItemWidth(-FLT_MIN);
+                if (ImGui::InputText("##AnnTxt", ann_text_buf_, sizeof(ann_text_buf_))) {
                     ann->text = ann_text_buf_;
                     if (db != nullptr && db->isOpen()) {
                         (void)doc.saveToDatabase(*db);
@@ -1313,20 +1384,24 @@ void Board2DPanel::renderBottomKeyframeStrip(
     const ThemePalette& pal = theme.palette();
 
     // Top row: Transport + Keyframe Step Actions + Export + Insert into Video Timeline CTA
-    const std::string play_lbl = (is_playing_ ? i18n.tr("board2d.pause") : i18n.tr("board2d.play")) + "##B2DPlayBtn";
-    if (ImGui::Button(play_lbl.c_str())) {
+    const std::string play_lbl =
+        std::string(is_playing_ ? icons::kPause : icons::kPlay) + "  " +
+        (is_playing_ ? i18n.tr("board2d.pause") : i18n.tr("board2d.play")) + "##B2DPlayBtn";
+    if (Ui::CompactButton(play_lbl.c_str(), theme)) {
         is_playing_ = !is_playing_;
         if (is_playing_ && playhead_ms_ >= doc.totalDurationMs()) {
             playhead_ms_ = 0;
         }
     }
     ImGui::SameLine(0.0f, 6.0f);
-    if (ImGui::Button((i18n.tr("board2d.stop") + "##B2DStopBtn").c_str())) {
+    const std::string stop_lbl = std::string(icons::kSquare) + "  " + i18n.tr("board2d.stop") + "##B2DStopBtn";
+    if (Ui::CompactButton(stop_lbl.c_str(), theme)) {
         stopPlayback();
     }
     ImGui::SameLine(0.0f, 12.0f);
 
-    if (ImGui::Button((i18n.tr("board2d.add_step") + "##B2DAddStep").c_str())) {
+    const std::string add_lbl = std::string(icons::kPlus) + "  " + i18n.tr("board2d.add_step") + "##B2DAddStep";
+    if (Ui::CompactButton(add_lbl.c_str(), theme)) {
         board2d::BoardDocument before = doc;
         board2d::BoardDocument after = doc;
         const size_t new_idx = after.addKeyframe();
@@ -1413,8 +1488,8 @@ void Board2DPanel::renderBottomKeyframeStrip(
         ImGuiWindowFlags_HorizontalScrollbar
     );
     {
-        const float card_w = 132.0f;
-        const float card_h = std::max(58.0f, ImGui::GetContentRegionAvail().y - 4.0f);
+        const float card_w = 140.0f;
+        const float card_h = std::max(74.0f, ImGui::GetContentRegionAvail().y - 4.0f);
         for (size_t i = 0; i < doc.keyframes.size(); ++i) {
             if (i > 0) {
                 ImGui::SameLine(0.0f, 8.0f);
@@ -1422,30 +1497,38 @@ void Board2DPanel::renderBottomKeyframeStrip(
             const bool is_sel = (i == active_step_index_);
             ImGui::PushStyleColor(ImGuiCol_ChildBg, is_sel ? pal.card_hover : pal.card);
             ImGui::PushStyleColor(ImGuiCol_Border, is_sel ? pal.accent : pal.hairline);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f, 5.0f));
             const std::string cid = "##StepCard" + std::to_string(i);
-            if (ImGui::BeginChild(cid.c_str(), ImVec2(card_w, card_h), ImGuiChildFlags_Border)) {
+            if (ImGui::BeginChild(
+                    cid.c_str(),
+                    ImVec2(card_w, card_h),
+                    ImGuiChildFlags_Border,
+                    ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
                 const ImVec2 c_min = ImGui::GetWindowPos();
-                const ImVec2 c_avail = ImGui::GetContentRegionAvail();
 
-                ImGui::Text("%s %zu  (%.1fs)",
+                // Dedicated non-overlapping header row
+                ImGui::Text("%s %zu (%.1fs)",
                             i18n.tr("board2d.step_label").c_str(),
                             i + 1,
                             static_cast<double>(doc.keyframes[i].duration_ms) / 1000.0);
 
+                // Mini pitch thumbnail strictly inside the remaining region below header
                 const ImVec2 mini_origin = ImGui::GetCursorScreenPos();
-                const float mini_h = std::max(24.0f, c_avail.y - 20.0f);
-                const board2d::BoardPitchRect mini_rect = board2d::BoardAnimator::computePitchRect(
-                    mini_origin.x,
-                    mini_origin.y,
-                    std::max(30.0f, c_avail.x),
-                    mini_h,
-                    doc.pitchLengthMeters(),
-                    doc.pitchWidthMeters(),
-                    doc.orientation,
-                    2.0f
-                );
-                const board2d::BoardFrameState mini_st = board2d::BoardAnimator::evaluateStep(doc, i);
-                drawFrameStateImGui(ImGui::GetWindowDrawList(), mini_rect, mini_st, pal, {}, {}, false, true);
+                const ImVec2 mini_avail = ImGui::GetContentRegionAvail();
+                if (mini_avail.x >= 20.0f && mini_avail.y >= 16.0f) {
+                    const board2d::BoardPitchRect mini_rect = board2d::BoardAnimator::computePitchRect(
+                        mini_origin.x,
+                        mini_origin.y,
+                        mini_avail.x,
+                        mini_avail.y,
+                        doc.pitchLengthMeters(),
+                        doc.pitchWidthMeters(),
+                        doc.orientation,
+                        2.0f
+                    );
+                    const board2d::BoardFrameState mini_st = board2d::BoardAnimator::evaluateStep(doc, i);
+                    drawFrameStateImGui(ImGui::GetWindowDrawList(), mini_rect, mini_st, pal, {}, {}, false, true);
+                }
 
                 ImGui::SetCursorScreenPos(c_min);
                 if (ImGui::InvisibleButton(("##StepSelectBtn" + std::to_string(i)).c_str(), ImVec2(card_w, card_h))) {
@@ -1455,6 +1538,7 @@ void Board2DPanel::renderBottomKeyframeStrip(
                 }
             }
             ImGui::EndChild();
+            ImGui::PopStyleVar();
             ImGui::PopStyleColor(2);
         }
     }

@@ -39,7 +39,11 @@
     "tagging": "태깅 스튜디오",
     "editor": "영상 편집 및 텔레스테이션",
     "board2d": "2D 전술 보드",
-    "report": "PDF 리포트 스튜디오"
+    "report": "PDF 리포트 스튜디오",
+    "tab_tagging": "태깅",
+    "tab_editor": "편집기",
+    "tab_tactics": "전술 보드",
+    "tab_report": "리포트"
   },
   "toolbar": {
     "play_pause": "재생 / 일시정지",
@@ -79,7 +83,15 @@
       "nav_03": "03 비디오 및 하드웨어",
       "nav_04": "04 비전 및 트래킹",
       "nav_05": "05 단축키 및 보드",
-      "nav_06": "06 저장소 및 듀얼 화면"
+      "nav_06": "06 저장소 및 듀얼 화면",
+      "nav_07": "07 진단",
+      "appearance": "외관",
+      "language": "언어",
+      "hardware": "하드웨어",
+      "tracking": "트래킹",
+      "shortcuts": "단축키",
+      "storage": "저장소",
+      "diagnostics": "진단"
     },
     "general": {
       "ui_language": "인터페이스 언어",
@@ -153,6 +165,19 @@
       "storage_mode": "저장 모드",
       "open_logs": "로그 폴더 열기",
       "reset_defaults": "기본값 복원"
+    },
+    "diagnostics": {
+      "title": "런타임 진단",
+      "fps": "프레임 속도",
+      "hardware_tier": "하드웨어 등급",
+      "gpu_name": "그래픽 어댑터",
+      "vram": "전용 VRAM",
+      "system_ram": "시스템 RAM",
+      "process_ram": "프로세스 메모리",
+      "active_decoder": "활성 디코더",
+      "runtime_mode": "저장 모드",
+      "portable": "포터블",
+      "appdata": "AppData"
     }
   },
   "tagging": {
@@ -214,7 +239,7 @@
     "notes_label": "전술 메모",
     "tags_label": "사용자 태그 (쉼표로 구분)",
     "apply_meta": "메모 저장",
-    "send_to_editor": "선택 클립 에디터로 보내기 ->",
+    "send_to_editor": "선택 항목을 편집기로 보내기",
     "sent_to_editor_toast": "클립을 영상 편집기로 보냈습니다",
     "lineup_button": "라인업",
     "lineup_title": "선발 라인업 오버레이",
@@ -454,8 +479,8 @@
     "easing_ease_in_out": "부드러운 가감속",
     "reset_curve": "곡선 초기화",
     "selected_token": "선택된 선수",
-    "jersey_number": "등번호",
-    "player_label": "라벨",
+    "jersey_number": "번호",
+    "player_label": "포지션",
     "delete_token": "선수 삭제",
     "annotation_props": "주석",
     "annotation_color": "색상",
@@ -465,7 +490,7 @@
     "delete_annotation": "주석 삭제",
     "step_caption": "전술 설명",
     "caption_hint": "예: 미들 블록 상대로 빌드업 전개 후 파이널 서드 진입...",
-    "add_step": "+ 스텝 추가",
+    "add_step": "단계 추가",
     "duplicate_step": "스텝 복제",
     "delete_step": "스텝 삭제",
     "play": "재생",
@@ -495,7 +520,7 @@
     "notes_label": "분석가 코멘트",
     "scan_clip_qr": "클립 QR 스캔",
     "page_label": "페이지",
-    "footer_brand": "replaylark - 비상하는 재생 버튼.",
+    "footer_brand": "replaylark",
     "offline_placeholder": "영상 원본 오프라인 - 미리보기 불가",
     "builder_title": "리포트 빌더",
     "cover_section": "표지 및 경기 정보",
@@ -553,5 +578,21 @@
     "ready": "준비됨",
     "error": "오류",
     "warning": "경고"
+  },
+  "viewport": {
+    "empty_title": "경기 영상이 아직 없습니다",
+    "empty_hint": "영상을 가져와 순간 태깅을 시작하세요.",
+    "empty_hint_tagging": "영상을 가져와 순간 태깅을 시작하세요.",
+    "empty_hint_editor": "영상을 가져오거나 태깅 스튜디오에서 클립을 보내세요."
+  },
+  "transport": {
+    "play": "재생",
+    "pause": "일시정지",
+    "step_back": "이전 프레임",
+    "step_forward": "다음 프레임",
+    "jump_back_5s": "5초 뒤로",
+    "jump_forward_5s": "5초 앞으로",
+    "audio": "오디오",
+    "muted": "음소거"
   }
 }

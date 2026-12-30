@@ -175,9 +175,30 @@ Result<TitleCardResult> TitleCardBuilder::insertIntroTitleCard(
 
     const TimecodeMs duration = std::clamp(spec.duration_ms, kMinDurationMs, kMaxDurationMs);
 
+    // Prefer crisp 256px brand logo when legacy 64px logo_dark.png / logo_light.png is passed.
+    std::filesystem::path resolved_logo_path = spec.logo_path;
+    std::string resolved_logo_rel = spec.logo_relative_path;
+    if (!resolved_logo_path.empty()) {
+        const std::string fname_lower = toLowerAscii(resolved_logo_path.filename().string());
+        if (fname_lower == "logo_dark.png" || fname_lower == "logo_light.png") {
+            const std::string hi_name = (fname_lower == "logo_light.png")
+                ? "logo_light_256.png"
+                : "logo_dark_256.png";
+            const std::filesystem::path hi_candidate = resolved_logo_path.parent_path() / hi_name;
+            std::error_code ec;
+            if (std::filesystem::exists(hi_candidate, ec) && !ec) {
+                resolved_logo_path = hi_candidate;
+                if (!resolved_logo_rel.empty()) {
+                    const std::filesystem::path rel_p = PortablePaths::utf8ToWide(resolved_logo_rel);
+                    resolved_logo_rel = PortablePaths::wideToUtf8((rel_p.parent_path() / hi_name).wstring());
+                }
+            }
+        }
+    }
+
     std::optional<LoadedLogoInfo> logo_info;
-    if (!spec.logo_path.empty()) {
-        const auto logo_res = validateAndLoadLogoImage(spec.logo_path, nullptr);
+    if (!resolved_logo_path.empty()) {
+        const auto logo_res = validateAndLoadLogoImage(resolved_logo_path, nullptr);
         if (!logo_res) {
             return Result<TitleCardResult>::failure(
                 logo_res.error().code,
@@ -225,14 +246,18 @@ Result<TitleCardResult> TitleCardBuilder::insertIntroTitleCard(
         logo.sort_order = 5;
         logo.timeline_start_ms = 0;
         logo.timeline_duration_ms = duration;
-        logo.image_overlay.relative_path = spec.logo_relative_path.empty()
-            ? PortablePaths::wideToUtf8(spec.logo_path.filename().wstring())
-            : spec.logo_relative_path;
+        logo.image_overlay.relative_path = resolved_logo_rel.empty()
+            ? PortablePaths::wideToUtf8(resolved_logo_path.filename().wstring())
+            : resolved_logo_rel;
         logo.image_overlay.width_px = logo_info->width;
         logo.image_overlay.height_px = logo_info->height;
         logo.image_overlay.channels = logo_info->channels;
         logo.image_overlay.position_norm = snapToCanvasCenterGuides(Vec2{0.5f, 0.28f});
-        logo.image_overlay.scale_norm = Vec2{0.16f, 0.16f};
+        // Clamp upscale to <= 1.25x native pixel width so intro logos stay razor-sharp at 720p/1080p.
+        const float canvas_w = static_cast<float>(std::max(320, spec.canvas_width));
+        const float max_upscale_norm = (static_cast<float>(logo_info->width) * 1.25f) / canvas_w;
+        const float clamped_scale = std::clamp(std::min(0.16f, max_upscale_norm), 0.04f, 0.25f);
+        logo.image_overlay.scale_norm = Vec2{clamped_scale, clamped_scale};
         logo.image_overlay.opacity = 1.0f;
         result.logo_strip_id = logo.id;
         after.push_back(std::move(logo));

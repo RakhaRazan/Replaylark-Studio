@@ -1,9 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Replaylark">
-  <rect x="0" y="0" width="64" height="64" rx="14" fill="#331D8A"/>
-  <g fill="#F8B4CB">
-    <polygon points="25,28 10,11 29,19"/>
-    <polygon points="25,36 10,53 29,45"/>
-  </g>
-  <polygon points="25,16 53,32 25,48" fill="#FFFFFF"/>
-  <circle cx="42" cy="32" r="2.7" fill="#331D8A"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+  <rect width="200" height="200" rx="40" fill="#3B2A8C"/>
+  <polygon points="56,62 172,110 56,158" fill="#FFFFFF"/>
+  <polygon points="56,62 22,24 112,85" fill="#FFB8D2"/>
+  <polygon points="56,158 20,178 56,120" fill="#FFB8D2"/>
+  <circle cx="132" cy="108" r="7" fill="#3B2A8C"/>
 </svg>

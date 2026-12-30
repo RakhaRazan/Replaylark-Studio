@@ -1,4 +1,5 @@
 #include "ui/AppShell.hpp"
+#include "ui/IconsLucide.hpp"
 #include "timeline/TimeRemapper.hpp"
 #include "timeline/TimelineOperations.hpp"
 #include "core/Logger.hpp"
@@ -32,8 +33,6 @@
 namespace replaylark {
 
 namespace {
-
-constexpr float kTopBarHeight = 40.0f;
 
 void pushAccentButton(const ThemePalette& pal) {
     ImGui::PushStyleColor(ImGuiCol_Button, pal.accent);
@@ -431,11 +430,12 @@ bool AppShell::renderOneFrame() {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const float w = vp->Size.x;
     const float h = vp->Size.y;
+    const UiMetrics& m = theme_.metrics();
 
     renderTopBar(w);
 
-    const float work_y = kTopBarHeight;
-    const float work_h = std::max(100.0f, h - kTopBarHeight - HardwareStatusBar::kHeightPx);
+    const float work_y = m.header_h;
+    const float work_h = std::max(100.0f, h - m.header_h - m.status_bar_h);
 
     switch (active_tab_) {
         case WorkspaceTab::Tagging:
@@ -474,7 +474,7 @@ bool AppShell::renderOneFrame() {
         viewport_.formattedTimecode(),
         viewport_.activeDecoderLabel(*hw_),
         w,
-        h - HardwareStatusBar::kHeightPx
+        h - m.status_bar_h
     );
 
     if (active_tab_ == WorkspaceTab::Tagging) {
@@ -518,7 +518,9 @@ bool AppShell::renderOneFrame() {
         },
         [this]() {
             unloadAiModels();
-        }
+        },
+        ImGui::GetIO().Framerate,
+        viewport_.activeDecoderLabel(*hw_)
     );
 
     if (dual_screen_presenter_.isOpen()) {
@@ -555,59 +557,72 @@ bool AppShell::renderOneFrame() {
 
 void AppShell::renderTopBar(float width) {
     const ThemePalette& pal = theme_.palette();
+    const UiMetrics& m = theme_.metrics();
+    const float bar_h = m.header_h;
 
     ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
-    ImGui::SetNextWindowSize(ImVec2(width, kTopBarHeight));
+    ImGui::SetNextWindowSize(ImVec2(width, bar_h));
 
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 6.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, pal.panel);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, pal.bg_panel);
 
     constexpr ImGuiWindowFlags kBarFlags =
         ImGuiWindowFlags_NoTitleBar |
         ImGuiWindowFlags_NoResize |
         ImGuiWindowFlags_NoMove |
         ImGuiWindowFlags_NoScrollbar |
+        ImGuiWindowFlags_NoScrollWithMouse |
         ImGuiWindowFlags_NoSavedSettings;
 
     if (ImGui::Begin("##TopBar", nullptr, kBarFlags)) {
-        // Bottom hairline
+        // Bottom hairline divider
         ImDrawList* dl = ImGui::GetWindowDrawList();
         dl->AddLine(
-            ImVec2(0.0f, kTopBarHeight - 1.0f),
-            ImVec2(width, kTopBarHeight - 1.0f),
-            ThemePalette::toU32(pal.hairline),
+            ImVec2(0.0f, bar_h - 1.0f),
+            ImVec2(width, bar_h - 1.0f),
+            ThemePalette::toU32(pal.border),
             1.0f
         );
 
-        // Left: Crisp mipmapped logo mark + lowercase bold "replaylark" wordmark
+        // ---------------------------------------------------------------------
+        // LEFT: Logo mark (rendered once) + lowercase "replaylark" + 28 px menus
+        // ---------------------------------------------------------------------
+        float cur_x = m.sp_12;
         const ImTextureID logo_id = theme_.activeLogoTextureId();
         if (logo_id != 0) {
-            ImGui::SetCursorPosY(9.0f);
-            ImGui::Image(logo_id, ImVec2(22.0f, 22.0f));
-            ImGui::SameLine(0.0f, 7.0f);
+            const float logo_sz = std::round(22.0f * theme_.dpiScale());
+            ImGui::SetCursorPos(ImVec2(cur_x, (bar_h - logo_sz) * 0.5f));
+            ImGui::Image(logo_id, ImVec2(logo_sz, logo_sz));
+            cur_x += logo_sz + m.sp_8;
         }
 
-        ImGui::SetCursorPosY(10.0f);
-        ImGui::PushFont(theme_.fontBold());
-        ImGui::TextUnformatted("replaylark");
+        ImGui::PushFont(theme_.fontPanelTitle());
+        const ImVec2 wm_sz = ImGui::CalcTextSize("replaylark");
+        ImGui::SetCursorPos(ImVec2(cur_x, (bar_h - wm_sz.y) * 0.5f));
+        ImGui::TextColored(pal.text_primary, "replaylark");
         ImGui::PopFont();
+        cur_x += wm_sz.x + m.sp_16;
 
-        ImGui::SameLine(0.0f, 16.0f);
-        ImGui::SetCursorPosY(7.0f);
-
-        // Compact studio menus: File | Edit | View | Tools | Help
-        auto menuButton = [&](const char* label, const char* popup_id) {
-            ImGui::PushStyleColor(ImGuiCol_Button, pal.panel);
-            ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
-            if (ImGui::Button(label)) {
+        const float menu_h = m.control_h_sm;
+        const float menu_y = (bar_h - menu_h) * 0.5f;
+        auto menuButton = [&](const std::string& text, const char* id_suffix, const char* popup_id) {
+            const float btn_w = ImGui::CalcTextSize(text.c_str()).x + m.sp_16;
+            ImGui::SetCursorPos(ImVec2(cur_x, menu_y));
+            ImGui::PushStyleColor(ImGuiCol_Button, pal.bg_panel);
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal.bg_control_hover);
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, pal.bg_control);
+            ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+            ImGui::PushStyleColor(ImGuiCol_Text, pal.text_secondary);
+            if (ImGui::Button((text + id_suffix).c_str(), ImVec2(btn_w, menu_h))) {
                 ImGui::OpenPopup(popup_id);
             }
-            ImGui::PopStyleColor(2);
-            ImGui::SameLine(0.0f, 2.0f);
+            ImGui::PopStyleColor(5);
+            cur_x += btn_w + m.sp_4;
         };
 
-        menuButton((i18n_->tr("menus.file") + "##MenuFile").c_str(), "##PopupFile");
+        menuButton(i18n_->tr("menus.file"), "##MenuFile", "##PopupFile");
         if (ImGui::BeginPopup("##PopupFile")) {
             if (ImGui::MenuItem((i18n_->tr("menus.file_new_project") + "...").c_str())) {
                 new_project_modal_open_ = true;
@@ -684,7 +699,7 @@ void AppShell::renderTopBar(float width) {
             ImGui::EndPopup();
         }
 
-        menuButton((i18n_->tr("menus.edit") + "##MenuEdit").c_str(), "##PopupEdit");
+        menuButton(i18n_->tr("menus.edit"), "##MenuEdit", "##PopupEdit");
         if (ImGui::BeginPopup("##PopupEdit")) {
             if (ImGui::MenuItem(i18n_->tr("menus.edit_undo").c_str(), "Ctrl+Z", false, command_stack_.canUndo())) {
                 (void)command_stack_.undo();
@@ -695,7 +710,7 @@ void AppShell::renderTopBar(float width) {
             ImGui::EndPopup();
         }
 
-        menuButton((i18n_->tr("menus.view") + "##MenuView").c_str(), "##PopupView");
+        menuButton(i18n_->tr("menus.view"), "##MenuView", "##PopupView");
         if (ImGui::BeginPopup("##PopupView")) {
             ImGui::MenuItem("Coding Board Panel", nullptr, &show_coding_panel_);
             ImGui::MenuItem("Clip Manager Panel", nullptr, &show_clip_panel_);
@@ -707,7 +722,7 @@ void AppShell::renderTopBar(float width) {
             ImGui::EndPopup();
         }
 
-        menuButton("Tools##MenuTools", "##PopupTools");
+        menuButton("Tools", "##MenuTools", "##PopupTools");
         if (ImGui::BeginPopup("##PopupTools")) {
             if (ImGui::MenuItem(i18n_->tr("menus.file_settings").c_str())) {
                 settings_modal_.open();
@@ -715,85 +730,124 @@ void AppShell::renderTopBar(float width) {
             ImGui::EndPopup();
         }
 
-        menuButton((i18n_->tr("menus.help") + "##MenuHelp").c_str(), "##PopupHelp");
+        menuButton(i18n_->tr("menus.help"), "##MenuHelp", "##PopupHelp");
         if (ImGui::BeginPopup("##PopupHelp")) {
             ImGui::TextUnformatted("Replaylark v1.0.0");
-            ImGui::TextColored(pal.muted, "%s", i18n_->tr("app.tagline").c_str());
+            ImGui::TextColored(pal.text_secondary, "%s", i18n_->tr("app.tagline").c_str());
             ImGui::EndPopup();
         }
 
-        // Center: 4-tab Workspace Switcher
-        const std::array<std::string, 4> tab_labels = {
-            "1 " + i18n_->tr("workspaces.tagging"),
-            "2 " + i18n_->tr("workspaces.editor"),
-            "3 " + i18n_->tr("workspaces.board2d"),
-            "4 " + i18n_->tr("workspaces.report")
+        // ---------------------------------------------------------------------
+        // DEAD-CENTER: 4 equal-height 32 px workspace tabs with 16 px Lucide icons
+        // ---------------------------------------------------------------------
+        struct TabDef {
+            const char* icon;
+            const char* label_key;
+            const char* full_key;
+            const char* shortcut;
         };
+        static constexpr std::array<TabDef, 4> kTabs = {{
+            {icons::kTag,          "workspaces.tab_tagging", "workspaces.tagging", "1"},
+            {icons::kClapperboard, "workspaces.tab_editor",  "workspaces.editor",  "2"},
+            {icons::kLayoutGrid,   "workspaces.tab_tactics", "workspaces.board2d", "3"},
+            {icons::kFileText,     "workspaces.tab_report",  "workspaces.report",  "4"}
+        }};
 
+        const float ctrl_h = m.control_h;
+        const float ctrl_y = (bar_h - ctrl_h) * 0.5f;
+        const float tab_gap = m.sp_4;
+
+        std::array<std::string, 4> tab_texts;
+        std::array<float, 4> tab_widths{};
         float total_tabs_w = 0.0f;
-        for (const auto& lbl : tab_labels) {
-            total_tabs_w += ImGui::CalcTextSize(lbl.c_str()).x + 24.0f + 4.0f;
+        for (size_t i = 0; i < 4; ++i) {
+            tab_texts[i] = std::string(kTabs[i].icon) + "  " + i18n_->tr(kTabs[i].label_key);
+            tab_widths[i] = ImGui::CalcTextSize(tab_texts[i].c_str()).x + m.sp_24;
+            total_tabs_w += tab_widths[i];
+            if (i > 0) total_tabs_w += tab_gap;
         }
-        const float center_x = std::max(ImGui::GetCursorPosX() + 12.0f, (width - total_tabs_w) * 0.5f);
-        ImGui::SameLine(center_x);
-        ImGui::SetCursorPosY(6.0f);
 
-        for (int i = 0; i < 4; ++i) {
-            if (i > 0) {
-                ImGui::SameLine(0.0f, 4.0f);
-            }
-            const bool active = (static_cast<int>(active_tab_) == i);
-            ImGui::PushID(i + 100);
+        // ---------------------------------------------------------------------
+        // RIGHT: 32 px Dual-Screen & Settings buttons (8 px right margin, 0 px Y delta)
+        // ---------------------------------------------------------------------
+        const std::string dual_txt = std::string(icons::kMonitor) + "  " + i18n_->tr("toolbar.dual_screen");
+        const std::string set_txt = std::string(icons::kSettings) + "  " + i18n_->tr("toolbar.settings");
+        const float dual_w = ImGui::CalcTextSize(dual_txt.c_str()).x + m.sp_24;
+        const float set_w = ImGui::CalcTextSize(set_txt.c_str()).x + m.sp_24;
+        const float right_total_w = dual_w + m.sp_8 + set_w;
+        const float right_start_x = width - m.sp_8 - right_total_w;
+
+        float tab_x = std::clamp(
+            (width - total_tabs_w) * 0.5f,
+            cur_x + m.sp_8,
+            std::max(cur_x + m.sp_8, right_start_x - m.sp_8 - total_tabs_w)
+        );
+
+        for (size_t i = 0; i < 4; ++i) {
+            const bool active = (static_cast<int>(active_tab_) == static_cast<int>(i));
+            ImGui::SetCursorPos(ImVec2(tab_x, ctrl_y));
+            ImGui::PushID(static_cast<int>(i + 100));
             if (active) {
                 pushAccentButton(pal);
+                ImGui::PushStyleColor(ImGuiCol_Border, pal.accent);
+            } else {
+                ImGui::PushStyleColor(ImGuiCol_Button, pal.bg_panel);
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal.bg_control_hover);
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, pal.bg_control);
+                ImGui::PushStyleColor(ImGuiCol_Text, pal.text_secondary);
+                ImGui::PushStyleColor(ImGuiCol_Border, pal.border);
             }
-            if (ImGui::Button(tab_labels[static_cast<size_t>(i)].c_str(), ImVec2(0.0f, 28.0f))) {
+            if (ImGui::Button(tab_texts[i].c_str(), ImVec2(tab_widths[i], ctrl_h))) {
                 active_tab_ = static_cast<WorkspaceTab>(i);
             }
             if (active) {
+                ImGui::PopStyleColor();
                 popAccentButton();
+            } else {
+                ImGui::PopStyleColor(5);
+            }
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                ImGui::SetTooltip("%s (%s)", i18n_->tr(kTabs[i].full_key).c_str(), kTabs[i].shortcut);
             }
             ImGui::PopID();
+            tab_x += tab_widths[i] + tab_gap;
         }
 
-        // Right: Dual-Screen toggle + Settings button
-        const std::string dual_lbl = i18n_->tr("toolbar.dual_screen") + "##TopDual";
-        const std::string set_lbl = i18n_->tr("toolbar.settings") + "##TopSettings";
-        const float right_w =
-            ImGui::CalcTextSize(i18n_->tr("toolbar.dual_screen").c_str()).x + 22.0f +
-            ImGui::CalcTextSize(i18n_->tr("toolbar.settings").c_str()).x + 22.0f + 8.0f;
-
-        ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 12.0f, width - right_w - 12.0f));
-        ImGui::SetCursorPosY(6.0f);
-
+        // Right buttons locked to exact ctrl_y
+        ImGui::SetCursorPos(ImVec2(right_start_x, ctrl_y));
         if (dual_screen_active_) {
             pushAccentButton(pal);
+            ImGui::PushStyleColor(ImGuiCol_Border, pal.accent);
         }
-        if (ImGui::Button(dual_lbl.c_str(), ImVec2(0.0f, 28.0f))) {
+        if (ImGui::Button((dual_txt + "##TopDual").c_str(), ImVec2(dual_w, ctrl_h))) {
             (void)toggleDualScreenPresenter();
         }
         if (dual_screen_active_) {
+            ImGui::PopStyleColor();
             popAccentButton();
         }
 
-        ImGui::SameLine(0.0f, 6.0f);
-        if (ImGui::Button(set_lbl.c_str(), ImVec2(0.0f, 28.0f))) {
+        ImGui::SetCursorPos(ImVec2(right_start_x + dual_w + m.sp_8, ctrl_y));
+        if (ImGui::Button((set_txt + "##TopSettings").c_str(), ImVec2(set_w, ctrl_h))) {
             settings_modal_.open();
         }
     }
     ImGui::End();
 
     ImGui::PopStyleColor();
-    ImGui::PopStyleVar(2);
+    ImGui::PopStyleVar(3);
 }
 
 void AppShell::renderWorkspaceTagging(float x, float y, float w, float h) {
     const ThemePalette& pal = theme_.palette();
+    const UiMetrics& m = theme_.metrics();
 
     ImGui::SetNextWindowPos(ImVec2(x, y));
     ImGui::SetNextWindowSize(ImVec2(w, h));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(m.sp_8, m.sp_8));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, pal.canvas);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, pal.bg_app);
 
     constexpr ImGuiWindowFlags kHostFlags =
         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
@@ -801,25 +855,32 @@ void AppShell::renderWorkspaceTagging(float x, float y, float w, float h) {
         ImGuiWindowFlags_NoSavedSettings;
 
     if (ImGui::Begin("##WorkspaceTagging", nullptr, kHostFlags)) {
-        const float pad = 8.0f;
-        const float inner_h = h - pad * 2.0f;
-        const float left_w = show_coding_panel_ ? 260.0f : 0.0f;
-        const float right_w = show_clip_panel_ ? 320.0f : 0.0f;
-        const float center_w = std::max(280.0f, w - pad * 2.0f - left_w - right_w -
-                                        (show_coding_panel_ ? 8.0f : 0.0f) -
-                                        (show_clip_panel_ ? 8.0f : 0.0f));
+        const ImVec2 avail = ImGui::GetContentRegionAvail();
+        const float gap = m.sp_8;
+        const float inner_h = avail.y;
+        const float left_w = show_coding_panel_ ? m.left_panel_w : 0.0f;
+        const float right_w = show_clip_panel_ ? m.right_panel_w : 0.0f;
+        const float center_w = std::max(280.0f, avail.x - left_w - right_w -
+                                        (show_coding_panel_ ? gap : 0.0f) -
+                                        (show_clip_panel_ ? gap : 0.0f));
 
-        // Left: Collapsible 260 px Coding Board Panel
+        // Left: Standardized 264 px Coding Board Panel
         if (show_coding_panel_) {
             ImGui::BeginChild("##CodingBoardPanel", ImVec2(left_w, inner_h), ImGuiChildFlags_Border);
-            ImGui::PushFont(theme_.fontBold());
-            ImGui::TextUnformatted(i18n_->tr("tagging.coding_board_title").c_str());
-            ImGui::PopFont();
-            ImGui::SameLine(left_w - 34.0f);
-            if (ImGui::SmallButton("<##HideCoding")) {
-                show_coding_panel_ = false;
+            {
+                const float hdr_y = ImGui::GetCursorPosY();
+                const float hdr_h = m.control_h_sm;
+                ImGui::PushFont(theme_.fontPanelTitle());
+                const float ty = hdr_y + (hdr_h - ImGui::GetTextLineHeight()) * 0.5f;
+                ImGui::SetCursorPosY(ty);
+                ImGui::TextUnformatted(i18n_->tr("tagging.coding_board_title").c_str());
+                ImGui::PopFont();
+                ImGui::SetCursorPos(ImVec2(ImGui::GetWindowContentRegionMax().x - hdr_h, hdr_y));
+                if (Ui::IconButton((std::string(icons::kPanelLeftClose) + "##HideCoding").c_str(), theme_, hdr_h)) {
+                    show_coding_panel_ = false;
+                }
+                ImGui::Separator();
             }
-            ImGui::Separator();
 
             CodingBoardPanelCallbacks cb_callbacks;
             cb_callbacks.on_toast = [this](const std::string& msg, bool show_undo) {
@@ -841,21 +902,23 @@ void AppShell::renderWorkspaceTagging(float x, float y, float w, float h) {
                 cb_callbacks
             );
             ImGui::EndChild();
-            ImGui::SameLine(0.0f, 8.0f);
+            ImGui::SameLine(0.0f, gap);
         }
 
         // Center: Neutral Video Viewport + Empty State Card + Lineup toggle
-        ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.canvas);
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.bg_app);
         ImGui::BeginChild("##TaggingViewport", ImVec2(center_w, inner_h), ImGuiChildFlags_Border);
         {
             if (!show_coding_panel_) {
-                if (ImGui::SmallButton(("> " + i18n_->tr("tagging.coding_board_title") + "##ShowCoding").c_str())) {
+                const std::string lbl = std::string(icons::kPanelLeftOpen) + "  " + i18n_->tr("tagging.coding_board_title") + "##ShowCoding";
+                if (Ui::CompactButton(lbl.c_str(), theme_)) {
                     show_coding_panel_ = true;
                 }
-                ImGui::SameLine();
+                ImGui::SameLine(0.0f, m.sp_8);
             }
             if (!show_clip_panel_) {
-                if (ImGui::SmallButton(("< " + i18n_->tr("tagging.clip_list_title") + "##ShowClips").c_str())) {
+                const std::string lbl = std::string(icons::kPanelRightOpen) + "  " + i18n_->tr("tagging.clip_list_title") + "##ShowClips";
+                if (Ui::CompactButton(lbl.c_str(), theme_)) {
                     show_clip_panel_ = true;
                 }
             }
@@ -870,18 +933,24 @@ void AppShell::renderWorkspaceTagging(float x, float y, float w, float h) {
         ImGui::EndChild();
         ImGui::PopStyleColor();
 
-        // Right: Collapsible 320 px Clip Manager Panel
+        // Right: Standardized 304 px Clip Manager Panel
         if (show_clip_panel_) {
-            ImGui::SameLine(0.0f, 8.0f);
+            ImGui::SameLine(0.0f, gap);
             ImGui::BeginChild("##ClipManagerPanel", ImVec2(right_w, inner_h), ImGuiChildFlags_Border);
-            ImGui::PushFont(theme_.fontBold());
-            ImGui::TextUnformatted(i18n_->tr("tagging.clip_list_title").c_str());
-            ImGui::PopFont();
-            ImGui::SameLine(right_w - 34.0f);
-            if (ImGui::SmallButton(">##HideClips")) {
-                show_clip_panel_ = false;
+            {
+                const float hdr_y = ImGui::GetCursorPosY();
+                const float hdr_h = m.control_h_sm;
+                ImGui::PushFont(theme_.fontPanelTitle());
+                const float ty = hdr_y + (hdr_h - ImGui::GetTextLineHeight()) * 0.5f;
+                ImGui::SetCursorPosY(ty);
+                ImGui::TextUnformatted(i18n_->tr("tagging.clip_list_title").c_str());
+                ImGui::PopFont();
+                ImGui::SetCursorPos(ImVec2(ImGui::GetWindowContentRegionMax().x - hdr_h, hdr_y));
+                if (Ui::IconButton((std::string(icons::kPanelRightClose) + "##HideClips").c_str(), theme_, hdr_h)) {
+                    show_clip_panel_ = false;
+                }
+                ImGui::Separator();
             }
-            ImGui::Separator();
 
             if (clip_manager_) {
                 ClipListPanelCallbacks cl_callbacks;
@@ -914,16 +983,19 @@ void AppShell::renderWorkspaceTagging(float x, float y, float w, float h) {
     ImGui::End();
 
     ImGui::PopStyleColor();
-    ImGui::PopStyleVar();
+    ImGui::PopStyleVar(3);
 }
 
 void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
     const ThemePalette& pal = theme_.palette();
+    const UiMetrics& m = theme_.metrics();
 
     ImGui::SetNextWindowPos(ImVec2(x, y));
     ImGui::SetNextWindowSize(ImVec2(w, h));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(m.sp_8, m.sp_8));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, pal.canvas);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, pal.bg_app);
 
     constexpr ImGuiWindowFlags kHostFlags =
         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
@@ -931,11 +1003,12 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
         ImGuiWindowFlags_NoSavedSettings;
 
     if (ImGui::Begin("##WorkspaceEditor", nullptr, kHostFlags)) {
-        const float pad = 8.0f;
-        const float top_h = std::max(200.0f, h - timeline_height_ - pad * 3.0f);
-        const float rail_w = DrawingToolbar::kRailWidth;
-        const float insp_w = InspectorPanel::kPanelWidth;
-        const float vp_w = std::max(260.0f, w - pad * 2.0f - rail_w - insp_w - 16.0f);
+        const ImVec2 avail = ImGui::GetContentRegionAvail();
+        const float kGap = m.sp_8;
+        const float top_h = std::max(200.0f, avail.y - timeline_height_ - kGap);
+        const float rail_w = m.tool_rail_w;
+        const float insp_w = m.right_panel_w;
+        const float vp_w = std::max(260.0f, avail.x - rail_w - insp_w - kGap * 2.0f);
 
         // Keyboard tool shortcut V (Select) & Ctrl+Z / Ctrl+Y Undo/Redo.
         if (!ImGui::GetIO().WantTextInput) {
@@ -952,7 +1025,9 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
         }
 
         // Left 56 px vertical DrawingToolbar rail
-        ImGui::BeginChild("##EditorToolRail", ImVec2(rail_w, top_h), ImGuiChildFlags_Border);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(m.sp_8, m.sp_8));
+        ImGui::BeginChild("##EditorToolRail", ImVec2(rail_w, top_h), ImGuiChildFlags_Border,
+                          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
         {
             DrawingToolbarCallbacks tb_cb;
             tb_cb.on_mode_changed = [this](telestration::DrawMode m) {
@@ -983,8 +1058,9 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
             );
         }
         ImGui::EndChild();
+        ImGui::PopStyleVar();
 
-        ImGui::SameLine(0.0f, 8.0f);
+        ImGui::SameLine(0.0f, kGap);
 
         // Center neutral video canvas (4-pass FrameCompositor + Interactive Calibration & Drawing)
         ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.canvas);
@@ -996,7 +1072,7 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
                 if (ImGui::BeginChild("##LongClipTipBanner", ImVec2(-1.0f, 32.0f), ImGuiChildFlags_Border)) {
                     ImGui::TextColored(pal.warning, "%s", i18n_->tr("telestration.dynamic_long_clip_tip").c_str());
                     ImGui::SameLine(ImGui::GetContentRegionAvail().x - 24.0f);
-                    if (ImGui::SmallButton("X##DismissTip")) {
+                    if (Ui::IconButton((std::string(icons::kX) + "##DismissTip").c_str(), theme_, 22.0f)) {
                         drawing_toolbar_.dismissLongClipBanner();
                     }
                 }
@@ -1175,10 +1251,13 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
         }
         ImGui::EndChild();
 
-        ImGui::Spacing();
+        const float v_extra = std::max(0.0f, kGap - ImGui::GetStyle().ItemSpacing.y);
+        if (v_extra > 0.0f) {
+            ImGui::Dummy(ImVec2(0.0f, v_extra));
+        }
 
         // Bottom Interactive Multi-Track NLE Timeline (210 px default)
-        ImGui::BeginChild("##EditorTimeline", ImVec2(w - pad * 2.0f, timeline_height_), ImGuiChildFlags_Border);
+        ImGui::BeginChild("##EditorTimeline", ImVec2(avail.x, timeline_height_), ImGuiChildFlags_Border);
         {
             TimelinePanelCallbacks tl_cb;
             tl_cb.on_playhead_changed = [this](TimecodeMs tl_ms) {
@@ -1215,16 +1294,19 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
     ImGui::End();
 
     ImGui::PopStyleColor();
-    ImGui::PopStyleVar();
+    ImGui::PopStyleVar(3);
 }
 
 void AppShell::renderWorkspaceBoard2D(float x, float y, float w, float h) {
     const ThemePalette& pal = theme_.palette();
+    const UiMetrics& m = theme_.metrics();
 
     ImGui::SetNextWindowPos(ImVec2(x, y));
     ImGui::SetNextWindowSize(ImVec2(w, h));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(m.sp_8, m.sp_8));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, pal.canvas);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, pal.bg_app);
 
     constexpr ImGuiWindowFlags kHostFlags =
         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
@@ -1327,16 +1409,19 @@ void AppShell::renderWorkspaceBoard2D(float x, float y, float w, float h) {
     ImGui::End();
 
     ImGui::PopStyleColor();
-    ImGui::PopStyleVar();
+    ImGui::PopStyleVar(3);
 }
 
 void AppShell::renderWorkspaceReport(float x, float y, float w, float h) {
     const ThemePalette& pal = theme_.palette();
+    const UiMetrics& m = theme_.metrics();
 
     ImGui::SetNextWindowPos(ImVec2(x, y));
     ImGui::SetNextWindowSize(ImVec2(w, h));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(m.sp_8, m.sp_8));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, pal.canvas);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, pal.bg_app);
 
     constexpr ImGuiWindowFlags kHostFlags =
         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
@@ -1439,7 +1524,7 @@ void AppShell::renderWorkspaceReport(float x, float y, float w, float h) {
     ImGui::End();
 
     ImGui::PopStyleColor();
-    ImGui::PopStyleVar();
+    ImGui::PopStyleVar(3);
 }
 
 void AppShell::showToast(const std::string& message, bool show_undo) {

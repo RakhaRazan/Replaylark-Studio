@@ -423,18 +423,22 @@ void PdfReportPanel::render(
     current_page_ = std::clamp(current_page_, 1, total_pages);
 
     const ThemePalette& pal = theme.palette();
-    const float pad = 8.0f;
-    const float inner_h = std::max(200.0f, h - pad * 2.0f);
-    const float left_w = 280.0f;
-    const float right_w = 300.0f;
-    const float center_w = std::max(260.0f, w - pad * 2.0f - left_w - right_w - 16.0f);
+    const UiMetrics& m = theme.metrics();
+    (void)w;
+    (void)h;
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const float kGap = m.sp_8;
+    const float inner_h = std::max(200.0f, avail.y);
+    const float left_w = m.left_panel_w;
+    const float right_w = m.right_panel_w;
+    const float center_w = std::max(260.0f, avail.x - left_w - right_w - kGap * 2.0f);
 
     // 1. Left 280 px Report Builder & Clip Picker
     ImGui::BeginChild("##ReportBuilderPanel", ImVec2(left_w, inner_h), ImGuiChildFlags_Border);
     renderLeftBuilderPanel(db, board2d_docs, project_dir, theme, ui_i18n, cb);
     ImGui::EndChild();
 
-    ImGui::SameLine(0.0f, 8.0f);
+    ImGui::SameLine(0.0f, kGap);
 
     // 2. Center Dominant Live A4 Page Preview
     ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.canvas);
@@ -443,7 +447,7 @@ void PdfReportPanel::render(
     ImGui::EndChild();
     ImGui::PopStyleColor();
 
-    ImGui::SameLine(0.0f, 8.0f);
+    ImGui::SameLine(0.0f, kGap);
 
     // 3. Right 300 px Tactical Notes & Export Panel
     ImGui::BeginChild("##ReportNotesExportPanel", ImVec2(right_w, inner_h), ImGuiChildFlags_Border);
@@ -460,10 +464,17 @@ void PdfReportPanel::renderLeftBuilderPanel(
     const PdfReportPanelCallbacks& cb
 ) {
     const ThemePalette& pal = theme.palette();
+    const UiMetrics& m = theme.metrics();
 
-    ImGui::PushFont(theme.fontBold());
-    ImGui::TextUnformatted(ui_i18n.tr("report.builder_title").c_str());
-    ImGui::PopFont();
+    {
+        const float hdr_y = ImGui::GetCursorPosY();
+        const float hdr_h = m.control_h_sm;
+        ImGui::PushFont(theme.fontPanelTitle());
+        ImGui::SetCursorPosY(hdr_y + (hdr_h - ImGui::GetTextLineHeight()) * 0.5f);
+        ImGui::TextUnformatted(ui_i18n.tr("report.builder_title").c_str());
+        ImGui::PopFont();
+        ImGui::SetCursorPosY(hdr_y + hdr_h);
+    }
     ImGui::Separator();
 
     // Compact Cover Form
@@ -714,10 +725,10 @@ void PdfReportPanel::renderCenterA4Preview(
             dl->AddRectFilled(ImVec2(p0.x + m, cy), ImVec2(p0.x + m + 72.0f * sx, cy + 3.0f), rgbToU32(pt.accent_secondary));
             cy += 24.0f * sy;
 
-            // 4 Executive Metric Cards
-            const float gap = 8.0f * sx;
+            // 4 Executive Metric Cards (bold 28 px numbers on top + 11 px secondary labels underneath)
+            const float gap = 10.0f * sx;
             const float card_w = (cw - gap * 3.0f) * 0.25f;
-            const float card_h = 64.0f * sy;
+            const float card_h = 74.0f * sy;
             struct MCard { std::string lbl; size_t val; report::PdfRgb col; };
             const MCard cards[4] = {
                 {preview_i18n_.tr("report.total_clips"), model_.match.total_clips, pt.accent},
@@ -725,13 +736,49 @@ void PdfReportPanel::renderCenterA4Preview(
                 {preview_i18n_.tr("report.negative"),    model_.negative_count,    pt.negative},
                 {preview_i18n_.tr("report.set_pieces"),  model_.set_piece_count,   pt.accent_secondary}
             };
+            const float num_font_px = std::clamp(28.0f * sy, 16.0f, 32.0f);
+            const float lbl_font_px = std::clamp(11.0f * sy, 9.0f, 12.0f);
             for (int i = 0; i < 4; ++i) {
                 const float cx = p0.x + m + static_cast<float>(i) * (card_w + gap);
-                dl->AddRectFilled(ImVec2(cx, cy), ImVec2(cx + card_w, cy + card_h), rgbToU32(pt.card_bg), 2.0f);
-                dl->AddRect(ImVec2(cx, cy), ImVec2(cx + card_w, cy + card_h), rgbToU32(pt.border), 2.0f);
+                dl->AddRectFilled(ImVec2(cx, cy), ImVec2(cx + card_w, cy + card_h), rgbToU32(pt.card_bg), 3.0f);
+                dl->AddRect(ImVec2(cx, cy), ImVec2(cx + card_w, cy + card_h), rgbToU32(pt.border), 3.0f);
                 dl->AddRectFilled(ImVec2(cx, cy), ImVec2(cx + card_w, cy + 3.0f), rgbToU32(cards[i].col));
-                dl->AddText(ImVec2(cx + 8.0f * sx, cy + 12.0f * sy), rgbToU32(pt.ink_primary), std::to_string(cards[i].val).c_str());
-                dl->AddText(ImVec2(cx + 8.0f * sx, cy + 34.0f * sy), rgbToU32(pt.ink_muted), cards[i].lbl.c_str());
+                dl->AddText(
+                    theme.fontEmptyTitle(),
+                    num_font_px,
+                    ImVec2(cx + 10.0f * sx, cy + 12.0f * sy),
+                    rgbToU32(pt.ink_primary),
+                    std::to_string(cards[i].val).c_str()
+                );
+                dl->AddText(
+                    theme.fontCaption(),
+                    lbl_font_px,
+                    ImVec2(cx + 10.0f * sx, cy + 48.0f * sy),
+                    rgbToU32(pt.ink_muted),
+                    cards[i].lbl.c_str()
+                );
+            }
+
+            // Zero-clip guidance message inside the preview page instead of an empty white void
+            if (model_.match.total_clips == 0) {
+                const std::string empty_hint = preview_i18n_.tr("report.no_items_hint");
+                const float hint_wrap_w = cw * 0.78f;
+                const ImVec2 hsz = theme.fontBody()->CalcTextSizeA(
+                    ImGui::GetFontSize(), FLT_MAX, hint_wrap_w, empty_hint.c_str()
+                );
+                const float body_top = cy + card_h + 24.0f * sy;
+                const float body_h = std::max(40.0f, (foot_y - 24.0f * sy) - body_top);
+                const float hx = p0.x + m + (cw - hsz.x) * 0.5f;
+                const float hy = body_top + (body_h - hsz.y) * 0.5f;
+                dl->AddText(
+                    theme.fontBody(),
+                    ImGui::GetFontSize(),
+                    ImVec2(hx, hy),
+                    rgbToU32(pt.ink_muted),
+                    empty_hint.c_str(),
+                    nullptr,
+                    hint_wrap_w
+                );
             }
         } else if (config_.include_summary_charts && current_page_ == 2) {
             // PAGE 2: VECTOR SUMMARY CHARTS PREVIEW
@@ -880,31 +927,60 @@ void PdfReportPanel::renderCenterA4Preview(
     }
     ImGui::EndChild();
 
-    // Bottom Preview Pagination & Zoom Controls
+    // Bottom Centered Preview Pagination & Zoom Controls
+    const UiMetrics& um = theme.metrics();
     ImGui::Separator();
+    const std::string prev_txt = ui_i18n.tr("report.prev_page");
+    const std::string next_txt = ui_i18n.tr("report.next_page");
+    const std::string fitp_txt = ui_i18n.tr("report.fit_page");
+    const std::string fitw_txt = ui_i18n.tr("report.fit_width");
+    char page_buf[48] = {};
+    std::snprintf(page_buf, sizeof(page_buf), "%s %d / %d", ui_i18n.tr("report.page_label").c_str(), current_page_, total_pages);
+
+    const float pad_btn = um.sp_16;
+    const float w_prev = ImGui::CalcTextSize(prev_txt.c_str()).x + pad_btn;
+    const float w_page = ImGui::CalcTextSize(page_buf).x;
+    const float w_next = ImGui::CalcTextSize(next_txt.c_str()).x + pad_btn;
+    const float w_fitp = ImGui::CalcTextSize(fitp_txt.c_str()).x + pad_btn;
+    const float w_fitw = ImGui::CalcTextSize(fitw_txt.c_str()).x + pad_btn;
+    const float group_w = w_prev + um.sp_8 + w_page + um.sp_8 + w_next + um.sp_16 + w_fitp + um.sp_4 + w_fitw;
+
+    const float bar_avail_w = ImGui::GetContentRegionAvail().x;
+    const float start_x = ImGui::GetCursorPosX() + std::max(0.0f, (bar_avail_w - group_w) * 0.5f);
+    const float bar_y = ImGui::GetCursorPosY();
+    const float btn_h = um.control_h_sm;
+
+    ImGui::SetCursorPos(ImVec2(start_x, bar_y));
     ImGui::BeginDisabled(current_page_ <= 1);
-    if (ImGui::Button((ui_i18n.tr("report.prev_page") + "##PrevPg").c_str())) {
+    if (ImGui::Button((prev_txt + "##PrevPg").c_str(), ImVec2(w_prev, btn_h))) {
         --current_page_;
     }
     ImGui::EndDisabled();
-    ImGui::SameLine(0.0f, 8.0f);
-    ImGui::Text("%s %d / %d", ui_i18n.tr("report.page_label").c_str(), current_page_, total_pages);
-    ImGui::SameLine(0.0f, 8.0f);
+
+    ImGui::SameLine(0.0f, um.sp_8);
+    ImGui::SetCursorPosY(bar_y + (btn_h - ImGui::GetTextLineHeight()) * 0.5f);
+    ImGui::TextColored(pal.text_secondary, "%s", page_buf);
+
+    ImGui::SameLine(0.0f, um.sp_8);
+    ImGui::SetCursorPosY(bar_y);
     ImGui::BeginDisabled(current_page_ >= total_pages);
-    if (ImGui::Button((ui_i18n.tr("report.next_page") + "##NextPg").c_str())) {
+    if (ImGui::Button((next_txt + "##NextPg").c_str(), ImVec2(w_next, btn_h))) {
         ++current_page_;
     }
     ImGui::EndDisabled();
 
-    ImGui::SameLine(0.0f, 18.0f);
+    ImGui::SameLine(0.0f, um.sp_16);
+    ImGui::SetCursorPosY(bar_y);
     if (!fit_width_mode_) pushAccentButton(pal);
-    if (ImGui::Button((ui_i18n.tr("report.fit_page") + "##FitPg").c_str())) {
+    if (ImGui::Button((fitp_txt + "##FitPg").c_str(), ImVec2(w_fitp, btn_h))) {
         fit_width_mode_ = false;
     }
     if (!fit_width_mode_) popAccentButton();
-    ImGui::SameLine(0.0f, 4.0f);
+
+    ImGui::SameLine(0.0f, um.sp_4);
+    ImGui::SetCursorPosY(bar_y);
     if (fit_width_mode_) pushAccentButton(pal);
-    if (ImGui::Button((ui_i18n.tr("report.fit_width") + "##FitWd").c_str())) {
+    if (ImGui::Button((fitw_txt + "##FitWd").c_str(), ImVec2(w_fitw, btn_h))) {
         fit_width_mode_ = true;
     }
     if (fit_width_mode_) popAccentButton();
@@ -916,10 +992,17 @@ void PdfReportPanel::renderRightNotesAndExportPanel(
     const PdfReportPanelCallbacks& cb
 ) {
     const ThemePalette& pal = theme.palette();
+    const UiMetrics& m = theme.metrics();
 
-    ImGui::PushFont(theme.fontBold());
-    ImGui::TextUnformatted(ui_i18n.tr("report.notes_export_title").c_str());
-    ImGui::PopFont();
+    {
+        const float hdr_y = ImGui::GetCursorPosY();
+        const float hdr_h = m.control_h_sm;
+        ImGui::PushFont(theme.fontPanelTitle());
+        ImGui::SetCursorPosY(hdr_y + (hdr_h - ImGui::GetTextLineHeight()) * 0.5f);
+        ImGui::TextUnformatted(ui_i18n.tr("report.notes_export_title").c_str());
+        ImGui::PopFont();
+        ImGui::SetCursorPosY(hdr_y + hdr_h);
+    }
     ImGui::Separator();
 
     // 1. Selected Storyboard Item Editor

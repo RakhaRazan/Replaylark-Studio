@@ -1,9 +1,11 @@
 #include "ui/StudioSettingsModal.hpp"
+#include "ui/IconsLucide.hpp"
 #include "render/DualScreenPresenter.hpp"
 #include "data/CodingBoardSerializer.hpp"
 
 #include <windows.h>
 #include <commdlg.h>
+#include <psapi.h>
 #include <shobjidl.h>
 #include <shellapi.h>
 
@@ -243,35 +245,49 @@ void StudioSettingsModal::renderTab01Appearance(
         const char* bar_hex;
     };
     static constexpr std::array<ThemeCard, 3> kCards = {{
-        {"dark", "Sumi Graphite", "Dark Default (#0F1012)", "#0F1012", "#181A1D"},
-        {"light", "Daylight Paper", "Light Neutral (#F7F7F5)", "#F7F7F5", "#FFFFFF"},
+        {"dark", "Sumi Graphite", "Dark Default", "#0F1012", "#181A1D"},
+        {"light", "Daylight Paper", "Light Neutral", "#F7F7F5", "#FFFFFF"},
         {"system", "Same as System", "Follows Windows Theme", "#181A1D", "#E2E8F0"}
     }};
 
+    const UiMetrics& m = theme.metrics();
+    const float card_w = std::max(140.0f, (ImGui::GetContentRegionAvail().x - 2.0f * m.sp_12) / 3.0f);
+    const float line_h = ImGui::GetTextLineHeightWithSpacing();
+    const float card_h = std::max(106.0f, 42.0f + line_h * 2.0f + m.sp_24);
+
     for (int i = 0; i < 3; ++i) {
         if (i > 0) {
-            ImGui::SameLine(0.0f, 10.0f);
+            ImGui::SameLine(0.0f, m.sp_12);
         }
         const auto& card = kCards[static_cast<size_t>(i)];
         const bool selected = (s.theme == card.id);
         ImGui::PushID(card.id);
-        ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.card);
-        ImGui::PushStyleColor(ImGuiCol_Border, selected ? pal.accent : pal.hairline);
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.bg_control);
+        ImGui::PushStyleColor(ImGuiCol_Border, selected ? pal.accent : pal.border);
         ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, selected ? 2.0f : 1.0f);
 
-        if (ImGui::BeginChild("##ThemeCard", ImVec2(175.0f, 88.0f), ImGuiChildFlags_Border)) {
+        if (ImGui::BeginChild(
+                "##ThemeCard",
+                ImVec2(card_w, card_h),
+                ImGuiChildFlags_Border,
+                ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
             ImDrawList* dl = ImGui::GetWindowDrawList();
             const ImVec2 p0 = ImGui::GetCursorScreenPos();
-            const ImVec4 preview_bg = ThemeManager::parseHexColor(card.bg_hex, pal.canvas);
-            const ImVec4 preview_bar = ThemeManager::parseHexColor(card.bar_hex, pal.panel);
-            dl->AddRectFilled(p0, ImVec2(p0.x + 155.0f, p0.y + 34.0f), ThemePalette::toU32(preview_bg), 4.0f);
-            dl->AddRectFilled(p0, ImVec2(p0.x + 155.0f, p0.y + 10.0f), ThemePalette::toU32(preview_bar), 4.0f);
-            dl->AddCircleFilled(ImVec2(p0.x + 14.0f, p0.y + 22.0f), 4.0f, ThemePalette::toU32(pal.accent));
-            dl->AddRect(p0, ImVec2(p0.x + 155.0f, p0.y + 34.0f), ThemePalette::toU32(pal.hairline), 4.0f);
+            const float preview_w = std::max(60.0f, ImGui::GetContentRegionAvail().x);
+            const ImVec4 preview_bg = ThemeManager::parseHexColor(card.bg_hex, pal.bg_app);
+            const ImVec4 preview_bar = ThemeManager::parseHexColor(card.bar_hex, pal.bg_panel);
+            dl->AddRectFilled(p0, ImVec2(p0.x + preview_w, p0.y + 36.0f), ThemePalette::toU32(preview_bg), m.radius_control);
+            dl->AddRectFilled(p0, ImVec2(p0.x + preview_w, p0.y + 10.0f), ThemePalette::toU32(preview_bar), m.radius_control);
+            dl->AddCircleFilled(ImVec2(p0.x + 14.0f, p0.y + 23.0f), 4.0f, ThemePalette::toU32(pal.accent));
+            dl->AddRect(p0, ImVec2(p0.x + preview_w, p0.y + 36.0f), ThemePalette::toU32(pal.border), m.radius_control);
 
-            ImGui::Dummy(ImVec2(155.0f, 38.0f));
-            ImGui::TextUnformatted(card.title);
-            ImGui::TextColored(pal.muted, "%s", card.subtitle);
+            ImGui::Dummy(ImVec2(preview_w, 40.0f));
+            ImGui::PushFont(theme.fontPanelTitle());
+            ImGui::TextColored(pal.text_primary, "%s", card.title);
+            ImGui::PopFont();
+            ImGui::PushFont(theme.fontCaption());
+            ImGui::TextColored(pal.text_secondary, "%s", card.subtitle);
+            ImGui::PopFont();
 
             if (ImGui::IsWindowHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
                 s.theme = card.id;
@@ -288,26 +304,28 @@ void StudioSettingsModal::renderTab01Appearance(
     ImGui::Separator();
     ImGui::Spacing();
 
-    // 5 Accent Swatches
-    ImGui::PushFont(theme.fontBold());
+    // 5 Equal-Width Accent Swatches
+    ImGui::PushFont(theme.fontPanelTitle());
     ImGui::TextUnformatted(i18n.tr("settings.appearance.accent").c_str());
     ImGui::PopFont();
     ImGui::Spacing();
 
+    const float first_btn_x = ImGui::GetCursorPosX();
+    const float accent_btn_w = std::max(72.0f, (ImGui::GetContentRegionAvail().x - 4.0f * m.sp_8) / 5.0f);
     for (size_t i = 0; i < kAccentOptions.size(); ++i) {
         if (i > 0) {
-            ImGui::SameLine(0.0f, 8.0f);
+            ImGui::SameLine(0.0f, m.sp_8);
         }
         const auto& opt = kAccentOptions[i];
         const bool selected = (s.accent == opt.id);
         const ImVec4 sw_col = ThemeManager::parseHexColor(opt.hex, pal.accent);
 
         ImGui::PushID(opt.id);
-        ImGui::PushStyleColor(ImGuiCol_Button, selected ? sw_col : pal.card);
+        ImGui::PushStyleColor(ImGuiCol_Button, selected ? sw_col : pal.bg_control);
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, sw_col);
-        ImGui::PushStyleColor(ImGuiCol_Text, selected ? pal.accent_text : pal.ink);
-        ImGui::PushStyleColor(ImGuiCol_Border, selected ? pal.lark_pink : pal.hairline);
-        if (ImGui::Button(opt.label, ImVec2(98.0f, 32.0f))) {
+        ImGui::PushStyleColor(ImGuiCol_Text, selected ? pal.accent_text : pal.text_primary);
+        ImGui::PushStyleColor(ImGuiCol_Border, selected ? pal.accent : pal.border);
+        if (ImGui::Button(opt.label, ImVec2(accent_btn_w, m.control_h))) {
             s.accent = opt.id;
             theme.setAccent(s.accent);
         }
@@ -315,10 +333,13 @@ void StudioSettingsModal::renderTab01Appearance(
         ImGui::PopID();
     }
 
-    if (s.accent == "indigo") {
-        ImGui::SameLine();
-        ImGui::TextColored(pal.lark_pink, "  Brand Default");
-    }
+    // Small 11 px muted secondary caption centered directly underneath Indigo
+    ImGui::PushFont(theme.fontCaption());
+    const char* default_caption = "Brand Default";
+    const float cap_w = ImGui::CalcTextSize(default_caption).x;
+    ImGui::SetCursorPosX(first_btn_x + std::max(0.0f, (accent_btn_w - cap_w) * 0.5f));
+    ImGui::TextColored(pal.text_secondary, "%s", default_caption);
+    ImGui::PopFont();
 
     ImGui::Spacing();
     ImGui::Separator();
@@ -633,7 +654,12 @@ void StudioSettingsModal::renderTab04Vision(
         const bool valid = exists && bytes >= 64;
 
         ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.card);
-        if (ImGui::BeginChild(card_id, ImVec2(0.0f, 52.0f), ImGuiChildFlags_Border)) {
+        if (ImGui::BeginChild(
+                card_id,
+                ImVec2(0.0f, 64.0f),
+                ImGuiChildFlags_Border,
+                ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse
+            )) {
             ImGui::PushFont(theme.fontMono());
             ImGui::TextUnformatted(filename);
             ImGui::PopFont();
@@ -1091,6 +1117,76 @@ void StudioSettingsModal::renderTab06Storage(
     }
 }
 
+void StudioSettingsModal::renderTab07Diagnostics(
+    const ThemeManager& theme,
+    const LocalizationManager& i18n,
+    const HardwareCapabilities& hw,
+    const PortablePaths& paths,
+    float current_fps,
+    const std::string& active_decoder
+) {
+    const ThemePalette& pal = theme.palette();
+
+    ImGui::PushFont(theme.fontPanelTitle());
+    ImGui::TextUnformatted(i18n.tr("settings.diagnostics.title").c_str());
+    ImGui::PopFont();
+    ImGui::Spacing();
+
+    uint64_t proc_ram_mb = 0;
+    PROCESS_MEMORY_COUNTERS pmc{};
+    pmc.cb = sizeof(pmc);
+    if (::GetProcessMemoryInfo(::GetCurrentProcess(), &pmc, sizeof(pmc))) {
+        proc_ram_mb = static_cast<uint64_t>(pmc.WorkingSetSize) / (1024ull * 1024ull);
+    }
+
+    const std::string dec_label = active_decoder.empty()
+        ? hw.defaults.decoder_mode
+        : active_decoder;
+
+    char fps_buf[32] = {};
+    std::snprintf(fps_buf, sizeof(fps_buf), "%.0f FPS", static_cast<double>(current_fps));
+
+    char tier_buf[64] = {};
+    std::snprintf(tier_buf, sizeof(tier_buf), "Tier %d (%s)", static_cast<int>(hw.tier), hardwareTierToString(hw.tier));
+
+    char vram_buf[48] = {};
+    std::snprintf(vram_buf, sizeof(vram_buf), "%llu MB", static_cast<unsigned long long>(hw.selected_gpu.dedicated_vram_mb));
+
+    char sys_ram_buf[48] = {};
+    std::snprintf(sys_ram_buf, sizeof(sys_ram_buf), "%llu MB", static_cast<unsigned long long>(hw.total_ram_mb));
+
+    char proc_ram_buf[48] = {};
+    std::snprintf(proc_ram_buf, sizeof(proc_ram_buf), "%llu MB", static_cast<unsigned long long>(proc_ram_mb));
+
+    const std::string mode_str = paths.isPortable()
+        ? i18n.tr("settings.diagnostics.portable")
+        : i18n.tr("settings.diagnostics.appdata");
+
+    if (ImGui::BeginTable("##DiagnosticsTable", 2, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg)) {
+        ImGui::TableSetupColumn("Metric", ImGuiTableColumnFlags_WidthFixed, 180.0f);
+        ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
+
+        auto row = [&](const char* key, const char* val) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextColored(pal.text_secondary, "%s", i18n.tr(key).c_str());
+            ImGui::TableNextColumn();
+            ImGui::TextColored(pal.text_primary, "%s", val);
+        };
+
+        row("settings.diagnostics.fps", fps_buf);
+        row("settings.diagnostics.hardware_tier", tier_buf);
+        row("settings.diagnostics.gpu_name", hw.selected_gpu.name.c_str());
+        row("settings.diagnostics.vram", vram_buf);
+        row("settings.diagnostics.system_ram", sys_ram_buf);
+        row("settings.diagnostics.process_ram", proc_ram_buf);
+        row("settings.diagnostics.active_decoder", dec_label.c_str());
+        row("settings.diagnostics.runtime_mode", mode_str.c_str());
+
+        ImGui::EndTable();
+    }
+}
+
 void StudioSettingsModal::render(
     ThemeManager& theme,
     SettingsManager& settings_mgr,
@@ -1104,7 +1200,9 @@ void StudioSettingsModal::render(
     ProjectDatabase* project_db,
     const std::function<void()>& on_test_dual_screen,
     const std::function<void()>& on_vision_settings_changed,
-    const std::function<void()>& on_unload_ai_models
+    const std::function<void()>& on_unload_ai_models,
+    float current_fps,
+    const std::string& active_decoder
 ) {
     if (!is_open_) {
         return;
@@ -1119,99 +1217,97 @@ void StudioSettingsModal::render(
 
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const ImVec2 modal_size(
-        std::min(880.0f, vp->Size.x - 60.0f),
-        std::min(590.0f, vp->Size.y - 60.0f)
+        std::min(880.0f, vp->Size.x - 40.0f),
+        std::min(600.0f, vp->Size.y - 40.0f)
     );
     ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(modal_size, ImGuiCond_Always);
 
-    ImGui::PushStyleColor(ImGuiCol_PopupBg, pal.panel);
-    ImGui::PushStyleColor(ImGuiCol_Border, pal.hairline);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, pal.bg_panel);
+    ImGui::PushStyleColor(ImGuiCol_Border, pal.border);
 
     constexpr ImGuiWindowFlags kModalFlags =
         ImGuiWindowFlags_NoResize |
         ImGuiWindowFlags_NoMove |
         ImGuiWindowFlags_NoCollapse |
-        ImGuiWindowFlags_NoTitleBar;
+        ImGuiWindowFlags_NoTitleBar |
+        ImGuiWindowFlags_NoScrollbar |
+        ImGuiWindowFlags_NoScrollWithMouse;
 
     bool open_flag = is_open_;
     if (ImGui::BeginPopupModal(popup_id.c_str(), &open_flag, kModalFlags)) {
         // Header
-        ImGui::PushFont(theme.fontBold());
+        const UiMetrics& m = theme.metrics();
+        const float hdr_y = ImGui::GetCursorPosY();
+        const float hdr_h = m.control_h_sm;
+        ImGui::PushFont(theme.fontPanelTitle());
+        ImGui::SetCursorPosY(hdr_y + (hdr_h - ImGui::GetTextLineHeight()) * 0.5f);
         ImGui::TextUnformatted(i18n.tr("settings.title").c_str());
         ImGui::PopFont();
-        ImGui::SameLine(modal_size.x - 38.0f);
-        if (ImGui::Button("X##CloseSettingsX", ImVec2(24.0f, 22.0f))) {
+        ImGui::SetCursorPos(ImVec2(ImGui::GetWindowContentRegionMax().x - hdr_h, hdr_y));
+        if (Ui::IconButton((std::string(icons::kX) + "##CloseSettingsX").c_str(), theme, hdr_h)) {
             ImGui::CloseCurrentPopup();
             is_open_ = false;
         }
         ImGui::Separator();
 
-        const float body_h = modal_size.y - 96.0f;
-        const float sidebar_w = 235.0f;
+        const float body_h = std::max(260.0f, modal_size.y - 110.0f);
+        const float sidebar_w = 196.0f;
 
-        // Left numbered sidebar + ACTIVE RUNTIME card
-        ImGui::BeginChild("##SettingsSidebar", ImVec2(sidebar_w, body_h), ImGuiChildFlags_None);
+        // Left icon sidebar (no 01-06 numbers; clean 16 px Lucide icons + concise labels)
+        ImGui::BeginChild(
+            "##SettingsSidebar",
+            ImVec2(sidebar_w, body_h),
+            ImGuiChildFlags_None,
+            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse
+        );
         {
-            static constexpr std::array<const char*, 6> kNavKeys = {{
-                "settings.tabs.nav_01",
-                "settings.tabs.nav_02",
-                "settings.tabs.nav_03",
-                "settings.tabs.nav_04",
-                "settings.tabs.nav_05",
-                "settings.tabs.nav_06"
+            struct NavItem {
+                const char* icon;
+                const char* key;
+            };
+            static constexpr std::array<NavItem, 7> kNavItems = {{
+                {icons::kPalette,   "settings.tabs.appearance"},
+                {icons::kGlobe,     "settings.tabs.language"},
+                {icons::kCpu,       "settings.tabs.hardware"},
+                {icons::kScan,      "settings.tabs.tracking"},
+                {icons::kKeyboard,  "settings.tabs.shortcuts"},
+                {icons::kHardDrive, "settings.tabs.storage"},
+                {icons::kActivity,  "settings.tabs.diagnostics"}
             }};
 
-            for (int i = 0; i < 6; ++i) {
+            ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.0f, 0.5f));
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(m.sp_12, 0.0f));
+            for (int i = 0; i < 7; ++i) {
                 const bool active = (active_tab_ == i);
                 ImGui::PushID(i);
                 if (active) {
                     pushAccentButtonStyle(pal);
+                } else {
+                    ImGui::PushStyleColor(ImGuiCol_Button, pal.bg_panel);
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal.bg_control_hover);
+                    ImGui::PushStyleColor(ImGuiCol_ButtonActive, pal.bg_control);
+                    ImGui::PushStyleColor(ImGuiCol_Text, pal.text_secondary);
+                    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
                 }
-                const std::string nav_lbl = i18n.tr(kNavKeys[static_cast<size_t>(i)]);
-                if (ImGui::Button(nav_lbl.c_str(), ImVec2(sidebar_w - 8.0f, 32.0f))) {
+                const std::string nav_lbl =
+                    std::string(kNavItems[static_cast<size_t>(i)].icon) + "   " +
+                    i18n.tr(kNavItems[static_cast<size_t>(i)].key);
+                if (ImGui::Button(nav_lbl.c_str(), ImVec2(sidebar_w - m.sp_4, m.control_h))) {
                     active_tab_ = i;
                 }
                 if (active) {
                     popAccentButtonStyle();
+                } else {
+                    ImGui::PopStyleColor(5);
                 }
                 ImGui::PopID();
             }
-
-            // Bottom-left ACTIVE RUNTIME telemetry card
-            const float card_h = 128.0f;
-            const float spacer = body_h - ImGui::GetCursorPosY() - card_h - 4.0f;
-            if (spacer > 8.0f) {
-                ImGui::Dummy(ImVec2(1.0f, spacer));
-            }
-
-            ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.card);
-            if (ImGui::BeginChild("##ActiveRuntimeCard", ImVec2(sidebar_w - 8.0f, card_h), ImGuiChildFlags_Border)) {
-                ImGui::PushFont(theme.fontBold());
-                ImGui::TextColored(pal.lark_pink, "ACTIVE RUNTIME");
-                ImGui::PopFont();
-                ImGui::PushFont(theme.fontMono());
-                ImGui::Text("Tier %d (%s)", static_cast<int>(hw.tier), hardwareTierToString(hw.tier));
-                ImGui::TextWrapped("%s", hw.selected_gpu.name.c_str());
-                ImGui::TextColored(
-                    pal.muted,
-                    "VRAM: %llu MB | RAM: %llu MB",
-                    static_cast<unsigned long long>(hw.selected_gpu.dedicated_vram_mb),
-                    static_cast<unsigned long long>(hw.total_ram_mb)
-                );
-                ImGui::TextColored(
-                    pal.muted,
-                    "Mode: %s",
-                    paths.isPortable() ? "Portable" : "AppData"
-                );
-                ImGui::PopFont();
-            }
-            ImGui::EndChild();
-            ImGui::PopStyleColor();
+            ImGui::PopStyleVar(2);
         }
         ImGui::EndChild();
 
-        ImGui::SameLine(0.0f, 12.0f);
+        ImGui::SameLine(0.0f, m.sp_12);
 
         // Right content pane
         ImGui::BeginChild("##SettingsContent", ImVec2(0.0f, body_h), ImGuiChildFlags_Border);
@@ -1245,6 +1341,9 @@ void StudioSettingsModal::render(
                     break;
                 case 5:
                     renderTab06Storage(theme, s, i18n, paths, active_proxy_path, on_test_dual_screen);
+                    break;
+                case 6:
+                    renderTab07Diagnostics(theme, i18n, hw, paths, current_fps, active_decoder);
                     break;
                 default: break;
             }

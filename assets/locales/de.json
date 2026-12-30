@@ -39,7 +39,11 @@
     "tagging": "Tagging-Studio",
     "editor": "Video-Editor & Telestration",
     "board2d": "2D-Taktiktafel",
-    "report": "PDF-Berichtsstudio"
+    "report": "PDF-Berichtsstudio",
+    "tab_tagging": "Tagging",
+    "tab_editor": "Editor",
+    "tab_tactics": "Taktik",
+    "tab_report": "Bericht"
   },
   "toolbar": {
     "play_pause": "Wiedergabe / Pause",
@@ -79,7 +83,15 @@
       "nav_03": "03 Video & Hardware",
       "nav_04": "04 Vision & Tracking",
       "nav_05": "05 Kurzbefehle & Boards",
-      "nav_06": "06 Speicher & Zweitmonitor"
+      "nav_06": "06 Speicher & Zweitmonitor",
+      "nav_07": "07 Diagnose",
+      "appearance": "Darstellung",
+      "language": "Sprache",
+      "hardware": "Hardware",
+      "tracking": "Tracking",
+      "shortcuts": "Tastenkürzel",
+      "storage": "Speicher",
+      "diagnostics": "Diagnose"
     },
     "general": {
       "ui_language": "Oberflächensprache",
@@ -153,6 +165,19 @@
       "storage_mode": "Speichermodus",
       "open_logs": "Log-Ordner öffnen",
       "reset_defaults": "Standard wiederherstellen"
+    },
+    "diagnostics": {
+      "title": "Laufzeitdiagnose",
+      "fps": "Bildrate",
+      "hardware_tier": "Hardware-Stufe",
+      "gpu_name": "Grafikkarte",
+      "vram": "Dedizierter VRAM",
+      "system_ram": "System-RAM",
+      "process_ram": "Prozessspeicher",
+      "active_decoder": "Aktiver Decoder",
+      "runtime_mode": "Speichermodus",
+      "portable": "Portabel",
+      "appdata": "AppData"
     }
   },
   "tagging": {
@@ -214,7 +239,7 @@
     "notes_label": "Taktiknotizen",
     "tags_label": "Eigene Tags (kommagetrennt)",
     "apply_meta": "Notizen speichern",
-    "send_to_editor": "Auswahl an Editor senden ->",
+    "send_to_editor": "Auswahl an Editor senden",
     "sent_to_editor_toast": "Szenen an Video-Editor gesendet",
     "lineup_button": "Aufstellung",
     "lineup_title": "Aufstellungs-Overlay",
@@ -454,8 +479,8 @@
     "easing_ease_in_out": "Sanft Ein/Aus",
     "reset_curve": "Kurve zurücksetzen",
     "selected_token": "Gewählter Spieler",
-    "jersey_number": "Rücken-Nr.",
-    "player_label": "Name",
+    "jersey_number": "Nummer",
+    "player_label": "Position",
     "delete_token": "Spieler löschen",
     "annotation_props": "Anmerkung",
     "annotation_color": "Farbe",
@@ -465,7 +490,7 @@
     "delete_annotation": "Anmerkung löschen",
     "step_caption": "Taktik-Beschreibung",
     "caption_hint": "Z. B. Spielaufbau gegen Mittelfeldpressing ins letzte Drittel...",
-    "add_step": "+ Schritt",
+    "add_step": "Schritt hinzufügen",
     "duplicate_step": "Schritt duplizieren",
     "delete_step": "Schritt löschen",
     "play": "Abspielen",
@@ -495,7 +520,7 @@
     "notes_label": "Analystennotizen",
     "scan_clip_qr": "Clip scannen",
     "page_label": "Seite",
-    "footer_brand": "replaylark - Ein Play-Button, der abhebt.",
+    "footer_brand": "replaylark",
     "offline_placeholder": "Videoquelle offline - Vorschau nicht verfügbar",
     "builder_title": "Berichts-Builder",
     "cover_section": "Deckblatt & Spielinfos",
@@ -553,5 +578,21 @@
     "ready": "Bereit",
     "error": "Fehler",
     "warning": "Warnung"
+  },
+  "viewport": {
+    "empty_title": "Noch kein Spielvideo",
+    "empty_hint": "Importiere ein Video, um Momente zu taggen.",
+    "empty_hint_tagging": "Importiere ein Video, um Momente zu taggen.",
+    "empty_hint_editor": "Importiere ein Video oder sende Clips aus dem Tagging Studio."
+  },
+  "transport": {
+    "play": "Abspielen",
+    "pause": "Pause",
+    "step_back": "Vorheriges Bild",
+    "step_forward": "Nächstes Bild",
+    "jump_back_5s": "5 s zurück",
+    "jump_forward_5s": "5 s vor",
+    "audio": "Audio",
+    "muted": "Stumm"
   }
 }

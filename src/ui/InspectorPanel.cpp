@@ -58,10 +58,17 @@ void InspectorPanel::render(
     const InspectorCallbacks& callbacks
 ) {
     const ThemePalette& pal = theme.palette();
+    const UiMetrics& m = theme.metrics();
 
-    ImGui::PushFont(theme.fontBold());
-    ImGui::TextUnformatted(i18n.tr("telestration.inspector_title").c_str());
-    ImGui::PopFont();
+    {
+        const float hdr_y = ImGui::GetCursorPosY();
+        const float hdr_h = m.control_h_sm;
+        ImGui::PushFont(theme.fontPanelTitle());
+        ImGui::SetCursorPosY(hdr_y + (hdr_h - ImGui::GetTextLineHeight()) * 0.5f);
+        ImGui::TextUnformatted(i18n.tr("telestration.inspector_title").c_str());
+        ImGui::PopFont();
+        ImGui::SetCursorPosY(hdr_y + hdr_h);
+    }
     ImGui::Separator();
 
     telestration::GraphicObject* obj = selected_object_id.empty()
@@ -321,7 +328,9 @@ void InspectorPanel::render(
             }
         }
     } else {
+        ImGui::PushTextWrapPos(0.0f);
         ImGui::TextColored(pal.muted, "%s", i18n.tr("telestration.no_selection").c_str());
+        ImGui::PopTextWrapPos();
     }
 
     // 4b. Multi-Player AI Auto-Tracking (Dynamic 3D mode, available with or without selection)
@@ -370,7 +379,9 @@ void InspectorPanel::render(
                         callbacks.on_toggle_ai_boxes(show_boxes);
                     }
                 }
+                ImGui::PushTextWrapPos(0.0f);
                 ImGui::TextColored(pal.muted, "%s", i18n.tr("telestration.click_ai_box_hint").c_str());
+                ImGui::PopTextWrapPos();
             } else if (!tracking_state.ai_model_ready && show_ai_missing_prompt_) {
                 ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.card);
                 if (ImGui::BeginChild("##AiMissingCard", ImVec2(-1.0f, 84.0f), ImGuiChildFlags_Border)) {

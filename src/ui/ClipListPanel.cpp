@@ -1,4 +1,5 @@
 #include "ui/ClipListPanel.hpp"
+#include "ui/IconsLucide.hpp"
 
 #include "ui/CodingBoardPanel.hpp"
 
@@ -384,18 +385,15 @@ void ClipListPanel::render(
 
     ImGui::Spacing();
 
-    // Primary Accent CTA: Send Selected to Editor ->
+    // Primary Accent CTA: Send Selected to Editor (40 px)
     const size_t sel_count = clip_manager.selectedClipIds().size();
     ImGui::BeginDisabled(sel_count == 0);
-    ImGui::PushStyleColor(ImGuiCol_Button, pal.accent);
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal.accent_hover);
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, pal.accent_active);
-    ImGui::PushStyleColor(ImGuiCol_Text, pal.accent_text);
     const std::string cta_label =
+        std::string(icons::kSend) + "  " +
         i18n.tr("tagging.send_to_editor") +
         (sel_count > 0 ? (" (" + std::to_string(sel_count) + ")") : "") +
         "##cl_send_editor";
-    if (ImGui::Button(cta_label.c_str(), ImVec2(-1.0f, 32.0f))) {
+    if (Ui::PrimaryButton(cta_label.c_str(), theme, -FLT_MIN, theme.metrics().cta_h)) {
         const auto seq_res = clip_manager.buildEditorSequenceFromSelected("Match Sequence");
         if (seq_res.ok()) {
             if (callbacks.on_toast) {
@@ -409,7 +407,6 @@ void ClipListPanel::render(
             }
         }
     }
-    ImGui::PopStyleColor(4);
     ImGui::EndDisabled();
 }
 
@@ -481,52 +478,90 @@ void ClipListPanel::renderFilterHeader(
         sizeof(search_buf_)
     );
 
-    // 4. Sentiment filter pills with vector icons.
-    const float pill_w = std::max(54.0f, (avail_w - spacing * 3.0f) * 0.25f);
+    // 4. Flush 4-segment Sentiment Filter Control (equal widths, semantic color dots, zero ASCII hacks).
+    const UiMetrics& m = theme.metrics();
+    const float seg_w = avail_w * 0.25f;
+    const float seg_h = m.control_h_sm;
     struct PillSpec {
         SentimentFilter kind;
         const char* tr_key;
         const char* id;
-        ImVec4 icon_col;
+        ImVec4 dot_col;
+        bool show_dot;
     };
     const PillSpec pills[4] = {
-        {SentimentFilter::All, "tagging.filter_all", "##cl_f_all", pal.ink},
-        {SentimentFilter::Positive, "tagging.filter_positive", "##cl_f_pos", pal.positive},
-        {SentimentFilter::Negative, "tagging.filter_negative", "##cl_f_neg", pal.negative},
-        {SentimentFilter::Neutral, "tagging.filter_neutral", "##cl_f_neu", pal.muted}
+        {SentimentFilter::All,      "tagging.filter_all",      "##cl_f_all", pal.text_primary,      false},
+        {SentimentFilter::Positive, "tagging.filter_positive", "##cl_f_pos", pal.semantic_positive, true},
+        {SentimentFilter::Negative, "tagging.filter_negative", "##cl_f_neg", pal.semantic_negative, true},
+        {SentimentFilter::Neutral,  "tagging.filter_neutral",  "##cl_f_neu", pal.text_secondary,    true}
     };
 
+    const ImVec2 seg_origin = ImGui::GetCursorScreenPos();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+
     for (int i = 0; i < 4; ++i) {
-        if (i > 0) ImGui::SameLine();
+        if (i > 0) ImGui::SameLine(0.0f, 0.0f);
         const bool active = (filter_.sentiment == pills[i].kind);
         const ImVec2 pos = ImGui::GetCursorScreenPos();
-        const ImVec2 sz(pill_w, 22.0f);
+        const float w_this = (i == 3) ? (seg_origin.x + avail_w - pos.x) : std::round(seg_w);
+        const ImVec2 sz(w_this, seg_h);
 
         if (ImGui::InvisibleButton(pills[i].id, sz)) {
             filter_.sentiment = pills[i].kind;
         }
         const bool hovered = ImGui::IsItemHovered();
-        ImDrawList* dl = ImGui::GetWindowDrawList();
         const ImVec2 p_max(pos.x + sz.x, pos.y + sz.y);
 
-        const ImVec4 bg = active ? pal.accent : (hovered ? pal.card_hover : pal.card);
-        dl->AddRectFilled(pos, p_max, ThemePalette::toU32(bg), 4.0f);
-        dl->AddRect(pos, p_max, ThemePalette::toU32(pal.hairline), 4.0f);
+        const ImVec4 bg = active ? pal.accent : (hovered ? pal.bg_control_hover : pal.bg_control);
+        ImDrawFlags round_flags = ImDrawFlags_RoundCornersNone;
+        if (i == 0) round_flags = ImDrawFlags_RoundCornersLeft;
+        else if (i == 3) round_flags = ImDrawFlags_RoundCornersRight;
 
-        const ImVec4 fg = active ? pal.accent_text : pal.ink;
-        const ImVec4 ic = active ? pal.accent_text : pills[i].icon_col;
-        drawSentimentIcon(dl, ImVec2(pos.x + 11.0f, pos.y + sz.y * 0.5f), 4.0f, pills[i].kind,
-                          ThemePalette::toU32(ic));
+        dl->AddRectFilled(pos, p_max, ThemePalette::toU32(bg), m.radius_control, round_flags);
+        if (i > 0) {
+            dl->AddLine(
+                ImVec2(pos.x, pos.y + 1.0f),
+                ImVec2(pos.x, p_max.y - 1.0f),
+                ThemePalette::toU32(pal.border),
+                1.0f
+            );
+        }
 
+        const ImVec4 fg = active ? pal.accent_text : pal.text_primary;
         const std::string lbl = i18n.tr(pills[i].tr_key);
-        const ImVec2 t_min(pos.x + 19.0f, pos.y + 4.0f);
-        dl->PushClipRect(t_min, ImVec2(p_max.x - 3.0f, p_max.y - 2.0f), true);
+        ImGui::PushFont(theme.fontCaption());
+        const ImVec2 lbl_sz = ImGui::CalcTextSize(lbl.c_str());
+        const float dot_space = pills[i].show_dot ? 10.0f : 0.0f;
+        const float content_w = dot_space + lbl_sz.x;
+        const float start_x = pos.x + std::max(4.0f, (sz.x - content_w) * 0.5f);
+        if (pills[i].show_dot) {
+            const ImVec4 dc = active ? pal.accent_text : pills[i].dot_col;
+            dl->AddCircleFilled(
+                ImVec2(start_x + 3.0f, pos.y + sz.y * 0.5f),
+                3.0f,
+                ThemePalette::toU32(dc)
+            );
+        }
+        const ImVec2 t_min(start_x + dot_space, pos.y + (sz.y - lbl_sz.y) * 0.5f);
+        dl->PushClipRect(ImVec2(pos.x + 2.0f, pos.y), ImVec2(p_max.x - 2.0f, p_max.y), true);
         dl->AddText(t_min, ThemePalette::toU32(fg), lbl.c_str());
         dl->PopClipRect();
+        ImGui::PopFont();
     }
+    // Single unified outer border around the flush 4-segment control
+    dl->AddRect(
+        seg_origin,
+        ImVec2(seg_origin.x + avail_w, seg_origin.y + seg_h),
+        ThemePalette::toU32(pal.border),
+        m.radius_control,
+        0,
+        1.0f
+    );
 
-    // 5. Select All / Clear + selected counter.
-    if (ImGui::SmallButton((i18n.tr("tagging.select_all") + "##cl_sel_all").c_str())) {
+    // 5. Select All / Clear + selected counter on one vertically centered row (0 px delta).
+    const float sel_row_y = ImGui::GetCursorPosY();
+    const float sel_row_h = m.control_h_sm;
+    if (Ui::CompactButton((i18n.tr("tagging.select_all") + "##cl_sel_all").c_str(), theme)) {
         std::vector<std::string> ids;
         ids.reserve(visible_clips.size());
         for (const auto& c : visible_clips) {
@@ -534,18 +569,22 @@ void ClipListPanel::renderFilterHeader(
         }
         clip_manager.setSelectedClipIds(std::move(ids));
     }
-    ImGui::SameLine();
-    if (ImGui::SmallButton((i18n.tr("tagging.clear_selection") + "##cl_sel_clr").c_str())) {
+    ImGui::SameLine(0.0f, m.sp_8);
+    if (Ui::CompactButton((i18n.tr("tagging.clear_selection") + "##cl_sel_clr").c_str(), theme)) {
         clip_manager.clearSelection();
     }
-    ImGui::SameLine();
-    ImGui::PushStyleColor(ImGuiCol_Text, pal.muted);
-    ImGui::Text(
+    ImGui::SameLine(0.0f, m.sp_8);
+    ImGui::PushFont(theme.fontCaption());
+    const float cnt_y = sel_row_y + (sel_row_h - ImGui::GetTextLineHeight()) * 0.5f;
+    ImGui::SetCursorPosY(cnt_y);
+    ImGui::TextColored(
+        pal.text_secondary,
         "%zu %s",
         clip_manager.selectedClipIds().size(),
         i18n.tr("tagging.selected_count").c_str()
     );
-    ImGui::PopStyleColor();
+    ImGui::PopFont();
+    ImGui::SetCursorPosY(sel_row_y + sel_row_h);
 }
 
 void ClipListPanel::renderClipRow(

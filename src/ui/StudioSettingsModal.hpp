@@ -20,7 +20,7 @@ public:
     void open();
     void close();
     bool isOpen() const noexcept { return is_open_; }
-    void setActiveTab(int tab) noexcept { active_tab_ = (tab >= 0 && tab < 6) ? tab : 0; }
+    void setActiveTab(int tab) noexcept { active_tab_ = (tab >= 0 && tab < 7) ? tab : 0; }
 
     void render(
         ThemeManager& theme,
@@ -35,7 +35,9 @@ public:
         ProjectDatabase* project_db = nullptr,
         const std::function<void()>& on_test_dual_screen = nullptr,
         const std::function<void()>& on_vision_settings_changed = nullptr,
-        const std::function<void()>& on_unload_ai_models = nullptr
+        const std::function<void()>& on_unload_ai_models = nullptr,
+        float current_fps = 0.0f,
+        const std::string& active_decoder = {}
     );
 
 private:
@@ -73,11 +75,19 @@ private:
         const std::filesystem::path& active_proxy_path,
         const std::function<void()>& on_test_dual_screen
     );
+    void renderTab07Diagnostics(
+        const ThemeManager& theme,
+        const LocalizationManager& i18n,
+        const HardwareCapabilities& hw,
+        const PortablePaths& paths,
+        float current_fps,
+        const std::string& active_decoder
+    );
     void resetCurrentTab(ThemeManager& theme, StudioSettings& s, LocalizationManager& i18n);
 
     bool is_open_ = false;
     bool open_popup_requested_ = false;
-    int active_tab_ = 0; // 0..5 -> 01..06
+    int active_tab_ = 0; // 0..6 -> 01..07
     uint64_t cached_disk_bytes_ = 0;
     bool cache_size_dirty_ = true;
     std::string cache_status_note_;

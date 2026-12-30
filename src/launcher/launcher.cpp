@@ -112,6 +112,21 @@ int WINAPI wWinMain(
     ::SetDllDirectoryW(runtime_dir.c_str());
 
     const std::wstring raw_args = extractRawArguments(::GetCommandLineW());
+    const bool headless = isHeadlessFlagPresent(raw_args);
+
+    bool attached_parent_console = false;
+    HANDLE h_out = ::GetStdHandle(STD_OUTPUT_HANDLE);
+    const DWORD out_type =
+        (h_out != nullptr && h_out != INVALID_HANDLE_VALUE)
+            ? ::GetFileType(h_out)
+            : FILE_TYPE_UNKNOWN;
+    if (headless && out_type == FILE_TYPE_UNKNOWN) {
+        if (::AttachConsole(ATTACH_PARENT_PROCESS)) {
+            attached_parent_console = true;
+            h_out = ::GetStdHandle(STD_OUTPUT_HANDLE);
+        }
+    }
+
     std::wstring child_cmd = L"\"" + core_exe + L"\"";
     if (!raw_args.empty()) {
         child_cmd += L" ";
@@ -126,7 +141,6 @@ int WINAPI wWinMain(
     si.dwFlags = STARTF_USESHOWWINDOW;
     si.wShowWindow = static_cast<WORD>(nShowCmd);
 
-    HANDLE h_out = ::GetStdHandle(STD_OUTPUT_HANDLE);
     if (h_out != nullptr && h_out != INVALID_HANDLE_VALUE) {
         si.dwFlags |= STARTF_USESTDHANDLES;
         si.hStdInput = ::GetStdHandle(STD_INPUT_HANDLE);
@@ -150,7 +164,10 @@ int WINAPI wWinMain(
 
     if (!created) {
         const DWORD err = ::GetLastError();
-        if (!isHeadlessFlagPresent(raw_args)) {
+        if (attached_parent_console) {
+            ::FreeConsole();
+        }
+        if (!headless) {
             const std::wstring msg =
                 L"Failed to launch runtime\\ReplaylarkCore.exe (Win32 error " +
                 std::to_wstring(err) + L").";
@@ -163,6 +180,10 @@ int WINAPI wWinMain(
     UniqueHandle thread_handle(pi.hThread);
 
     ::WaitForSingleObject(proc_handle.get(), INFINITE);
+
+    if (attached_parent_console) {
+        ::FreeConsole();
+    }
 
     DWORD exit_code = 0;
     if (!::GetExitCodeProcess(proc_handle.get(), &exit_code)) {

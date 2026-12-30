@@ -39,7 +39,11 @@
     "tagging": "タギングスタジオ",
     "editor": "映像編集・テレストレーション",
     "board2d": "2D 戦術ボード",
-    "report": "PDF レポートスタジオ"
+    "report": "PDF レポートスタジオ",
+    "tab_tagging": "タギング",
+    "tab_editor": "エディタ",
+    "tab_tactics": "戦術ボード",
+    "tab_report": "レポート"
   },
   "toolbar": {
     "play_pause": "再生 / 一時停止",
@@ -79,7 +83,15 @@
       "nav_03": "03 映像・ハードウェア",
       "nav_04": "04 ビジョン・トラッキング",
       "nav_05": "05 ショートカット・ボード",
-      "nav_06": "06 保存先・デュアル画面"
+      "nav_06": "06 保存先・デュアル画面",
+      "nav_07": "07 診断情報",
+      "appearance": "外観",
+      "language": "言語",
+      "hardware": "ハードウェア",
+      "tracking": "トラッキング",
+      "shortcuts": "ショートカット",
+      "storage": "ストレージ",
+      "diagnostics": "診断"
     },
     "general": {
       "ui_language": "UI 言語",
@@ -153,6 +165,19 @@
       "storage_mode": "保存モード",
       "open_logs": "ログフォルダを開く",
       "reset_defaults": "初期設定に戻す"
+    },
+    "diagnostics": {
+      "title": "ランタイム診断",
+      "fps": "フレームレート",
+      "hardware_tier": "ハードウェア階層",
+      "gpu_name": "グラフィックアダプタ",
+      "vram": "専用 VRAM",
+      "system_ram": "システム RAM",
+      "process_ram": "プロセスメモリ",
+      "active_decoder": "使用中のデコーダ",
+      "runtime_mode": "ストレージモード",
+      "portable": "ポータブル",
+      "appdata": "AppData"
     }
   },
   "tagging": {
@@ -214,7 +239,7 @@
     "notes_label": "戦術メモ",
     "tags_label": "カスタムタグ (カンマ区切り)",
     "apply_meta": "メモを保存",
-    "send_to_editor": "選択項目を編集へ送る ->",
+    "send_to_editor": "選択項目をエディタへ送信",
     "sent_to_editor_toast": "クリップを映像編集へ送りました",
     "lineup_button": "スタメン",
     "lineup_title": "スタメン画像オーバーレイ",
@@ -454,8 +479,8 @@
     "easing_ease_in_out": "滑らか加減速",
     "reset_curve": "カーブ初期化",
     "selected_token": "選択中の選手",
-    "jersey_number": "背番号",
-    "player_label": "ラベル",
+    "jersey_number": "番号",
+    "player_label": "ポジション",
     "delete_token": "選手を削除",
     "annotation_props": "注釈",
     "annotation_color": "色",
@@ -465,7 +490,7 @@
     "delete_annotation": "注釈を削除",
     "step_caption": "戦術キャプション",
     "caption_hint": "例: ビルドアップからミドルブロックを越えファイナルサードへ...",
-    "add_step": "+ ステップ追加",
+    "add_step": "ステップを追加",
     "duplicate_step": "ステップ複製",
     "delete_step": "ステップ削除",
     "play": "再生",
@@ -495,7 +520,7 @@
     "notes_label": "アナリスト所見",
     "scan_clip_qr": "クリップ QR",
     "page_label": "ページ",
-    "footer_brand": "replaylark - 飛び立つ再生ボタン。",
+    "footer_brand": "replaylark",
     "offline_placeholder": "元動画オフライン - プレビュー不可",
     "builder_title": "レポート構成",
     "cover_section": "表紙・試合情報",
@@ -553,5 +578,21 @@
     "ready": "準備完了",
     "error": "エラー",
     "warning": "警告"
+  },
+  "viewport": {
+    "empty_title": "試合動画がまだありません",
+    "empty_hint": "動画をインポートしてシーンのタグ付けを開始します。",
+    "empty_hint_tagging": "動画をインポートしてシーンのタグ付けを開始します。",
+    "empty_hint_editor": "動画をインポートするか、タギングスタジオからクリップを送信してください。"
+  },
+  "transport": {
+    "play": "再生",
+    "pause": "一時停止",
+    "step_back": "前のフレーム",
+    "step_forward": "次のフレーム",
+    "jump_back_5s": "5秒戻る",
+    "jump_forward_5s": "5秒進む",
+    "audio": "音声",
+    "muted": "ミュート"
   }
 }

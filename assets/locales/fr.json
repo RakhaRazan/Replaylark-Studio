@@ -39,7 +39,11 @@
     "tagging": "Studio de Séquençage",
     "editor": "Montage Vidéo & Télestration",
     "board2d": "Tableau Tactique 2D",
-    "report": "Studio Rapports PDF"
+    "report": "Studio Rapports PDF",
+    "tab_tagging": "Marquage",
+    "tab_editor": "Éditeur",
+    "tab_tactics": "Tactique",
+    "tab_report": "Rapport"
   },
   "toolbar": {
     "play_pause": "Lecture / Pause",
@@ -79,7 +83,15 @@
       "nav_03": "03 Vidéo et matériel",
       "nav_04": "04 Vision et suivi",
       "nav_05": "05 Raccourcis et grilles",
-      "nav_06": "06 Stockage et double écran"
+      "nav_06": "06 Stockage et double écran",
+      "nav_07": "07 Diagnostic",
+      "appearance": "Apparence",
+      "language": "Langue",
+      "hardware": "Matériel",
+      "tracking": "Suivi",
+      "shortcuts": "Raccourcis",
+      "storage": "Stockage",
+      "diagnostics": "Diagnostic"
     },
     "general": {
       "ui_language": "Langue de l'interface",
@@ -153,6 +165,19 @@
       "storage_mode": "Mode de stockage",
       "open_logs": "Ouvrir le dossier journaux",
       "reset_defaults": "Rétablir par défaut"
+    },
+    "diagnostics": {
+      "title": "Diagnostic exécution",
+      "fps": "Images par seconde",
+      "hardware_tier": "Niveau matériel",
+      "gpu_name": "Carte graphique",
+      "vram": "VRAM dédiée",
+      "system_ram": "RAM système",
+      "process_ram": "Mémoire processus",
+      "active_decoder": "Décodeur actif",
+      "runtime_mode": "Mode de stockage",
+      "portable": "Portable",
+      "appdata": "AppData"
     }
   },
   "tagging": {
@@ -214,7 +239,7 @@
     "notes_label": "Notes tactiques",
     "tags_label": "Descripteurs (séparés par des virgules)",
     "apply_meta": "Enregistrer notes",
-    "send_to_editor": "Envoyer au Montage ->",
+    "send_to_editor": "Envoyer la sélection",
     "sent_to_editor_toast": "Séquences envoyées au Montage Vidéo",
     "lineup_button": "Compo",
     "lineup_title": "Incrustation Composition d'équipe",
@@ -454,8 +479,8 @@
     "easing_ease_in_out": "Doux entrée/sortie",
     "reset_curve": "Réinitialiser courbe",
     "selected_token": "Pion sélectionné",
-    "jersey_number": "N° maillot",
-    "player_label": "Nom",
+    "jersey_number": "Numéro",
+    "player_label": "Poste",
     "delete_token": "Supprimer pion",
     "annotation_props": "Annotation",
     "annotation_color": "Couleur",
@@ -465,7 +490,7 @@
     "delete_annotation": "Supprimer annotation",
     "step_caption": "Légende tactique",
     "caption_hint": "Ex. : Construction face au bloc médian vers le dernier tiers...",
-    "add_step": "+ Ajouter étape",
+    "add_step": "Ajouter étape",
     "duplicate_step": "Dupliquer étape",
     "delete_step": "Supprimer étape",
     "play": "Lire",
@@ -495,7 +520,7 @@
     "notes_label": "Notes de l'analyste",
     "scan_clip_qr": "Scanner le clip",
     "page_label": "Page",
-    "footer_brand": "replaylark - Un bouton lecture qui prend son envol.",
+    "footer_brand": "replaylark",
     "offline_placeholder": "Source vidéo hors ligne - aperçu indisponible",
     "builder_title": "Générateur de rapport",
     "cover_section": "Couverture et infos du match",
@@ -553,5 +578,21 @@
     "ready": "Prêt",
     "error": "Erreur",
     "warning": "Avertissement"
+  },
+  "viewport": {
+    "empty_title": "Aucune vidéo de match",
+    "empty_hint": "Importez une vidéo pour commencer à marquer des moments.",
+    "empty_hint_tagging": "Importez une vidéo pour commencer à marquer des moments.",
+    "empty_hint_editor": "Importez une vidéo ou envoyez des clips depuis le Studio de Marquage."
+  },
+  "transport": {
+    "play": "Lecture",
+    "pause": "Pause",
+    "step_back": "Image précédente",
+    "step_forward": "Image suivante",
+    "jump_back_5s": "Reculer de 5 s",
+    "jump_forward_5s": "Avancer de 5 s",
+    "audio": "Audio",
+    "muted": "Muet"
   }
 }

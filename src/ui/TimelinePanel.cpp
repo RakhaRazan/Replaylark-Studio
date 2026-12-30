@@ -1,4 +1,5 @@
 #include "ui/TimelinePanel.hpp"
+#include "ui/IconsLucide.hpp"
 #include "core/PortablePaths.hpp"
 #include "timeline/TimeRemapper.hpp"
 #include "timeline/TimelineOperations.hpp"
@@ -52,7 +53,7 @@ ImVec4 stripFillColor(timeline::StripType type, const ThemePalette& pal) noexcep
             return blendColor(pal.card, pal.positive, 0.26f);
         case timeline::StripType::Text:
         case timeline::StripType::Image:
-            return blendColor(pal.card, pal.lark_pink, 0.28f);
+            return blendColor(pal.card, pal.accent, 0.28f);
         case timeline::StripType::Audio:
             return blendColor(pal.card, pal.positive, 0.18f);
         case timeline::StripType::VoiceOver:
@@ -121,6 +122,7 @@ void TimelinePanel::renderActionBar(
     const TimelinePanelCallbacks& callbacks
 ) {
     const ThemePalette& pal = theme.palette();
+    const UiMetrics& m = theme.metrics();
     timeline::TimelineOperations ops(sequence, command_stack, project_db);
 
     const auto selected_or_under_playhead = [&]() -> std::string {
@@ -135,12 +137,17 @@ void TimelinePanel::renderActionBar(
         return {};
     };
 
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(7.0f, 3.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f, 4.0f));
+    const float row_y = ImGui::GetCursorPosY();
+    const float bar_h = m.control_h;
+    const float btn_h = m.control_h_sm;
+    const float btn_y = row_y + (bar_h - btn_h) * 0.5f;
+
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(m.sp_4, m.sp_4));
 
     // Split (S)
-    const std::string split_lbl = i18n.tr("timeline.split") + "##tl_split";
-    if (ImGui::Button(split_lbl.c_str())) {
+    ImGui::SetCursorPosY(btn_y);
+    const std::string split_lbl = std::string(icons::kScissors) + "  " + i18n.tr("timeline.split") + "##tl_split";
+    if (Ui::CompactButton(split_lbl.c_str(), theme)) {
         const std::string target_id = selected_or_under_playhead();
         if (!target_id.empty()) {
             const auto res = ops.splitStripAt(target_id, playhead_ms_);
@@ -152,7 +159,8 @@ void TimelinePanel::renderActionBar(
         }
     }
 
-    ImGui::SameLine();
+    ImGui::SameLine(0.0f, m.sp_4);
+    ImGui::SetCursorPosY(btn_y);
 
     // Add Stop-Frame + quick duration selector
     const TimecodeMs hold_ms = (stop_frame_preset_idx_ == 0) ? 500
@@ -160,8 +168,8 @@ void TimelinePanel::renderActionBar(
         : (stop_frame_preset_idx_ == 2) ? 2000
         : static_cast<TimecodeMs>(std::llround(std::clamp(custom_stop_frame_sec_, 0.5f, 10.0f) * 1000.0f));
 
-    const std::string sf_lbl = i18n.tr("timeline.add_stop_frame") + "##tl_add_sf";
-    if (ImGui::Button(sf_lbl.c_str())) {
+    const std::string sf_lbl = std::string(icons::kCirclePause) + "  " + i18n.tr("timeline.add_stop_frame") + "##tl_add_sf";
+    if (Ui::CompactButton(sf_lbl.c_str(), theme)) {
         const std::string target_id = selected_or_under_playhead();
         if (!target_id.empty()) {
             const auto res = ops.addStopFrame(target_id, playhead_ms_, hold_ms);
@@ -171,19 +179,22 @@ void TimelinePanel::renderActionBar(
         }
     }
 
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(74.0f);
+    ImGui::SameLine(0.0f, m.sp_4);
+    ImGui::SetCursorPosY(row_y + (bar_h - ImGui::GetFrameHeight()) * 0.5f);
+    ImGui::SetNextItemWidth(68.0f);
     const char* sf_items[] = { "0.5s", "1.0s", "2.0s", "Custom" };
     ImGui::Combo("##tl_sf_dur", &stop_frame_preset_idx_, sf_items, 4);
     if (stop_frame_preset_idx_ == 3) {
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(56.0f);
+        ImGui::SameLine(0.0f, m.sp_4);
+        ImGui::SetCursorPosY(row_y + (bar_h - ImGui::GetFrameHeight()) * 0.5f);
+        ImGui::SetNextItemWidth(54.0f);
         ImGui::DragFloat("##tl_sf_custom", &custom_stop_frame_sec_, 0.1f, 0.5f, 10.0f, "%.1fs");
     }
 
-    ImGui::SameLine();
-    const std::string dup_lbl = i18n.tr("timeline.duplicate_cut") + "##tl_dup";
-    if (ImGui::Button(dup_lbl.c_str())) {
+    ImGui::SameLine(0.0f, m.sp_4);
+    ImGui::SetCursorPosY(btn_y);
+    const std::string dup_lbl = std::string(icons::kCopy) + "  " + i18n.tr("timeline.duplicate_cut") + "##tl_dup";
+    if (Ui::CompactButton(dup_lbl.c_str(), theme)) {
         const std::string target_id = selected_or_under_playhead();
         if (!target_id.empty()) {
             const auto res = ops.duplicateStrip(target_id);
@@ -193,21 +204,24 @@ void TimelinePanel::renderActionBar(
         }
     }
 
-    ImGui::SameLine();
-    const std::string gap_lbl = i18n.tr("timeline.remove_gaps") + "##tl_gaps";
-    if (ImGui::Button(gap_lbl.c_str())) {
+    ImGui::SameLine(0.0f, m.sp_4);
+    ImGui::SetCursorPosY(btn_y);
+    const std::string gap_lbl = std::string(icons::kMinimize2) + "  " + i18n.tr("timeline.remove_gaps") + "##tl_gaps";
+    if (Ui::CompactButton(gap_lbl.c_str(), theme)) {
         (void)ops.removeGapsBetweenStrips(timeline::kTrackVideo, true);
     }
 
-    ImGui::SameLine();
-    const std::string tc_lbl = i18n.tr("timeline.add_title_card") + "##tl_tc";
-    if (ImGui::Button(tc_lbl.c_str())) {
+    ImGui::SameLine(0.0f, m.sp_4);
+    ImGui::SetCursorPosY(btn_y);
+    const std::string tc_lbl = std::string(icons::kType) + "  " + i18n.tr("timeline.add_title_card") + "##tl_tc";
+    if (Ui::CompactButton(tc_lbl.c_str(), theme)) {
         openTitleCardModal();
     }
 
-    ImGui::SameLine();
-    const std::string music_lbl = i18n.tr("timeline.add_music") + "##tl_music";
-    if (ImGui::Button(music_lbl.c_str())) {
+    ImGui::SameLine(0.0f, m.sp_4);
+    ImGui::SetCursorPosY(btn_y);
+    const std::string music_lbl = std::string(icons::kMusic) + "  " + i18n.tr("timeline.add_music") + "##tl_music";
+    if (Ui::CompactButton(music_lbl.c_str(), theme)) {
         const auto audio_path = showFilePickerDialog(
             L"Audio Files (*.wav;*.mp3;*.aac;*.m4a;*.flac)\0*.wav;*.mp3;*.aac;*.m4a;*.flac\0All Files\0*.*\0",
             L"Select Background Music"
@@ -238,16 +252,19 @@ void TimelinePanel::renderActionBar(
         }
     }
 
-    ImGui::SameLine();
+    ImGui::SameLine(0.0f, m.sp_4);
+    ImGui::SetCursorPosY(btn_y);
     // Voice-Over Recorder button + live pulsing indicator & peak meter
     const bool recording = vo_recorder_.isRecording();
     if (recording) {
-        ImGui::PushStyleColor(ImGuiCol_Button, pal.negative);
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, withAlpha(pal.negative, 0.85f));
+        ImGui::PushStyleColor(ImGuiCol_Button, pal.semantic_negative);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, withAlpha(pal.semantic_negative, 0.85f));
         ImGui::PushStyleColor(ImGuiCol_Text, pal.accent_text);
     }
-    const std::string vo_lbl = (recording ? i18n.tr("timeline.stop_vo") : i18n.tr("timeline.record_vo")) + "##tl_vo";
-    if (ImGui::Button(vo_lbl.c_str())) {
+    const std::string vo_lbl =
+        std::string(icons::kMic) + "  " +
+        (recording ? i18n.tr("timeline.stop_vo") : i18n.tr("timeline.record_vo")) + "##tl_vo";
+    if (Ui::CompactButton(vo_lbl.c_str(), theme)) {
         if (!recording) {
             const std::filesystem::path target_dir = project_dir.empty()
                 ? std::filesystem::temp_directory_path()
@@ -293,58 +310,64 @@ void TimelinePanel::renderActionBar(
     }
     if (recording) {
         ImGui::PopStyleColor(3);
-        ImGui::SameLine();
+        ImGui::SameLine(0.0f, m.sp_4);
         const float pulse = 0.5f + 0.5f * std::sin(static_cast<float>(ImGui::GetTime()) * 6.0f);
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const ImVec2 p = ImGui::GetCursorScreenPos();
         dl->AddCircleFilled(
-            ImVec2(p.x + 5.0f, p.y + 10.0f),
+            ImVec2(p.x + 5.0f, p.y + btn_h * 0.5f),
             4.5f,
-            ThemePalette::toU32(withAlpha(pal.negative, 0.45f + 0.55f * pulse))
+            ThemePalette::toU32(withAlpha(pal.semantic_negative, 0.45f + 0.55f * pulse))
         );
-        ImGui::Dummy(ImVec2(12.0f, 18.0f));
-        ImGui::SameLine();
-        ImGui::PushStyleColor(ImGuiCol_PlotHistogram, pal.positive);
+        ImGui::Dummy(ImVec2(12.0f, btn_h));
+        ImGui::SameLine(0.0f, m.sp_4);
+        ImGui::PushStyleColor(ImGuiCol_PlotHistogram, pal.semantic_positive);
         ImGui::ProgressBar(vo_recorder_.peakLevel(), ImVec2(54.0f, 16.0f), "");
         ImGui::PopStyleColor();
-        ImGui::SameLine();
-        if (theme.fontMono() != nullptr) ImGui::PushFont(theme.fontMono());
+        ImGui::SameLine(0.0f, m.sp_4);
         ImGui::TextUnformatted(formatTimecodeShort(vo_recorder_.recordedDurationMs()).c_str());
-        if (theme.fontMono() != nullptr) ImGui::PopFont();
     }
 
-    // Right-aligned zoom slider, tabular-mono playhead readout, and primary accent Render Video button.
-    const std::string render_lbl = i18n.tr("timeline.render_video") + "##tl_render_btn";
-    const float render_btn_w = ImGui::CalcTextSize(i18n.tr("timeline.render_video").c_str()).x + 22.0f;
-    const float right_group_w = 88.0f + 74.0f + render_btn_w + 24.0f;
-    const float avail_x = ImGui::GetContentRegionAvail().x;
-    if (avail_x > right_group_w) {
-        ImGui::SameLine(ImGui::GetCursorPosX() + (avail_x - right_group_w));
-    } else {
-        ImGui::SameLine();
-    }
+    // Right-aligned zoom slider + beside-track readout + tabular timecode + 32 px solid accent Render Video CTA
+    const std::string render_txt = std::string(icons::kVideo) + "  " + i18n.tr("timeline.render_video");
+    const float render_btn_w = ImGui::CalcTextSize(render_txt.c_str()).x + m.sp_24;
+    char zoom_buf[24] = {};
+    std::snprintf(zoom_buf, sizeof(zoom_buf), "%.0fpx/s", pixels_per_sec_);
+    const std::string tc_str = formatTimecodeShort(playhead_ms_);
 
-    ImGui::SetNextItemWidth(76.0f);
-    ImGui::SliderFloat("##tl_zoom", &pixels_per_sec_, 12.0f, 220.0f, "%.0fpx/s");
+    ImGui::PushFont(theme.fontCaption());
+    const float zoom_readout_w = ImGui::CalcTextSize("220px/s").x;
+    ImGui::PopFont();
+    const float tc_readout_w = ImGui::CalcTextSize(tc_str.c_str()).x;
+    const float zoom_slider_w = 76.0f;
+    const float right_group_w =
+        zoom_slider_w + m.sp_8 + zoom_readout_w + m.sp_12 + tc_readout_w + m.sp_12 + render_btn_w;
+    const float content_max_x = ImGui::GetWindowContentRegionMax().x;
+    const float target_right_x = std::max(ImGui::GetCursorPosX() + m.sp_8, content_max_x - right_group_w);
 
-    ImGui::SameLine();
-    if (theme.fontMono() != nullptr) ImGui::PushFont(theme.fontMono());
-    ImGui::TextColored(pal.ink, "%s", formatTimecodeShort(playhead_ms_).c_str());
-    if (theme.fontMono() != nullptr) ImGui::PopFont();
+    ImGui::SetCursorPos(ImVec2(target_right_x, row_y + (bar_h - ImGui::GetFrameHeight()) * 0.5f));
+    ImGui::SetNextItemWidth(zoom_slider_w);
+    ImGui::SliderFloat("##tl_zoom", &pixels_per_sec_, 12.0f, 220.0f, "");
 
-    ImGui::SameLine();
-    ImGui::PushStyleColor(ImGuiCol_Button, pal.accent);
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal.accent_hover);
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, pal.accent_active);
-    ImGui::PushStyleColor(ImGuiCol_Text, pal.accent_text);
-    if (ImGui::Button(render_lbl.c_str())) {
+    float rx = target_right_x + zoom_slider_w + m.sp_8;
+    ImGui::PushFont(theme.fontCaption());
+    ImGui::SetCursorPos(ImVec2(rx, row_y + (bar_h - ImGui::GetTextLineHeight()) * 0.5f));
+    ImGui::TextColored(pal.text_secondary, "%s", zoom_buf);
+    ImGui::PopFont();
+
+    rx += zoom_readout_w + m.sp_12;
+    ImGui::SetCursorPos(ImVec2(rx, row_y + (bar_h - ImGui::GetTextLineHeight()) * 0.5f));
+    ImGui::TextColored(pal.text_primary, "%s", tc_str.c_str());
+
+    rx += tc_readout_w + m.sp_12;
+    ImGui::SetCursorPos(ImVec2(rx, row_y));
+    if (Ui::PrimaryButton((render_txt + "##tl_render_btn").c_str(), theme, render_btn_w, bar_h)) {
         if (callbacks.on_open_render_dialog) {
             callbacks.on_open_render_dialog();
         }
     }
-    ImGui::PopStyleColor(4);
 
-    ImGui::PopStyleVar(2);
+    ImGui::PopStyleVar();
 }
 
 void TimelinePanel::renderTitleCardModal(
@@ -424,7 +447,7 @@ void TimelinePanel::renderTitleCardModal(
         } else {
             ImGui::TextUnformatted(PortablePaths::wideToUtf8(tc_logo_path_.filename().wstring()).c_str());
             ImGui::SameLine();
-            if (ImGui::SmallButton("X##tc_logo_clear")) {
+            if (Ui::IconButton((std::string(icons::kX) + "##tc_logo_clear").c_str(), theme, 22.0f)) {
                 tc_logo_path_.clear();
             }
         }
@@ -538,15 +561,26 @@ void TimelinePanel::render(
         return;
     }
 
-    constexpr float kHeaderW = 104.0f;
-    constexpr float kRulerH = 22.0f;
-    const float lane_h = std::max(18.0f, (avail.y - kRulerH - 4.0f) / static_cast<float>(timeline::kTrackCount));
+    const UiMetrics& tm = theme.metrics();
+    const float kHeaderW = 112.0f;
+    const float kRulerH = 22.0f;
+    // Lock each track lane height to exactly 28 px (DPI-scaled) inside a scrollable track canvas.
+    const float lane_h = tm.control_h_sm;
+    const float canvas_h = kRulerH + lane_h * static_cast<float>(timeline::kTrackCount);
+
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::BeginChild("##tl_tracks_scroll", ImVec2(avail.x, avail.y), ImGuiChildFlags_None);
+    const ImVec2 scroll_avail = ImGui::GetContentRegionAvail();
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     const float track_area_x = origin.x + kHeaderW;
-    const float track_area_w = std::max(60.0f, avail.x - kHeaderW);
+    const float track_area_w = std::max(60.0f, scroll_avail.x - kHeaderW);
 
-    // Interactive invisible canvas covering ruler + tracks.
-    ImGui::InvisibleButton("##tl_canvas_interact", avail, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+    // Interactive invisible canvas covering ruler + all 28 px tracks.
+    ImGui::InvisibleButton(
+        "##tl_canvas_interact",
+        ImVec2(scroll_avail.x, std::max(scroll_avail.y, canvas_h)),
+        ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight
+    );
     const bool hovered = ImGui::IsItemHovered();
     const ImVec2 mouse = ImGui::GetIO().MousePos;
 
@@ -569,14 +603,16 @@ void TimelinePanel::render(
     };
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->PushClipRect(origin, ImVec2(origin.x + avail.x, origin.y + avail.y), true);
+    const float draw_w = scroll_avail.x;
+    const float draw_h = std::max(scroll_avail.y, canvas_h);
+    dl->PushClipRect(origin, ImVec2(origin.x + draw_w, origin.y + draw_h), true);
 
     // Ruler background & tick marks.
-    dl->AddRectFilled(origin, ImVec2(origin.x + avail.x, origin.y + kRulerH), ThemePalette::toU32(pal.panel));
+    dl->AddRectFilled(origin, ImVec2(origin.x + draw_w, origin.y + kRulerH), ThemePalette::toU32(pal.bg_panel));
     dl->AddLine(
         ImVec2(origin.x, origin.y + kRulerH),
-        ImVec2(origin.x + avail.x, origin.y + kRulerH),
-        ThemePalette::toU32(pal.hairline)
+        ImVec2(origin.x + draw_w, origin.y + kRulerH),
+        ThemePalette::toU32(pal.border)
     );
 
     const TimecodeMs visible_start_ms = xToMs(track_area_x);
@@ -585,48 +621,56 @@ void TimelinePanel::render(
         : (pixels_per_sec_ >= 32.0f) ? 2000 : 5000;
     const TimecodeMs first_tick = (visible_start_ms / step_ms) * step_ms;
 
+    ImGui::PushFont(theme.fontCaption());
     for (TimecodeMs t = first_tick; t <= visible_end_ms + step_ms; t += step_ms) {
         const float tx = msToX(t);
-        if (tx < track_area_x || tx > origin.x + avail.x) {
+        if (tx < track_area_x || tx > origin.x + draw_w) {
             continue;
         }
         dl->AddLine(
-            ImVec2(tx, origin.y + kRulerH - 7.0f),
+            ImVec2(tx, origin.y + kRulerH - 6.0f),
             ImVec2(tx, origin.y + kRulerH),
-            ThemePalette::toU32(pal.muted)
+            ThemePalette::toU32(pal.text_secondary)
         );
         const std::string lbl = formatTimecodeShort(t);
-        dl->AddText(ImVec2(tx + 3.0f, origin.y + 3.0f), ThemePalette::toU32(pal.muted), lbl.c_str());
+        dl->AddText(ImVec2(tx + 3.0f, origin.y + (kRulerH - ImGui::GetTextLineHeight()) * 0.5f),
+                    ThemePalette::toU32(pal.text_secondary), lbl.c_str());
     }
+    ImGui::PopFont();
 
-    // Track lane backgrounds & headers.
+    // Track lane backgrounds & vertically centered 28 px track headers.
+    const float label_h = ImGui::GetTextLineHeight();
     for (int track = 0; track < timeline::kTrackCount; ++track) {
         const float y0 = origin.y + kRulerH + static_cast<float>(track) * lane_h;
         const float y1 = y0 + lane_h;
-        const ImVec4 row_bg = (track % 2 == 0) ? pal.canvas : pal.panel;
-        dl->AddRectFilled(ImVec2(track_area_x, y0), ImVec2(origin.x + avail.x, y1), ThemePalette::toU32(row_bg));
-        dl->AddRectFilled(ImVec2(origin.x, y0), ImVec2(track_area_x, y1), ThemePalette::toU32(pal.panel));
-        dl->AddLine(ImVec2(origin.x, y1), ImVec2(origin.x + avail.x, y1), ThemePalette::toU32(pal.hairline));
+        const ImVec4 row_bg = (track % 2 == 0) ? pal.bg_app : pal.bg_panel;
+        dl->AddRectFilled(ImVec2(track_area_x, y0), ImVec2(origin.x + draw_w, y1), ThemePalette::toU32(row_bg));
+        dl->AddRectFilled(ImVec2(origin.x, y0), ImVec2(track_area_x, y1), ThemePalette::toU32(pal.bg_panel));
+        dl->AddLine(ImVec2(origin.x, y1), ImVec2(origin.x + draw_w, y1), ThemePalette::toU32(pal.border));
 
         const std::string tr_name = i18n.tr(trackLabelKey(track));
         dl->AddText(
-            ImVec2(origin.x + 8.0f, y0 + std::max(2.0f, (lane_h - 14.0f) * 0.5f)),
-            ThemePalette::toU32(pal.muted),
+            ImVec2(origin.x + tm.sp_8, y0 + (lane_h - label_h) * 0.5f),
+            ThemePalette::toU32(pal.text_secondary),
             tr_name.c_str()
         );
     }
     dl->AddLine(
         ImVec2(track_area_x, origin.y),
-        ImVec2(track_area_x, origin.y + avail.y),
-        ThemePalette::toU32(pal.hairline)
+        ImVec2(track_area_x, origin.y + draw_h),
+        ThemePalette::toU32(pal.border)
     );
 
-    // Empty hint if sequence has no strips yet.
+    // Center empty timeline hint both horizontally and vertically inside visible track area.
     if (sequence.strips().empty()) {
         const std::string hint = i18n.tr("timeline.empty_hint");
+        const ImVec2 hsz = ImGui::CalcTextSize(hint.c_str());
+        const float vis_tracks_h = std::max(lane_h, std::min(scroll_avail.y, canvas_h) - kRulerH);
+        const float hx = track_area_x + std::max(tm.sp_12, (track_area_w - hsz.x) * 0.5f);
+        const float hy = origin.y + kRulerH + std::max(tm.sp_8, (vis_tracks_h - hsz.y) * 0.5f);
         dl->AddText(
-            ImVec2(track_area_x + 14.0f, origin.y + kRulerH + 10.0f),
-            ThemePalette::toU32(pal.muted),
+            ImVec2(hx, hy),
+            ThemePalette::toU32(pal.text_secondary),
             hint.c_str()
         );
     }
@@ -659,7 +703,7 @@ void TimelinePanel::render(
 
         // Visual diagonal pause stripes on Stop-Frame segments.
         if (strip.type == timeline::StripType::StopFrame) {
-            const ImU32 stripe_col = ThemePalette::toU32(withAlpha(pal.lark_pink, 0.55f));
+            const ImU32 stripe_col = ThemePalette::toU32(withAlpha(pal.semantic_transition, 0.55f));
             for (float sx = cx0; sx < cx1; sx += 10.0f) {
                 dl->AddLine(
                     ImVec2(sx, y1),
@@ -790,7 +834,7 @@ void TimelinePanel::render(
 
     // Draw accent-colored vertical playhead line across all tracks.
     const float ph_x = msToX(playhead_ms_);
-    if (ph_x >= track_area_x && ph_x <= origin.x + avail.x) {
+    if (ph_x >= track_area_x && ph_x <= origin.x + draw_w) {
         dl->AddTriangleFilled(
             ImVec2(ph_x - 5.0f, origin.y + 2.0f),
             ImVec2(ph_x + 5.0f, origin.y + 2.0f),
@@ -799,7 +843,7 @@ void TimelinePanel::render(
         );
         dl->AddLine(
             ImVec2(ph_x, origin.y + 10.0f),
-            ImVec2(ph_x, origin.y + avail.y),
+            ImVec2(ph_x, origin.y + draw_h),
             ThemePalette::toU32(pal.accent),
             2.0f
         );
@@ -868,6 +912,9 @@ void TimelinePanel::render(
         }
         ImGui::EndPopup();
     }
+
+    ImGui::EndChild();
+    ImGui::PopStyleVar();
 
     renderTitleCardModal(sequence, command_stack, project_db, theme, i18n, callbacks);
 }

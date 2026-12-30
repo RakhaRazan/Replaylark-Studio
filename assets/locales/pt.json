@@ -39,7 +39,11 @@
     "tagging": "Estúdio de Marcação",
     "editor": "Editor de Vídeo & Telestração",
     "board2d": "Prancheta Tática 2D",
-    "report": "Estúdio de Relatórios PDF"
+    "report": "Estúdio de Relatórios PDF",
+    "tab_tagging": "Marcação",
+    "tab_editor": "Editor",
+    "tab_tactics": "Tática",
+    "tab_report": "Relatório"
   },
   "toolbar": {
     "play_pause": "Reproduzir / Pausar",
@@ -79,7 +83,15 @@
       "nav_03": "03 Vídeo e hardware",
       "nav_04": "04 Visão e rastreamento",
       "nav_05": "05 Atalhos e painéis",
-      "nav_06": "06 Armazenamento e tela"
+      "nav_06": "06 Armazenamento e tela",
+      "nav_07": "07 Diagnóstico",
+      "appearance": "Aparência",
+      "language": "Idioma",
+      "hardware": "Hardware",
+      "tracking": "Rastreamento",
+      "shortcuts": "Atalhos",
+      "storage": "Armazenamento",
+      "diagnostics": "Diagnóstico"
     },
     "general": {
       "ui_language": "Idioma da interface",
@@ -153,6 +165,19 @@
       "storage_mode": "Modo de armazenamento",
       "open_logs": "Abrir pasta de logs",
       "reset_defaults": "Restaurar padrões"
+    },
+    "diagnostics": {
+      "title": "Diagnóstico de execução",
+      "fps": "Taxa de quadros",
+      "hardware_tier": "Nível de hardware",
+      "gpu_name": "Adaptador gráfico",
+      "vram": "VRAM dedicada",
+      "system_ram": "RAM do sistema",
+      "process_ram": "Memória do processo",
+      "active_decoder": "Decodificador ativo",
+      "runtime_mode": "Modo de armazenamento",
+      "portable": "Portátil",
+      "appdata": "AppData"
     }
   },
   "tagging": {
@@ -214,7 +239,7 @@
     "notes_label": "Notas táticas",
     "tags_label": "Tags personalizadas (separadas por vírgula)",
     "apply_meta": "Salvar notas",
-    "send_to_editor": "Enviar selecionados ao Editor ->",
+    "send_to_editor": "Enviar seleção ao editor",
     "sent_to_editor_toast": "Clipes enviados ao Editor de Vídeo",
     "lineup_button": "Escalação",
     "lineup_title": "Overlay de Escalação",
@@ -454,8 +479,8 @@
     "easing_ease_in_out": "Suave In/Out",
     "reset_curve": "Redefinir curva",
     "selected_token": "Peça selecionada",
-    "jersey_number": "Camisa nº",
-    "player_label": "Rótulo",
+    "jersey_number": "Número",
+    "player_label": "Posição",
     "delete_token": "Excluir peça",
     "annotation_props": "Anotação",
     "annotation_color": "Cor",
@@ -465,7 +490,7 @@
     "delete_annotation": "Excluir anotação",
     "step_caption": "Legenda tática",
     "caption_hint": "Ex.: Construção contra bloco médio até o último terço...",
-    "add_step": "+ Etapa",
+    "add_step": "Adicionar passo",
     "duplicate_step": "Duplicar etapa",
     "delete_step": "Excluir etapa",
     "play": "Reproduzir",
@@ -495,7 +520,7 @@
     "notes_label": "Notas do analista",
     "scan_clip_qr": "Escanear clipe",
     "page_label": "Página",
-    "footer_brand": "replaylark - Um botão de reproduzir que levanta voo.",
+    "footer_brand": "replaylark",
     "offline_placeholder": "Vídeo offline - prévia indisponível",
     "builder_title": "Montador de relatório",
     "cover_section": "Capa e dados do jogo",
@@ -553,5 +578,21 @@
     "ready": "Pronto",
     "error": "Erro",
     "warning": "Aviso"
+  },
+  "viewport": {
+    "empty_title": "Nenhum vídeo da partida ainda",
+    "empty_hint": "Importe um vídeo para começar a marcar momentos.",
+    "empty_hint_tagging": "Importe um vídeo para começar a marcar momentos.",
+    "empty_hint_editor": "Importe um vídeo ou envie clipes do Estúdio de Marcação."
+  },
+  "transport": {
+    "play": "Reproduzir",
+    "pause": "Pausar",
+    "step_back": "Quadro anterior",
+    "step_forward": "Próximo quadro",
+    "jump_back_5s": "Voltar 5 s",
+    "jump_forward_5s": "Avançar 5 s",
+    "audio": "Áudio",
+    "muted": "Mudo"
   }
 }

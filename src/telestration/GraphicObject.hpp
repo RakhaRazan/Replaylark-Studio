@@ -161,8 +161,6 @@ struct StyleProps {
 
         if (j.contains("fill_color") && j["fill_color"].is_string()) {
             fill_color = j["fill_color"].get<std::string>();
-        } else if (j.contains("dim_color") && j["dim_color"].is_string()) {
-            fill_color = j["dim_color"].get<std::string>();
         }
 
         if (j.contains("fill_enabled") && j["fill_enabled"].is_boolean()) {

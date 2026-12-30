@@ -156,6 +156,7 @@ target_link_libraries(ReplaylarkCoreLib PUBLIC
     nlohmann_json::nlohmann_json
     spdlog::spdlog
     unofficial::sqlite3::sqlite3
+    Freetype::Freetype
     ${FFMPEG_LIBRARIES}
     ${OpenCV_LIBS}
     ${HPDF_LIBRARY}
@@ -207,6 +208,8 @@ set_target_properties(Replaylark PROPERTIES
 # ---------------------------------------------------------------------------
 add_executable(ReplaylarkCore WIN32
     src/main.cpp
+    src/core/AnalystShowcase.cpp
+    src/core/SamplesSelfTest.cpp
     src/render/GlContextManager.cpp
     src/render/ShaderLibrary.cpp
     src/render/FrameCompositor.cpp

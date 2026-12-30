@@ -39,7 +39,11 @@
     "tagging": "Estudio de Etiquetado",
     "editor": "Editor de Vídeo y Telestración",
     "board2d": "Pizarra Táctica 2D",
-    "report": "Estudio de Informes PDF"
+    "report": "Estudio de Informes PDF",
+    "tab_tagging": "Etiquetado",
+    "tab_editor": "Editor",
+    "tab_tactics": "Táctica",
+    "tab_report": "Informe"
   },
   "toolbar": {
     "play_pause": "Reproducir / Pausar",
@@ -79,7 +83,15 @@
       "nav_03": "03 Vídeo y hardware",
       "nav_04": "04 Visión y seguimiento",
       "nav_05": "05 Atajos y botoneras",
-      "nav_06": "06 Almacenamiento y pantalla"
+      "nav_06": "06 Almacenamiento y pantalla",
+      "nav_07": "07 Diagnóstico",
+      "appearance": "Apariencia",
+      "language": "Idioma",
+      "hardware": "Hardware",
+      "tracking": "Seguimiento",
+      "shortcuts": "Atajos",
+      "storage": "Almacenamiento",
+      "diagnostics": "Diagnóstico"
     },
     "general": {
       "ui_language": "Idioma de la interfaz",
@@ -153,6 +165,19 @@
       "storage_mode": "Modo de almacenamiento",
       "open_logs": "Abrir carpeta de registros",
       "reset_defaults": "Restablecer valores"
+    },
+    "diagnostics": {
+      "title": "Diagnóstico de ejecución",
+      "fps": "Cuadros por segundo",
+      "hardware_tier": "Nivel de hardware",
+      "gpu_name": "Adaptador gráfico",
+      "vram": "VRAM dedicada",
+      "system_ram": "RAM del sistema",
+      "process_ram": "Memoria del proceso",
+      "active_decoder": "Decodificador activo",
+      "runtime_mode": "Modo de almacenamiento",
+      "portable": "Portátil",
+      "appdata": "AppData"
     }
   },
   "tagging": {
@@ -214,7 +239,7 @@
     "notes_label": "Notas tácticas",
     "tags_label": "Descriptores (separados por comas)",
     "apply_meta": "Guardar notas",
-    "send_to_editor": "Enviar selección al Editor ->",
+    "send_to_editor": "Enviar selección al editor",
     "sent_to_editor_toast": "Clips enviados al Editor de Vídeo",
     "lineup_button": "Alineación",
     "lineup_title": "Superposición de Once Inicial",
@@ -454,8 +479,8 @@
     "easing_ease_in_out": "Suave entrada/salida",
     "reset_curve": "Reiniciar curva",
     "selected_token": "Ficha seleccionada",
-    "jersey_number": "Dorsal",
-    "player_label": "Nombre",
+    "jersey_number": "Número",
+    "player_label": "Posición",
     "delete_token": "Eliminar ficha",
     "annotation_props": "Anotación",
     "annotation_color": "Color",
@@ -465,7 +490,7 @@
     "delete_annotation": "Eliminar anotación",
     "step_caption": "Descripción táctica",
     "caption_hint": "Ej.: Salida de balón hacia el tercio final ante bloque medio...",
-    "add_step": "+ Añadir paso",
+    "add_step": "Añadir paso",
     "duplicate_step": "Duplicar paso",
     "delete_step": "Eliminar paso",
     "play": "Reproducir",
@@ -495,7 +520,7 @@
     "notes_label": "Notas del analista",
     "scan_clip_qr": "Escanear clip",
     "page_label": "Página",
-    "footer_brand": "replaylark - Un botón de reproducción que emprende el vuelo.",
+    "footer_brand": "replaylark",
     "offline_placeholder": "Vídeo sin conexión - vista previa no disponible",
     "builder_title": "Constructor de informes",
     "cover_section": "Portada y datos del partido",
@@ -553,5 +578,21 @@
     "ready": "Listo",
     "error": "Error",
     "warning": "Aviso"
+  },
+  "viewport": {
+    "empty_title": "Aún no hay video del partido",
+    "empty_hint": "Importa un video para comenzar a etiquetar momentos.",
+    "empty_hint_tagging": "Importa un video para comenzar a etiquetar momentos.",
+    "empty_hint_editor": "Importa un video o envía clips desde Estudio de Etiquetado."
+  },
+  "transport": {
+    "play": "Reproducir",
+    "pause": "Pausar",
+    "step_back": "Fotograma anterior",
+    "step_forward": "Fotograma siguiente",
+    "jump_back_5s": "Retroceder 5 s",
+    "jump_forward_5s": "Avanzar 5 s",
+    "audio": "Audio",
+    "muted": "Silenciado"
   }
 }

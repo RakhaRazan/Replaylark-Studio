@@ -39,7 +39,11 @@
     "tagging": "Studio Tagging",
     "editor": "Editor Video & Telestrasi",
     "board2d": "Papan Taktik 2D",
-    "report": "Studio Laporan PDF"
+    "report": "Studio Laporan PDF",
+    "tab_tagging": "Tagging",
+    "tab_editor": "Editor",
+    "tab_tactics": "Taktik",
+    "tab_report": "Laporan"
   },
   "toolbar": {
     "play_pause": "Putar / Jeda",
@@ -79,7 +83,15 @@
       "nav_03": "03 Video & Perangkat Keras",
       "nav_04": "04 Visi & Pelacakan",
       "nav_05": "05 Pintasan & Papan",
-      "nav_06": "06 Penyimpanan & Layar Ganda"
+      "nav_06": "06 Penyimpanan & Layar Ganda",
+      "nav_07": "07 Diagnostik",
+      "appearance": "Tampilan",
+      "language": "Bahasa",
+      "hardware": "Perangkat Keras",
+      "tracking": "Pelacakan",
+      "shortcuts": "Pintasan",
+      "storage": "Penyimpanan",
+      "diagnostics": "Diagnostik"
     },
     "general": {
       "ui_language": "Bahasa Antarmuka",
@@ -153,6 +165,19 @@
       "storage_mode": "Mode Penyimpanan",
       "open_logs": "Buka Folder Log",
       "reset_defaults": "Kembalikan ke Default"
+    },
+    "diagnostics": {
+      "title": "Diagnostik Runtime",
+      "fps": "Laju Bingkai",
+      "hardware_tier": "Tingkat Perangkat Keras",
+      "gpu_name": "Adaptor Grafis",
+      "vram": "VRAM Terdedikasi",
+      "system_ram": "RAM Sistem",
+      "process_ram": "Memori Proses",
+      "active_decoder": "Dekoder Aktif",
+      "runtime_mode": "Mode Penyimpanan",
+      "portable": "Portabel",
+      "appdata": "AppData"
     }
   },
   "tagging": {
@@ -214,7 +239,7 @@
     "notes_label": "Catatan",
     "tags_label": "Tag Kustom (pisah koma)",
     "apply_meta": "Simpan Catatan",
-    "send_to_editor": "Kirim Pilihan ke Editor ->",
+    "send_to_editor": "Kirim Pilihan ke Editor",
     "sent_to_editor_toast": "Klip dikirim ke Editor Video",
     "lineup_button": "Susunan",
     "lineup_title": "Overlay Susunan Pemain",
@@ -454,8 +479,8 @@
     "easing_ease_in_out": "Ease In-Out",
     "reset_curve": "Reset Kurva",
     "selected_token": "Token Terpilih",
-    "jersey_number": "No. Punggung",
-    "player_label": "Label",
+    "jersey_number": "Nomor",
+    "player_label": "Posisi",
     "delete_token": "Hapus Token",
     "annotation_props": "Anotasi",
     "annotation_color": "Warna",
@@ -465,7 +490,7 @@
     "delete_annotation": "Hapus Anotasi",
     "step_caption": "Catatan Taktis",
     "caption_hint": "Jelaskan langkah taktis ini...",
-    "add_step": "+ Tambah Langkah",
+    "add_step": "Tambah Langkah",
     "duplicate_step": "Duplikasi Langkah",
     "delete_step": "Hapus Langkah",
     "play": "Putar",
@@ -495,7 +520,7 @@
     "notes_label": "Catatan Analis",
     "scan_clip_qr": "Pindai untuk Klip",
     "page_label": "Halaman",
-    "footer_brand": "replaylark - Tombol putar yang terbang bebas.",
+    "footer_brand": "replaylark",
     "offline_placeholder": "Sumber video luring - pratinjau frame tidak tersedia",
     "builder_title": "Penyusun Laporan",
     "cover_section": "Sampul & Info Pertandingan",
@@ -553,5 +578,21 @@
     "ready": "Siap",
     "error": "Kesalahan",
     "warning": "Peringatan"
+  },
+  "viewport": {
+    "empty_title": "Belum ada video pertandingan",
+    "empty_hint": "Impor video untuk mulai menandai momen.",
+    "empty_hint_tagging": "Impor video untuk mulai menandai momen.",
+    "empty_hint_editor": "Impor video atau kirim klip dari Tagging Studio."
+  },
+  "transport": {
+    "play": "Putar",
+    "pause": "Jeda",
+    "step_back": "Frame Sebelumnya",
+    "step_forward": "Frame Berikutnya",
+    "jump_back_5s": "Mundur 5 dtk",
+    "jump_forward_5s": "Maju 5 dtk",
+    "audio": "Audio",
+    "muted": "Bisu"
   }
 }

@@ -39,7 +39,11 @@
     "tagging": "Tagging Studio",
     "editor": "Video Editor & Telestration",
     "board2d": "2D Tactical Board",
-    "report": "PDF Report Studio"
+    "report": "PDF Report Studio",
+    "tab_tagging": "Tagging",
+    "tab_editor": "Editor",
+    "tab_tactics": "Tactics",
+    "tab_report": "Report"
   },
   "toolbar": {
     "play_pause": "Play / Pause",
@@ -79,7 +83,15 @@
       "nav_03": "03 Video & Hardware",
       "nav_04": "04 Vision & Tracking",
       "nav_05": "05 Shortcuts & Boards",
-      "nav_06": "06 Storage & Dual-Screen"
+      "nav_06": "06 Storage & Dual-Screen",
+      "nav_07": "07 Diagnostics",
+      "appearance": "Appearance",
+      "language": "Language",
+      "hardware": "Hardware",
+      "tracking": "Tracking",
+      "shortcuts": "Shortcuts",
+      "storage": "Storage",
+      "diagnostics": "Diagnostics"
     },
     "general": {
       "ui_language": "Interface Language",
@@ -153,6 +165,19 @@
       "storage_mode": "Storage Mode",
       "open_logs": "Open Logs Folder",
       "reset_defaults": "Reset to Defaults"
+    },
+    "diagnostics": {
+      "title": "Runtime Diagnostics",
+      "fps": "Frame Rate",
+      "hardware_tier": "Hardware Tier",
+      "gpu_name": "Graphics Adapter",
+      "vram": "Dedicated VRAM",
+      "system_ram": "System RAM",
+      "process_ram": "Process Memory",
+      "active_decoder": "Active Decoder",
+      "runtime_mode": "Storage Mode",
+      "portable": "Portable",
+      "appdata": "AppData"
     }
   },
   "tagging": {
@@ -214,7 +239,7 @@
     "notes_label": "Notes",
     "tags_label": "Custom Tags (comma-separated)",
     "apply_meta": "Save Notes",
-    "send_to_editor": "Send Selected to Editor ->",
+    "send_to_editor": "Send Selected to Editor",
     "sent_to_editor_toast": "Sent clips to Video Editor",
     "lineup_button": "Lineup",
     "lineup_title": "Pinned Lineup Overlay",
@@ -454,8 +479,8 @@
     "easing_ease_in_out": "Ease In-Out",
     "reset_curve": "Reset Curve",
     "selected_token": "Selected Token",
-    "jersey_number": "Jersey #",
-    "player_label": "Label",
+    "jersey_number": "Number",
+    "player_label": "Position",
     "delete_token": "Delete Token",
     "annotation_props": "Annotation",
     "annotation_color": "Color",
@@ -465,7 +490,7 @@
     "delete_annotation": "Delete Annotation",
     "step_caption": "Tactical Caption",
     "caption_hint": "Describe this tactical step...",
-    "add_step": "+ Add Step",
+    "add_step": "Add Step",
     "duplicate_step": "Duplicate Step",
     "delete_step": "Delete Step",
     "play": "Play",
@@ -495,7 +520,7 @@
     "notes_label": "Analyst Notes",
     "scan_clip_qr": "Scan for Clip",
     "page_label": "Page",
-    "footer_brand": "replaylark - A play button that takes flight.",
+    "footer_brand": "replaylark",
     "offline_placeholder": "Video source offline - frame preview unavailable",
     "builder_title": "Report Builder",
     "cover_section": "Cover & Match Info",
@@ -553,5 +578,21 @@
     "ready": "Ready",
     "error": "Error",
     "warning": "Warning"
+  },
+  "viewport": {
+    "empty_title": "No match video yet",
+    "empty_hint": "Import a video to start tagging moments.",
+    "empty_hint_tagging": "Import a video to start tagging moments.",
+    "empty_hint_editor": "Import a video or send clips from Tagging Studio."
+  },
+  "transport": {
+    "play": "Play",
+    "pause": "Pause",
+    "step_back": "Previous Frame",
+    "step_forward": "Next Frame",
+    "jump_back_5s": "Jump Back 5s",
+    "jump_forward_5s": "Jump Forward 5s",
+    "audio": "Audio",
+    "muted": "Muted"
   }
 }

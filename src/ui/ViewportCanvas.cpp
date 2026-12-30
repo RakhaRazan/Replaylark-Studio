@@ -1,4 +1,5 @@
 #include "ui/ViewportCanvas.hpp"
+#include "ui/IconsLucide.hpp"
 
 #include "core/Logger.hpp"
 #include "core/PortablePaths.hpp"
@@ -788,48 +789,60 @@ void ViewportCanvas::render(
     const ImVec2 avail = ImGui::GetContentRegionAvail();
 
     if (!hasVideo() && !hasOverrideFrame()) {
-        // Polished Empty State Card centered inside neutral video canvas.
-        const ImVec2 card_sz(
-            std::min(420.0f, std::max(260.0f, avail.x - 24.0f)),
-            last_error_.empty() ? 195.0f : 235.0f
-        );
+        // Clean borderless centered empty state (Lucide film icon + 20 px SemiBold title + 13 px muted hint + 200x40 CTA).
+        const UiMetrics& m = theme.metrics();
         const ImVec2 cur = ImGui::GetCursorPos();
-        ImGui::SetCursorPos(ImVec2(
-            cur.x + std::max(0.0f, (avail.x - card_sz.x) * 0.5f),
-            cur.y + std::max(8.0f, (avail.y - card_sz.y) * 0.5f)
-        ));
+        const std::string title = i18n.tr("viewport.empty_title");
+        const char* hint_key = (telestration != nullptr)
+            ? "viewport.empty_hint_editor"
+            : "viewport.empty_hint_tagging";
+        const std::string hint = i18n.tr(hint_key);
 
-        ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.card);
-        if (ImGui::BeginChild("##EmptyVideoCard", card_sz, ImGuiChildFlags_Border)) {
-            ImGui::Dummy(ImVec2(1.0f, 8.0f));
-            ImGui::PushFont(theme.fontBold());
-            ImGui::TextUnformatted(i18n.tr("viewport.empty_title").c_str());
-            ImGui::PopFont();
-            ImGui::Spacing();
+        ImGui::PushFont(theme.fontEmptyTitle());
+        const ImVec2 title_sz = ImGui::CalcTextSize(title.c_str());
+        ImGui::PopFont();
+        const ImVec2 hint_sz = ImGui::CalcTextSize(hint.c_str());
+        const ImVec2 icon_sz = ImGui::CalcTextSize(icons::kFilm);
+        const float err_h = last_error_.empty() ? 0.0f : (ImGui::GetTextLineHeight() + m.sp_8);
 
-            ImGui::TextColored(
-                pal.muted,
-                "%s",
-                i18n.tr("viewport.empty_hint").c_str()
-            );
+        const float block_h = icon_sz.y + m.sp_12 + title_sz.y + m.sp_8 + hint_sz.y + err_h + m.sp_24 + m.cta_h;
+        float y = cur.y + std::max(m.sp_16, (avail.y - block_h) * 0.5f);
 
-            if (!last_error_.empty()) {
-                ImGui::Spacing();
-                ImGui::TextColored(pal.negative, "%s", last_error_.c_str());
-            }
+        // Icon
+        ImGui::SetCursorPos(ImVec2(cur.x + std::max(0.0f, (avail.x - icon_sz.x) * 0.5f), y));
+        ImGui::TextColored(pal.text_secondary, "%s", icons::kFilm);
+        y += icon_sz.y + m.sp_12;
 
-            ImGui::Dummy(ImVec2(1.0f, 14.0f));
-            pushAccentButton(pal);
-            const std::string open_btn = i18n.tr("menus.file_import_video") + "##OpenMatchVideoBtn";
-            if (ImGui::Button(open_btn.c_str(), ImVec2(card_sz.x - 24.0f, 36.0f))) {
-                if (on_open_video_requested) {
-                    on_open_video_requested();
-                }
-            }
-            popAccentButton();
+        // 20 px SemiBold Title
+        ImGui::PushFont(theme.fontEmptyTitle());
+        ImGui::SetCursorPos(ImVec2(cur.x + std::max(0.0f, (avail.x - title_sz.x) * 0.5f), y));
+        ImGui::TextColored(pal.text_primary, "%s", title.c_str());
+        ImGui::PopFont();
+        y += title_sz.y + m.sp_8;
+
+        // 13 px Muted Hint
+        ImGui::SetCursorPos(ImVec2(cur.x + std::max(0.0f, (avail.x - hint_sz.x) * 0.5f), y));
+        ImGui::TextColored(pal.text_secondary, "%s", hint.c_str());
+        y += hint_sz.y;
+
+        if (!last_error_.empty()) {
+            y += m.sp_8;
+            const ImVec2 err_sz = ImGui::CalcTextSize(last_error_.c_str());
+            ImGui::SetCursorPos(ImVec2(cur.x + std::max(0.0f, (avail.x - err_sz.x) * 0.5f), y));
+            ImGui::TextColored(pal.semantic_negative, "%s", last_error_.c_str());
+            y += err_sz.y;
         }
-        ImGui::EndChild();
-        ImGui::PopStyleColor();
+
+        // 200x40 px Primary Accent CTA
+        y += m.sp_24;
+        const float cta_w = std::min(std::round(200.0f * theme.dpiScale()), std::max(140.0f, avail.x - m.sp_32));
+        ImGui::SetCursorPos(ImVec2(cur.x + std::max(0.0f, (avail.x - cta_w) * 0.5f), y));
+        const std::string open_btn = std::string(icons::kUpload) + "  " + i18n.tr("menus.file_import_video") + "##OpenMatchVideoBtn";
+        if (Ui::PrimaryButton(open_btn.c_str(), theme, cta_w, m.cta_h)) {
+            if (on_open_video_requested) {
+                on_open_video_requested();
+            }
+        }
         return;
     }
 
@@ -968,9 +981,11 @@ void ViewportCanvas::render(
 
         ImGui::Spacing();
 
-        // Row 2: Transport Buttons | Speed | Mute + Volume | Tabular-Mono Timecode.
+        // Row 2: Transport Buttons | Speed | Mute + Volume | Tabular Timecode.
+        const UiMetrics& tm = theme.metrics();
+        const float tr_h = tm.control_h_sm;
         const std::string back5_lbl = "-5s##JumpBack5";
-        if (ImGui::Button(back5_lbl.c_str(), ImVec2(38.0f, 26.0f))) {
+        if (ImGui::Button(back5_lbl.c_str(), ImVec2(40.0f, tr_h))) {
             jumpSeconds(-5.0);
         }
         if (ImGui::IsItemHovered()) {
@@ -978,7 +993,7 @@ void ViewportCanvas::render(
         }
 
         ImGui::SameLine(0.0f, 4.0f);
-        if (ImGui::Button("<|##StepBack", ImVec2(32.0f, 26.0f))) {
+        if (Ui::IconButton((std::string(icons::kSkipBack) + "##StepBack").c_str(), theme, tr_h)) {
             stepFrame(-1);
         }
         if (ImGui::IsItemHovered()) {
@@ -991,8 +1006,9 @@ void ViewportCanvas::render(
             pushAccentButton(pal);
         }
         const std::string play_lbl =
+            std::string(playing ? icons::kPause : icons::kPlay) + "  " +
             (playing ? i18n.tr("transport.pause") : i18n.tr("transport.play")) + "##PlayPauseBtn";
-        if (ImGui::Button(play_lbl.c_str(), ImVec2(72.0f, 26.0f))) {
+        if (ImGui::Button(play_lbl.c_str(), ImVec2(82.0f, tr_h))) {
             togglePlayPause();
         }
         if (playing) {
@@ -1000,7 +1016,7 @@ void ViewportCanvas::render(
         }
 
         ImGui::SameLine(0.0f, 4.0f);
-        if (ImGui::Button("|>##StepFwd", ImVec2(32.0f, 26.0f))) {
+        if (Ui::IconButton((std::string(icons::kSkipForward) + "##StepFwd").c_str(), theme, tr_h)) {
             stepFrame(1);
         }
         if (ImGui::IsItemHovered()) {
@@ -1008,7 +1024,7 @@ void ViewportCanvas::render(
         }
 
         ImGui::SameLine(0.0f, 4.0f);
-        if (ImGui::Button("+5s##JumpFwd5", ImVec2(38.0f, 26.0f))) {
+        if (ImGui::Button("+5s##JumpFwd5", ImVec2(40.0f, tr_h))) {
             jumpSeconds(5.0);
         }
         if (ImGui::IsItemHovered()) {
@@ -1045,11 +1061,14 @@ void ViewportCanvas::render(
         ImGui::SameLine(0.0f, 10.0f);
         const bool muted = audio_engine_.isMuted() || !audio_engine_.hasAudio();
         const std::string mute_lbl =
-            (muted ? i18n.tr("transport.muted") : i18n.tr("transport.audio")) + "##MuteBtn";
-        if (ImGui::Button(mute_lbl.c_str(), ImVec2(58.0f, 26.0f))) {
+            std::string(muted ? icons::kVolumeX : icons::kVolume2) + "##MuteBtn";
+        if (Ui::IconButton(mute_lbl.c_str(), theme, tr_h)) {
             if (audio_engine_.hasAudio()) {
                 audio_engine_.setMuted(!audio_engine_.isMuted());
             }
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("%s", (muted ? i18n.tr("transport.muted") : i18n.tr("transport.audio")).c_str());
         }
 
         ImGui::SameLine(0.0f, 6.0f);
@@ -1216,10 +1235,10 @@ void ViewportCanvas::renderTelestrationOverlay(
     for (const auto& g : active_snap_guides_) {
         if (g.vertical) {
             const float sx = videoToScreen(Vec2{g.coord_px, 0.0f}).x;
-            dl->AddLine(ImVec2(sx, img_min.y), ImVec2(sx, img_min.y + img_size.y), ThemePalette::toU32(pal.lark_pink), 1.2f);
+            dl->AddLine(ImVec2(sx, img_min.y), ImVec2(sx, img_min.y + img_size.y), ThemePalette::toU32(pal.accent), 1.2f);
         } else {
             const float sy = videoToScreen(Vec2{0.0f, g.coord_px}).y;
-            dl->AddLine(ImVec2(img_min.x, sy), ImVec2(img_min.x + img_size.x, sy), ThemePalette::toU32(pal.lark_pink), 1.2f);
+            dl->AddLine(ImVec2(img_min.x, sy), ImVec2(img_min.x + img_size.x, sy), ThemePalette::toU32(pal.accent), 1.2f);
         }
     }
 

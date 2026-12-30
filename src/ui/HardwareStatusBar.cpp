@@ -5,8 +5,6 @@
 
 #include <imgui.h>
 
-#include <cstdio>
-
 namespace replaylark {
 
 uint64_t HardwareStatusBar::queryProcessWorkingSetMb() noexcept {
@@ -20,25 +18,28 @@ uint64_t HardwareStatusBar::queryProcessWorkingSetMb() noexcept {
 
 void HardwareStatusBar::render(
     const ThemeManager& theme,
-    const HardwareCapabilities& hw,
-    float fps,
+    const HardwareCapabilities& /*hw*/,
+    float /*fps*/,
     const std::string& proxy_status,
     bool can_toggle_proxy,
     bool using_proxy,
     const std::function<void()>& on_toggle_proxy,
     const std::string& timecode_text,
-    const std::string& active_decoder,
+    const std::string& /*active_decoder*/,
     float window_width,
     float y_pos
 ) const {
     const ThemePalette& pal = theme.palette();
+    const UiMetrics& m = theme.metrics();
+    const float bar_h = m.status_bar_h;
 
     ImGui::SetNextWindowPos(ImVec2(0.0f, y_pos));
-    ImGui::SetNextWindowSize(ImVec2(window_width, kHeightPx));
+    ImGui::SetNextWindowSize(ImVec2(window_width, bar_h));
 
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 3.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, pal.panel);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, pal.bg_panel);
 
     constexpr ImGuiWindowFlags kFlags =
         ImGuiWindowFlags_NoTitleBar |
@@ -54,56 +55,38 @@ void HardwareStatusBar::render(
         dl->AddLine(
             ImVec2(0.0f, y_pos),
             ImVec2(window_width, y_pos),
-            ThemePalette::toU32(pal.hairline),
+            ThemePalette::toU32(pal.border),
             1.0f
         );
 
-        ImGui::PushFont(theme.fontMono());
+        ImGui::PushFont(theme.fontCaption());
+        const float text_h = ImGui::GetTextLineHeight();
+        const float text_y = (bar_h - text_h) * 0.5f;
 
-        char fps_buf[32] = {};
-        std::snprintf(fps_buf, sizeof(fps_buf), "%.0f FPS  | ", static_cast<double>(fps));
-        ImGui::TextColored(pal.muted, "%s", fps_buf);
+        // Left: Tabular timecode only
+        ImGui::SetCursorPos(ImVec2(m.sp_12, text_y));
+        ImGui::TextColored(pal.text_secondary, "%s", timecode_text.c_str());
 
-        ImGui::SameLine(0.0f, 4.0f);
+        // Right: Proxy status (clickable pill when proxy is ready)
         if (can_toggle_proxy) {
-            ImGui::PushStyleColor(ImGuiCol_Button, using_proxy ? pal.accent : pal.card);
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, using_proxy ? pal.accent_hover : pal.card_hover);
+            const float pill_h = bar_h - 6.0f;
+            const float pill_w = ImGui::CalcTextSize(proxy_status.c_str()).x + m.sp_16;
+            ImGui::SetCursorPos(ImVec2(window_width - m.sp_12 - pill_w, (bar_h - pill_h) * 0.5f));
+            ImGui::PushStyleColor(ImGuiCol_Button, using_proxy ? pal.accent : pal.bg_control);
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, using_proxy ? pal.accent_hover : pal.bg_control_hover);
             ImGui::PushStyleColor(ImGuiCol_ButtonActive, pal.accent_active);
-            ImGui::PushStyleColor(ImGuiCol_Text, using_proxy ? pal.accent_text : pal.ink);
-            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6.0f, 0.0f));
+            ImGui::PushStyleColor(ImGuiCol_Text, using_proxy ? pal.accent_text : pal.text_primary);
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(m.sp_8, 0.0f));
             const std::string pill = proxy_status + "##ProxyTogglePill";
-            if (ImGui::SmallButton(pill.c_str()) && on_toggle_proxy) {
+            if (ImGui::Button(pill.c_str(), ImVec2(pill_w, pill_h)) && on_toggle_proxy) {
                 on_toggle_proxy();
             }
             ImGui::PopStyleVar();
             ImGui::PopStyleColor(4);
         } else {
-            ImGui::TextColored(pal.muted, "%s", proxy_status.c_str());
-        }
-
-        ImGui::SameLine(0.0f, 8.0f);
-        ImGui::TextColored(pal.muted, "|  %s", timecode_text.c_str());
-
-        const std::string& dec_label = active_decoder.empty()
-            ? hw.defaults.decoder_mode
-            : active_decoder;
-        const uint64_t ram_mb = queryProcessWorkingSetMb();
-        char right_buf[256] = {};
-        std::snprintf(
-            right_buf,
-            sizeof(right_buf),
-            "Tier %d  |  %s  |  %s  |  RAM %llu MB",
-            static_cast<int>(hw.tier),
-            hw.selected_gpu.name.c_str(),
-            dec_label.c_str(),
-            static_cast<unsigned long long>(ram_mb)
-        );
-
-        const float right_w = ImGui::CalcTextSize(right_buf).x;
-        const float cursor_x = window_width - right_w - 12.0f;
-        if (cursor_x > ImGui::GetCursorPosX() + 16.0f) {
-            ImGui::SameLine(cursor_x);
-            ImGui::TextColored(pal.muted, "%s", right_buf);
+            const float proxy_w = ImGui::CalcTextSize(proxy_status.c_str()).x;
+            ImGui::SetCursorPos(ImVec2(window_width - m.sp_12 - proxy_w, text_y));
+            ImGui::TextColored(pal.text_secondary, "%s", proxy_status.c_str());
         }
 
         ImGui::PopFont();
@@ -111,7 +94,7 @@ void HardwareStatusBar::render(
     ImGui::End();
 
     ImGui::PopStyleColor();
-    ImGui::PopStyleVar(2);
+    ImGui::PopStyleVar(3);
 }
 
 } // namespace replaylark

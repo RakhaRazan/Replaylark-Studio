@@ -8,8 +8,10 @@ vcpkg_installed/
 runtime/
 release/
 
-# Local model weights, user data, and logs
+# Local model weights, sample videos, user data, and logs
 models/*.onnx
+models/*.pt
+samples/
 data/
 logs/
 

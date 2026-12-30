@@ -21,6 +21,13 @@
 #include <cstring>
 #include <fstream>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 namespace replaylark::render {
 
 namespace {
@@ -124,11 +131,115 @@ std::string toLowerExt(const std::filesystem::path& p) {
     return ext;
 }
 
+std::string toLowerAsciiStr(std::string s) {
+    for (char& ch : s) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    return s;
+}
+
+void fillRoundedRectRgba(
+    cv::Mat& canvas_rgba,
+    cv::Rect rect,
+    int radius,
+    uint8_t r,
+    uint8_t g,
+    uint8_t b,
+    float alpha,
+    const uint8_t* accent_rgb = nullptr,
+    int accent_bar_w = 0,
+    const uint8_t* border_rgb = nullptr,
+    float border_alpha = 0.0f
+) {
+    if (canvas_rgba.empty() || rect.width <= 0 || rect.height <= 0 || alpha <= 0.001f) {
+        return;
+    }
+    const int x0 = std::max(0, rect.x);
+    const int y0 = std::max(0, rect.y);
+    const int x1 = std::min(canvas_rgba.cols, rect.x + rect.width);
+    const int y1 = std::min(canvas_rgba.rows, rect.y + rect.height);
+    if (x0 >= x1 || y0 >= y1) {
+        return;
+    }
+
+    const int rw = x1 - x0;
+    const int rh = y1 - y0;
+    const int rad = std::clamp(radius, 0, std::min(rw, rh) / 2);
+
+    cv::Mat mask(rh, rw, CV_8UC1, cv::Scalar(0));
+    if (rad <= 0) {
+        mask.setTo(255);
+    } else {
+        cv::rectangle(mask, cv::Point(rad, 0), cv::Point(rw - rad - 1, rh - 1), cv::Scalar(255), cv::FILLED);
+        cv::rectangle(mask, cv::Point(0, rad), cv::Point(rw - 1, rh - rad - 1), cv::Scalar(255), cv::FILLED);
+        cv::circle(mask, cv::Point(rad, rad), rad, cv::Scalar(255), cv::FILLED, cv::LINE_AA);
+        cv::circle(mask, cv::Point(rw - rad - 1, rad), rad, cv::Scalar(255), cv::FILLED, cv::LINE_AA);
+        cv::circle(mask, cv::Point(rad, rh - rad - 1), rad, cv::Scalar(255), cv::FILLED, cv::LINE_AA);
+        cv::circle(mask, cv::Point(rw - rad - 1, rh - rad - 1), rad, cv::Scalar(255), cv::FILLED, cv::LINE_AA);
+    }
+
+    const float sc_bg[3] = {
+        static_cast<float>(r) / 255.0f,
+        static_cast<float>(g) / 255.0f,
+        static_cast<float>(b) / 255.0f
+    };
+    const float sc_acc[3] = {
+        accent_rgb ? static_cast<float>(accent_rgb[0]) / 255.0f : sc_bg[0],
+        accent_rgb ? static_cast<float>(accent_rgb[1]) / 255.0f : sc_bg[1],
+        accent_rgb ? static_cast<float>(accent_rgb[2]) / 255.0f : sc_bg[2]
+    };
+
+    for (int y = 0; y < rh; ++y) {
+        const uint8_t* mrow = mask.ptr<uint8_t>(y);
+        uint8_t* drow = canvas_rgba.ptr<uint8_t>(y0 + y);
+        for (int x = 0; x < rw; ++x) {
+            const float m = static_cast<float>(mrow[x]) / 255.0f;
+            if (m <= 0.001f) {
+                continue;
+            }
+            const bool is_accent = (accent_rgb != nullptr && accent_bar_w > 0 && x < accent_bar_w);
+            const float sa = m * (is_accent ? 0.96f : alpha);
+            const float* sc = is_accent ? sc_acc : sc_bg;
+            const int dx = (x0 + x) * 4;
+            const float da = static_cast<float>(drow[dx + 3]) / 255.0f;
+            const float out_a = sa + da * (1.0f - sa);
+            if (out_a <= 0.001f) {
+                continue;
+            }
+            for (int c = 0; c < 3; ++c) {
+                const float dc = static_cast<float>(drow[dx + c]) / 255.0f;
+                const float oc = (sc[c] * sa + dc * da * (1.0f - sa)) / out_a;
+                drow[dx + c] = static_cast<uint8_t>(std::clamp(std::lround(oc * 255.0f), 0L, 255L));
+            }
+            drow[dx + 3] = static_cast<uint8_t>(std::clamp(std::lround(out_a * 255.0f), 0L, 255L));
+        }
+    }
+
+    if (border_rgb != nullptr && border_alpha > 0.01f) {
+        std::vector<std::vector<cv::Point>> contours;
+        cv::findContours(mask, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_NONE);
+        for (auto& pts : contours) {
+            for (auto& pt : pts) {
+                pt.x += x0;
+                pt.y += y0;
+            }
+        }
+        const uint8_t ba = static_cast<uint8_t>(std::clamp(std::lround(border_alpha * 255.0f), 0L, 255L));
+        cv::polylines(canvas_rgba, contours, true, cv::Scalar(border_rgb[0], border_rgb[1], border_rgb[2], ba), 1, cv::LINE_AA);
+    }
+}
+
 } // namespace
 
 struct OffscreenRenderer::FreeTypeImpl {
     FT_Library lib = nullptr;
     FT_Face face = nullptr;
+
+    struct Metrics {
+        int width = 0;
+        int height = 0;
+        int ascent = 0;
+    };
 
     ~FreeTypeImpl() noexcept { shutdown(); }
 
@@ -137,18 +248,137 @@ struct OffscreenRenderer::FreeTypeImpl {
             lib = nullptr;
             return;
         }
-        const char* kFontCandidates[] = {
-            "C:\\Windows\\Fonts\\segoeuib.ttf",
-            "C:\\Windows\\Fonts\\segoeui.ttf",
-            "C:\\Windows\\Fonts\\arialbd.ttf",
-            "C:\\Windows\\Fonts\\arial.ttf"
-        };
-        for (const char* font_path : kFontCandidates) {
-            if (FT_New_Face(lib, font_path, 0, &face) == 0) {
+        std::vector<std::filesystem::path> candidates;
+#ifdef _WIN32
+        wchar_t exe_buf[MAX_PATH] = {};
+        if (GetModuleFileNameW(nullptr, exe_buf, MAX_PATH) > 0) {
+            const std::filesystem::path exe_dir = std::filesystem::path(exe_buf).parent_path();
+            candidates.push_back(exe_dir / L"assets" / L"fonts" / L"Inter-SemiBold.ttf");
+            candidates.push_back(exe_dir.parent_path() / L"assets" / L"fonts" / L"Inter-SemiBold.ttf");
+            candidates.push_back(exe_dir.parent_path().parent_path() / L"assets" / L"fonts" / L"Inter-SemiBold.ttf");
+        }
+#endif
+        candidates.emplace_back(L"assets/fonts/Inter-SemiBold.ttf");
+        candidates.emplace_back(L"../assets/fonts/Inter-SemiBold.ttf");
+        candidates.emplace_back(L"../../assets/fonts/Inter-SemiBold.ttf");
+        candidates.emplace_back(L"C:\\Windows\\Fonts\\segoeuib.ttf");
+        candidates.emplace_back(L"C:\\Windows\\Fonts\\segoeui.ttf");
+        candidates.emplace_back(L"C:\\Windows\\Fonts\\arialbd.ttf");
+        candidates.emplace_back(L"C:\\Windows\\Fonts\\arial.ttf");
+
+        std::error_code ec;
+        for (const auto& font_path : candidates) {
+            if (!std::filesystem::exists(font_path, ec) || ec) {
+                continue;
+            }
+            const std::string p_str = font_path.string();
+            if (FT_New_Face(lib, p_str.c_str(), 0, &face) == 0) {
                 return;
             }
             face = nullptr;
         }
+    }
+
+    Metrics measureText(const std::string& text, int pixel_size) const noexcept {
+        Metrics m;
+        if (face == nullptr || text.empty()) {
+            return m;
+        }
+        const int sz = std::max(10, pixel_size);
+        FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(sz));
+        int max_top = 0;
+        int max_below = 0;
+        for (unsigned char ch : text) {
+            if (FT_Load_Char(face, static_cast<FT_ULong>(ch), FT_LOAD_DEFAULT) == 0) {
+                const FT_GlyphSlot slot = face->glyph;
+                m.width += static_cast<int>(slot->advance.x >> 6);
+                const int top = static_cast<int>(slot->metrics.horiBearingY >> 6);
+                const int h = static_cast<int>(slot->metrics.height >> 6);
+                max_top = std::max(max_top, top);
+                max_below = std::max(max_below, std::max(0, h - top));
+            }
+        }
+        m.ascent = max_top > 0 ? max_top : static_cast<int>(std::lround(sz * 0.72));
+        m.height = m.ascent + max_below;
+        return m;
+    }
+
+    void drawTextAt(
+        cv::Mat& canvas_rgba,
+        const std::string& text,
+        int pixel_size,
+        int start_x,
+        int baseline_y,
+        uint8_t fg_r,
+        uint8_t fg_g,
+        uint8_t fg_b,
+        bool drop_shadow,
+        uint8_t sh_r,
+        uint8_t sh_g,
+        uint8_t sh_b,
+        float alpha_mul = 1.0f
+    ) const {
+        if (face == nullptr || canvas_rgba.empty() || text.empty()) {
+            return;
+        }
+        const int sz = std::max(10, pixel_size);
+        FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(sz));
+
+        auto drawPass = [&](int offset_x, int offset_y, uint8_t r, uint8_t g, uint8_t b, float a_mul) {
+            int pen_x = start_x + offset_x;
+            for (unsigned char ch : text) {
+                if (FT_Load_Char(face, static_cast<FT_ULong>(ch), FT_LOAD_RENDER) != 0) {
+                    continue;
+                }
+                const FT_GlyphSlot slot = face->glyph;
+                const FT_Bitmap& bmp = slot->bitmap;
+                const int gx = pen_x + slot->bitmap_left;
+                const int gy = baseline_y + offset_y - slot->bitmap_top;
+
+                for (unsigned int row = 0; row < bmp.rows; ++row) {
+                    const int py = gy + static_cast<int>(row);
+                    if (py < 0 || py >= canvas_rgba.rows) {
+                        continue;
+                    }
+                    uint8_t* drow = canvas_rgba.ptr<uint8_t>(py);
+                    const uint8_t* srow = bmp.buffer + static_cast<size_t>(row) * static_cast<size_t>(bmp.pitch);
+                    for (unsigned int col = 0; col < bmp.width; ++col) {
+                        const int px = gx + static_cast<int>(col);
+                        if (px < 0 || px >= canvas_rgba.cols) {
+                            continue;
+                        }
+                        const float sa = (static_cast<float>(srow[col]) / 255.0f) * a_mul;
+                        if (sa <= 0.001f) {
+                            continue;
+                        }
+                        const int dx = px * 4;
+                        const float da = static_cast<float>(drow[dx + 3]) / 255.0f;
+                        const float out_a = sa + da * (1.0f - sa);
+                        if (out_a <= 0.001f) {
+                            continue;
+                        }
+                        const float sc[3] = {
+                            static_cast<float>(r) / 255.0f,
+                            static_cast<float>(g) / 255.0f,
+                            static_cast<float>(b) / 255.0f
+                        };
+                        for (int c = 0; c < 3; ++c) {
+                            const float dc = static_cast<float>(drow[dx + c]) / 255.0f;
+                            const float oc = (sc[c] * sa + dc * da * (1.0f - sa)) / out_a;
+                            drow[dx + c] = static_cast<uint8_t>(std::clamp(std::lround(oc * 255.0f), 0L, 255L));
+                        }
+                        drow[dx + 3] = static_cast<uint8_t>(std::clamp(std::lround(out_a * 255.0f), 0L, 255L));
+                    }
+                }
+                pen_x += static_cast<int>(slot->advance.x >> 6);
+            }
+        };
+
+        if (drop_shadow) {
+            const int sh_off = std::max(1, sz / 18);
+            drawPass(sh_off, sh_off, sh_r, sh_g, sh_b, 0.72f * alpha_mul);
+        }
+        drawPass(0, 0, fg_r, fg_g, fg_b, alpha_mul);
     }
 
     void shutdown() noexcept {
@@ -488,25 +718,14 @@ Result<void> OffscreenRenderer::readbackOutputRgba(std::vector<uint8_t>& out_rgb
         );
     }
 
-    const size_t row_bytes = static_cast<size_t>(src_w) * 4u;
     const auto* src = static_cast<const uint8_t*>(mapped);
 
     if (src_w == target_width_ && src_h == target_height_) {
         out_rgba.resize(pbo_byte_size_);
-        // Flip OpenGL bottom-up rows to top-down RGBA layout.
-        for (int y = 0; y < src_h; ++y) {
-            const size_t src_row = static_cast<size_t>(src_h - 1 - y) * row_bytes;
-            const size_t dst_row = static_cast<size_t>(y) * row_bytes;
-            std::memcpy(out_rgba.data() + dst_row, src + src_row, row_bytes);
-        }
+        // FrameCompositor shaders map UV (0,0) -> NDC (-1,-1) so FBO row 0 is already the top video row.
+        std::memcpy(out_rgba.data(), src, pbo_byte_size_);
     } else {
-        flip_scratch_.resize(pbo_byte_size_);
-        for (int y = 0; y < src_h; ++y) {
-            const size_t src_row = static_cast<size_t>(src_h - 1 - y) * row_bytes;
-            const size_t dst_row = static_cast<size_t>(y) * row_bytes;
-            std::memcpy(flip_scratch_.data() + dst_row, src + src_row, row_bytes);
-        }
-        cv::Mat src_mat(src_h, src_w, CV_8UC4, flip_scratch_.data());
+        cv::Mat src_mat(src_h, src_w, CV_8UC4, const_cast<uint8_t*>(src));
         out_rgba.resize(static_cast<size_t>(target_width_) * static_cast<size_t>(target_height_) * 4u);
         cv::Mat dst_mat(target_height_, target_width_, CV_8UC4, out_rgba.data());
         cv::resize(src_mat, dst_mat, cv::Size(target_width_, target_height_), 0.0, 0.0, cv::INTER_LINEAR);
@@ -713,8 +932,19 @@ Result<void> OffscreenRenderer::renderFrameRgba(
         eval_ctx.H_pitch_to_img = &scaled_p2i;
     }
 
-    // 3. Render Track 4 overlays (Image/Logo PNG/JPG + FreeType Text) into RGBA overlay texture.
-    if (!overlay_strips.empty()) {
+    // 3. Render Track 4 overlays (Image/Logo PNG/JPG + FreeType Text) and
+    // any active telestration overlay_text labels (TextCallout, RulerMeasure, PlayerRing badges).
+    std::vector<telestration::RenderCommand> scene_text_cmds;
+    if (active_scene != nullptr) {
+        const auto cmds = active_scene->buildRenderList(scene_time_ms, eval_ctx);
+        for (const auto& cmd : cmds) {
+            if (!cmd.overlay_text.empty() && cmd.opacity > 0.02f) {
+                scene_text_cmds.push_back(cmd);
+            }
+        }
+    }
+
+    if (!overlay_strips.empty() || !scene_text_cmds.empty()) {
         cv::Mat overlay_rgba(target_height_, target_width_, CV_8UC4, cv::Scalar(0, 0, 0, 0));
 
         for (const auto* ov : overlay_strips) {
@@ -727,17 +957,37 @@ Result<void> OffscreenRenderer::renderFrameRgba(
                         logo_p = ctx.assets_dir / logo_p;
                     }
                 }
+                // Prefer crisp 256px brand logo if a legacy 64px filename is referenced.
+                {
+                    const std::string fname_l = toLowerAsciiStr(logo_p.filename().string());
+                    if (fname_l == "logo_dark.png" || fname_l == "logo_light.png") {
+                        const std::string hi_name = (fname_l == "logo_light.png")
+                            ? "logo_light_256.png"
+                            : "logo_dark_256.png";
+                        const std::filesystem::path hi_p = logo_p.parent_path() / hi_name;
+                        std::error_code ec;
+                        if (std::filesystem::exists(hi_p, ec) && !ec) {
+                            logo_p = hi_p;
+                        }
+                    }
+                }
                 if (const cv::Mat* logo = getOrLoadLogoRgba(logo_p)) {
-                    const int dst_w = std::max(8, static_cast<int>(std::lround(
+                    int dst_w = std::max(8, static_cast<int>(std::lround(
                         ov->image_overlay.scale_norm.x * static_cast<float>(target_width_)
                     )));
+                    // Clamp logo upscale to <= 1.25x native pixel width for razor-sharp title cards.
+                    const int max_upscaled_w = std::max(8, static_cast<int>(std::lround(
+                        static_cast<float>(logo->cols) * 1.25f
+                    )));
+                    dst_w = std::min(dst_w, max_upscaled_w);
                     const float aspect = static_cast<float>(logo->rows) /
                         std::max(1.0f, static_cast<float>(logo->cols));
                     const int dst_h = std::max(8, static_cast<int>(std::lround(
                         static_cast<float>(dst_w) * aspect
                     )));
                     cv::Mat resized;
-                    cv::resize(*logo, resized, cv::Size(dst_w, dst_h), 0.0, 0.0, cv::INTER_AREA);
+                    const int interp = (dst_w > logo->cols) ? cv::INTER_CUBIC : cv::INTER_AREA;
+                    cv::resize(*logo, resized, cv::Size(dst_w, dst_h), 0.0, 0.0, interp);
                     const int cx = static_cast<int>(std::lround(
                         ov->image_overlay.position_norm.x * static_cast<float>(target_width_)
                     )) - dst_w / 2;
@@ -760,12 +1010,122 @@ Result<void> OffscreenRenderer::renderFrameRgba(
             }
         }
 
+        const float res_scale = static_cast<float>(target_height_) / 720.0f;
+        for (const auto& tcmd : scene_text_cmds) {
+            const bool is_text_callout = (tcmd.shape_type == 1 && !tcmd.use_homography && !tcmd.use_turf_key);
+            const int anchor_x = static_cast<int>(std::lround(std::clamp(
+                tcmd.overlay_anchor_px.x, 16.0f, static_cast<float>(std::max(17, target_width_ - 16))
+            )));
+            const int anchor_y = static_cast<int>(std::lround(std::clamp(
+                tcmd.overlay_anchor_px.y, 16.0f, static_cast<float>(std::max(17, target_height_ - 16))
+            )));
+
+            const uint8_t acc_rgb[3] = {
+                static_cast<uint8_t>(std::clamp(std::lround(tcmd.primary_color.r * 255.0f), 0L, 255L)),
+                static_cast<uint8_t>(std::clamp(std::lround(tcmd.primary_color.g * 255.0f), 0L, 255L)),
+                static_cast<uint8_t>(std::clamp(std::lround(tcmd.primary_color.b * 255.0f), 0L, 255L))
+            };
+
+            if (is_text_callout) {
+                // Auto-fit broadcast callout pill: 27px at 720p, 32px horizontal padding, 8px radius, 4px left accent bar.
+                const int pixel_size = std::max(14, static_cast<int>(std::lround(27.0f * res_scale)));
+                const auto tm = (ft_ && ft_->face != nullptr)
+                    ? ft_->measureText(tcmd.overlay_text, pixel_size)
+                    : FreeTypeImpl::Metrics{
+                        static_cast<int>(tcmd.overlay_text.size()) * (pixel_size * 6 / 10),
+                        pixel_size,
+                        static_cast<int>(std::lround(pixel_size * 0.72))
+                    };
+                const int pad_x = std::max(12, static_cast<int>(std::lround(16.0f * res_scale)));
+                const int pad_y = std::max(6, static_cast<int>(std::lround(9.0f * res_scale)));
+                const int accent_w = std::max(3, static_cast<int>(std::lround(4.0f * res_scale)));
+                const int radius = std::max(5, static_cast<int>(std::lround(8.0f * res_scale)));
+                const int pill_w = tm.width + pad_x * 2 + accent_w;
+                const int pill_h = tm.height + pad_y * 2;
+                const int px = std::clamp(anchor_x - pill_w / 2, 12, std::max(12, target_width_ - pill_w - 12));
+                const int py = std::clamp(anchor_y - pill_h / 2, 12, std::max(12, target_height_ - pill_h - 12));
+                const uint8_t border_rgb[3] = {72, 74, 82};
+                fillRoundedRectRgba(
+                    overlay_rgba,
+                    cv::Rect(px, py, pill_w, pill_h),
+                    radius,
+                    15, 16, 18,
+                    0.86f * std::clamp(tcmd.opacity, 0.0f, 1.0f),
+                    acc_rgb,
+                    accent_w,
+                    border_rgb,
+                    0.45f * std::clamp(tcmd.opacity, 0.0f, 1.0f)
+                );
+                const int text_x = px + accent_w + pad_x;
+                const int baseline_y = py + (pill_h - tm.height) / 2 + tm.ascent;
+                if (ft_ && ft_->face != nullptr) {
+                    ft_->drawTextAt(
+                        overlay_rgba, tcmd.overlay_text, pixel_size, text_x, baseline_y,
+                        255, 255, 255, true, 10, 10, 12, std::clamp(tcmd.opacity, 0.0f, 1.0f)
+                    );
+                } else {
+                    renderTextOntoBuffer(
+                        overlay_rgba, tcmd.overlay_text, 27.0f * 1.5f, "#FFFFFF", true, "#0F1012",
+                        Vec2{static_cast<float>(px + pill_w / 2) / static_cast<float>(target_width_),
+                             static_cast<float>(py + pill_h / 2) / static_cast<float>(target_height_)},
+                        "center"
+                    );
+                }
+            } else {
+                // Compact dark translucent pill (#0F1012 @ ~80% alpha, 6px radius) for RulerMeasure & PlayerRing labels.
+                const int pixel_size = std::max(13, static_cast<int>(std::lround(20.0f * res_scale)));
+                const auto tm = (ft_ && ft_->face != nullptr)
+                    ? ft_->measureText(tcmd.overlay_text, pixel_size)
+                    : FreeTypeImpl::Metrics{
+                        static_cast<int>(tcmd.overlay_text.size()) * (pixel_size * 6 / 10),
+                        pixel_size,
+                        static_cast<int>(std::lround(pixel_size * 0.72))
+                    };
+                const int pad_x = std::max(8, static_cast<int>(std::lround(10.0f * res_scale)));
+                const int pad_y = std::max(4, static_cast<int>(std::lround(5.0f * res_scale)));
+                const int radius = std::max(4, static_cast<int>(std::lround(6.0f * res_scale)));
+                const int pill_w = tm.width + pad_x * 2;
+                const int pill_h = tm.height + pad_y * 2;
+                const int px = std::clamp(anchor_x - pill_w / 2, 8, std::max(8, target_width_ - pill_w - 8));
+                const int py = std::clamp(anchor_y - pill_h / 2, 8, std::max(8, target_height_ - pill_h - 8));
+                fillRoundedRectRgba(
+                    overlay_rgba,
+                    cv::Rect(px, py, pill_w, pill_h),
+                    radius,
+                    15, 16, 18,
+                    0.80f * std::clamp(tcmd.opacity, 0.0f, 1.0f),
+                    nullptr,
+                    0,
+                    acc_rgb,
+                    0.55f * std::clamp(tcmd.opacity, 0.0f, 1.0f)
+                );
+                const int text_x = px + pad_x;
+                const int baseline_y = py + (pill_h - tm.height) / 2 + tm.ascent;
+                if (ft_ && ft_->face != nullptr) {
+                    ft_->drawTextAt(
+                        overlay_rgba, tcmd.overlay_text, pixel_size, text_x, baseline_y,
+                        255, 255, 255, true, 10, 10, 12, std::clamp(tcmd.opacity, 0.0f, 1.0f)
+                    );
+                } else {
+                    renderTextOntoBuffer(
+                        overlay_rgba, tcmd.overlay_text, 20.0f * 1.5f, "#FFFFFF", true, "#0F1012",
+                        Vec2{static_cast<float>(px + pill_w / 2) / static_cast<float>(target_width_),
+                             static_cast<float>(py + pill_h / 2) / static_cast<float>(target_height_)},
+                        "center"
+                    );
+                }
+            }
+        }
+
         uploadRgbaTexture(overlay_tex_, overlay_rgba.data, target_width_, target_height_);
         options.overlay_tex = overlay_tex_.id();
     }
 
     // 4. Optional Burnout Timecode / Label Overlay.
-    if (ctx.show_burnout_timecode || !ctx.burnout_label.empty()) {
+    // Suppress burnout overlays on non-match strips (Title Card color_matte and 2D Board strips).
+    const bool is_match_video_strip =
+        (video_strip != nullptr && video_strip->type == timeline::StripType::Video && matte_strip == nullptr);
+    if (is_match_video_strip && (ctx.show_burnout_timecode || !ctx.burnout_label.empty())) {
         cv::Mat burnout_rgba(target_height_, target_width_, CV_8UC4, cv::Scalar(0, 0, 0, 0));
         std::string line = ctx.burnout_label;
         if (ctx.show_burnout_timecode) {
@@ -774,16 +1134,68 @@ Result<void> OffscreenRenderer::renderFrameRgba(
             }
             line += formatTimecodeMs(timeline_ms);
         }
-        renderTextOntoBuffer(
-            burnout_rgba,
-            line,
-            26.0f,
-            "#FFFFFF",
-            true,
-            "#0F1012",
-            Vec2{0.97f, 0.94f},
-            "right"
+
+        const float res_scale = static_cast<float>(target_height_) / 720.0f;
+        const int pixel_size = std::max(13, static_cast<int>(std::lround(17.5f * res_scale)));
+        const auto tm = (ft_ && ft_->face != nullptr)
+            ? ft_->measureText(line, pixel_size)
+            : FreeTypeImpl::Metrics{
+                static_cast<int>(line.size()) * (pixel_size * 6 / 10),
+                pixel_size,
+                static_cast<int>(std::lround(pixel_size * 0.72))
+            };
+        const int pad_x = std::max(10, static_cast<int>(std::lround(14.0f * res_scale)));
+        const int pad_y = std::max(5, static_cast<int>(std::lround(6.0f * res_scale)));
+        const int radius = std::max(4, static_cast<int>(std::lround(6.0f * res_scale)));
+        const int pill_w = tm.width + pad_x * 2;
+        const int pill_h = tm.height + pad_y * 2;
+        // Position cleanly in bottom-left safe area (x = 0.03, y = 0.94).
+        const int px = std::clamp(
+            static_cast<int>(std::lround(0.03f * static_cast<float>(target_width_))),
+            8,
+            std::max(8, target_width_ - pill_w - 8)
         );
+        const int py = std::clamp(
+            static_cast<int>(std::lround(0.94f * static_cast<float>(target_height_))) - pill_h / 2,
+            8,
+            std::max(8, target_height_ - pill_h - 8)
+        );
+        const uint8_t border_rgb[3] = {80, 84, 92};
+        fillRoundedRectRgba(
+            burnout_rgba,
+            cv::Rect(px, py, pill_w, pill_h),
+            radius,
+            15, 16, 18,
+            0.70f,
+            nullptr,
+            0,
+            border_rgb,
+            0.35f
+        );
+        if (ft_ && ft_->face != nullptr) {
+            ft_->drawTextAt(
+                burnout_rgba,
+                line,
+                pixel_size,
+                px + pad_x,
+                py + (pill_h - tm.height) / 2 + tm.ascent,
+                255, 255, 255,
+                true,
+                10, 10, 12,
+                1.0f
+            );
+        } else {
+            renderTextOntoBuffer(
+                burnout_rgba,
+                line,
+                24.0f,
+                "#FFFFFF",
+                true,
+                "#0F1012",
+                Vec2{0.03f, 0.94f},
+                "left"
+            );
+        }
         uploadRgbaTexture(burnout_tex_, burnout_rgba.data, target_width_, target_height_);
         options.burnout_tex = burnout_tex_.id();
     }
@@ -801,7 +1213,43 @@ Result<void> OffscreenRenderer::renderFrameRgba(
     }
 
     // 6. Readback RGBA via double-buffered PBO.
-    return readbackOutputRgba(out_rgba);
+    const auto read_res = readbackOutputRgba(out_rgba);
+    if (!read_res) {
+        return read_res;
+    }
+
+    // 7. Apply smooth 200 ms fade-from/to-black on Title Card (color_matte) and 2D Board seams.
+    const timeline::TimelineStrip* fade_strip = nullptr;
+    if (matte_strip != nullptr) {
+        fade_strip = matte_strip;
+    } else if (video_strip != nullptr && video_strip->type == timeline::StripType::Board2d) {
+        fade_strip = video_strip;
+    }
+    if (fade_strip != nullptr && fade_strip->timeline_duration_ms > 0) {
+        const TimecodeMs fade_ms = std::min<TimecodeMs>(200, fade_strip->timeline_duration_ms / 4);
+        if (fade_ms > 0) {
+            const TimecodeMs rel_in = timeline_ms - fade_strip->timeline_start_ms;
+            const TimecodeMs rel_out = (fade_strip->timeline_start_ms + fade_strip->timeline_duration_ms) - timeline_ms;
+            float fade_mul = 1.0f;
+            if (rel_in >= 0 && rel_in < fade_ms) {
+                const float t = std::clamp(static_cast<float>(rel_in) / static_cast<float>(fade_ms), 0.0f, 1.0f);
+                fade_mul = std::min(fade_mul, t * t * (3.0f - 2.0f * t));
+            }
+            if (rel_out >= 0 && rel_out < fade_ms) {
+                const float t = std::clamp(static_cast<float>(rel_out) / static_cast<float>(fade_ms), 0.0f, 1.0f);
+                fade_mul = std::min(fade_mul, t * t * (3.0f - 2.0f * t));
+            }
+            if (fade_mul < 0.999f) {
+                for (size_t i = 0; i + 3 < out_rgba.size(); i += 4) {
+                    out_rgba[i + 0] = static_cast<uint8_t>(std::lround(static_cast<float>(out_rgba[i + 0]) * fade_mul));
+                    out_rgba[i + 1] = static_cast<uint8_t>(std::lround(static_cast<float>(out_rgba[i + 1]) * fade_mul));
+                    out_rgba[i + 2] = static_cast<uint8_t>(std::lround(static_cast<float>(out_rgba[i + 2]) * fade_mul));
+                }
+            }
+        }
+    }
+
+    return Result<void>::success();
 }
 
 Result<void> OffscreenRenderer::renderSingleFrameToImage(

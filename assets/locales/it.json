@@ -39,7 +39,11 @@
     "tagging": "Studio di Tagging",
     "editor": "Editor Video & Telestrazione",
     "board2d": "Lavagna Tattica 2D",
-    "report": "Studio Report PDF"
+    "report": "Studio Report PDF",
+    "tab_tagging": "Tagging",
+    "tab_editor": "Editor",
+    "tab_tactics": "Tattica",
+    "tab_report": "Report"
   },
   "toolbar": {
     "play_pause": "Riproduci / Pausa",
@@ -79,7 +83,15 @@
       "nav_03": "03 Video e hardware",
       "nav_04": "04 Visione e tracking",
       "nav_05": "05 Scorciatoie e pannelli",
-      "nav_06": "06 Archiviazione e schermo"
+      "nav_06": "06 Archiviazione e schermo",
+      "nav_07": "07 Diagnostica",
+      "appearance": "Aspetto",
+      "language": "Lingua",
+      "hardware": "Hardware",
+      "tracking": "Tracciamento",
+      "shortcuts": "Scorciatoie",
+      "storage": "Archiviazione",
+      "diagnostics": "Diagnostica"
     },
     "general": {
       "ui_language": "Lingua interfaccia",
@@ -153,6 +165,19 @@
       "storage_mode": "Modalità archiviazione",
       "open_logs": "Apri cartella log",
       "reset_defaults": "Ripristina predefiniti"
+    },
+    "diagnostics": {
+      "title": "Diagnostica runtime",
+      "fps": "Frequenza fotogrammi",
+      "hardware_tier": "Livello hardware",
+      "gpu_name": "Scheda grafica",
+      "vram": "VRAM dedicata",
+      "system_ram": "RAM di sistema",
+      "process_ram": "Memoria processo",
+      "active_decoder": "Decoder attivo",
+      "runtime_mode": "Modalità archiviazione",
+      "portable": "Portatile",
+      "appdata": "AppData"
     }
   },
   "tagging": {
@@ -214,7 +239,7 @@
     "notes_label": "Note tattiche",
     "tags_label": "Tag personalizzati (separati da virgola)",
     "apply_meta": "Salva note",
-    "send_to_editor": "Invia selezione all'Editor ->",
+    "send_to_editor": "Invia selezione all editor",
     "sent_to_editor_toast": "Clip inviate all'Editor Video",
     "lineup_button": "Formazione",
     "lineup_title": "Overlay Formazione Titolare",
@@ -454,8 +479,8 @@
     "easing_ease_in_out": "Morbida In/Out",
     "reset_curve": "Reimposta curva",
     "selected_token": "Pedina selezionata",
-    "jersey_number": "Numero maglia",
-    "player_label": "Nome",
+    "jersey_number": "Numero",
+    "player_label": "Posizione",
     "delete_token": "Elimina pedina",
     "annotation_props": "Annotazione",
     "annotation_color": "Colore",
@@ -465,7 +490,7 @@
     "delete_annotation": "Elimina annotazione",
     "step_caption": "Descrizione tattica",
     "caption_hint": "Es.: Costruzione dal basso verso l'ultimo terzo contro blocco medio...",
-    "add_step": "+ Aggiungi fase",
+    "add_step": "Aggiungi passo",
     "duplicate_step": "Duplica fase",
     "delete_step": "Elimina fase",
     "play": "Riproduci",
@@ -495,7 +520,7 @@
     "notes_label": "Note del match analyst",
     "scan_clip_qr": "Scansiona clip",
     "page_label": "Pagina",
-    "footer_brand": "replaylark - Un tasto play che spicca il volo.",
+    "footer_brand": "replaylark",
     "offline_placeholder": "Sorgente video offline - anteprima non disponibile",
     "builder_title": "Compositore Report",
     "cover_section": "Copertina e dati partita",
@@ -553,5 +578,21 @@
     "ready": "Pronto",
     "error": "Errore",
     "warning": "Avviso"
+  },
+  "viewport": {
+    "empty_title": "Nessun video della partita",
+    "empty_hint": "Importa un video per iniziare a taggare i momenti.",
+    "empty_hint_tagging": "Importa un video per iniziare a taggare i momenti.",
+    "empty_hint_editor": "Importa un video o invia clip dallo Studio Tagging."
+  },
+  "transport": {
+    "play": "Riproduci",
+    "pause": "Pausa",
+    "step_back": "Fotogramma precedente",
+    "step_forward": "Fotogramma successivo",
+    "jump_back_5s": "Indietro di 5 s",
+    "jump_forward_5s": "Avanti di 5 s",
+    "audio": "Audio",
+    "muted": "Muto"
   }
 }

@@ -7,10 +7,10 @@ namespace replaylark::telestration {
 
 SpotlightObject::SpotlightObject()
     : GraphicObject(GraphicObjectType::Spotlight) {
-    style.primary_color = "#FFF4D2";
-    style.fill_color = "#FFFFFF";
+    style.primary_color = "#FFE49E";
+    style.fill_color = "#FFF4D2";
     style.fill_enabled = true;
-    style.opacity = 0.52f;
+    style.opacity = 0.38f;
     style.diameter_m = 2.6f;
     style.cutoff = 0.35f;
     style.height_m = 4.2f;

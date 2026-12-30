@@ -39,7 +39,11 @@
     "tagging": "Studio Gắn Thẻ",
     "editor": "Dựng Video & Đồ Họa 3D",
     "board2d": "Bảng Chiến Thuật 2D",
-    "report": "Studio Báo Cáo PDF"
+    "report": "Studio Báo Cáo PDF",
+    "tab_tagging": "Gắn thẻ",
+    "tab_editor": "Biên tập",
+    "tab_tactics": "Chiến thuật",
+    "tab_report": "Báo cáo"
   },
   "toolbar": {
     "play_pause": "Phát / Tạm dừng",
@@ -79,7 +83,15 @@
       "nav_03": "03 Video & Phần cứng",
       "nav_04": "04 Thị giác & Theo dõi",
       "nav_05": "05 Phím tắt & Bảng mã",
-      "nav_06": "06 Lưu trữ & Màn hình"
+      "nav_06": "06 Lưu trữ & Màn hình",
+      "nav_07": "07 Chẩn đoán",
+      "appearance": "Giao diện",
+      "language": "Ngôn ngữ",
+      "hardware": "Phần cứng",
+      "tracking": "Theo dõi",
+      "shortcuts": "Phím tắt",
+      "storage": "Lưu trữ",
+      "diagnostics": "Chẩn đoán"
     },
     "general": {
       "ui_language": "Ngôn ngữ giao diện",
@@ -153,6 +165,19 @@
       "storage_mode": "Chế độ lưu trữ",
       "open_logs": "Mở thư mục nhật ký",
       "reset_defaults": "Khôi phục mặc định"
+    },
+    "diagnostics": {
+      "title": "Chẩn đoán hệ thống",
+      "fps": "Tốc độ khung hình",
+      "hardware_tier": "Cấp phần cứng",
+      "gpu_name": "Card đồ họa",
+      "vram": "VRAM chuyên dụng",
+      "system_ram": "RAM hệ thống",
+      "process_ram": "Bộ nhớ tiến trình",
+      "active_decoder": "Bộ giải mã hoạt động",
+      "runtime_mode": "Chế độ lưu trữ",
+      "portable": "Di động",
+      "appdata": "AppData"
     }
   },
   "tagging": {
@@ -214,7 +239,7 @@
     "notes_label": "Ghi chú chiến thuật",
     "tags_label": "Thẻ tùy chỉnh (cách bằng dấu phẩy)",
     "apply_meta": "Lưu ghi chú",
-    "send_to_editor": "Gửi mục chọn sang Dựng Video ->",
+    "send_to_editor": "Gửi mục chọn tới trình biên tập",
     "sent_to_editor_toast": "Đã gửi tình huống sang trình Dựng Video",
     "lineup_button": "Đội hình",
     "lineup_title": "Lớp phủ Đội hình ra sân",
@@ -455,7 +480,7 @@
     "reset_curve": "Đặt lại đường cong",
     "selected_token": "Quân cầu thủ đang chọn",
     "jersey_number": "Số áo",
-    "player_label": "Nhãn",
+    "player_label": "Vị trí",
     "delete_token": "Xóa cầu thủ",
     "annotation_props": "Chú thích",
     "annotation_color": "Màu",
@@ -465,7 +490,7 @@
     "delete_annotation": "Xóa chú thích",
     "step_caption": "Mô tả chiến thuật",
     "caption_hint": "VD: Triển khai bóng vượt khối phòng ngự tầm trung vào 1/3 cuối sân...",
-    "add_step": "+ Thêm bước",
+    "add_step": "Thêm bước",
     "duplicate_step": "Nhân bản bước",
     "delete_step": "Xóa bước",
     "play": "Phát",
@@ -495,7 +520,7 @@
     "notes_label": "Nhận định phân tích viên",
     "scan_clip_qr": "Quét xem clip",
     "page_label": "Trang",
-    "footer_brand": "replaylark - Nút phát cất cánh bay cao.",
+    "footer_brand": "replaylark",
     "offline_placeholder": "Nguồn video ngoại tuyến - không có ảnh xem trước",
     "builder_title": "Trình tạo báo cáo",
     "cover_section": "Trang bìa & Thông tin trận",
@@ -553,5 +578,21 @@
     "ready": "Sẵn sàng",
     "error": "Lỗi",
     "warning": "Cảnh báo"
+  },
+  "viewport": {
+    "empty_title": "Chưa có video trận đấu",
+    "empty_hint": "Nhập video để bắt đầu gắn thẻ khoảnh khắc.",
+    "empty_hint_tagging": "Nhập video để bắt đầu gắn thẻ khoảnh khắc.",
+    "empty_hint_editor": "Nhập video hoặc gửi clip từ Tagging Studio."
+  },
+  "transport": {
+    "play": "Phát",
+    "pause": "Tạm dừng",
+    "step_back": "Khung hình trước",
+    "step_forward": "Khung hình sau",
+    "jump_back_5s": "Lùi 5 giây",
+    "jump_forward_5s": "Tới 5 giây",
+    "audio": "Âm thanh",
+    "muted": "Tắt tiếng"
   }
 }

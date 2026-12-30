@@ -21,9 +21,10 @@
     "spotlight": {
       "label": "Spotlight",
       "mode": "hybrid_3d",
-      "dim_color": "#0F1012",
-      "dim_opacity": 0.58,
-      "ring_color": "#FFFFFF",
+      "primary_color": "#FFE49E",
+      "fill_color": "#FFF4D2",
+      "opacity": 0.52,
+      "ring_color": "#FFE49E",
       "ring_width": 2.5,
       "radius_meters": 2.2,
       "feather_ratio": 0.25,

@@ -39,7 +39,11 @@
     "tagging": "打点标记工作室",
     "editor": "视频剪辑与战术标注",
     "board2d": "2D 战术板",
-    "report": "PDF 报告工作室"
+    "report": "PDF 报告工作室",
+    "tab_tagging": "标记",
+    "tab_editor": "编辑器",
+    "tab_tactics": "战术板",
+    "tab_report": "报告"
   },
   "toolbar": {
     "play_pause": "播放 / 暂停",
@@ -79,7 +83,15 @@
       "nav_03": "03 视频与硬件",
       "nav_04": "04 视觉与追踪",
       "nav_05": "05 快捷键与面板",
-      "nav_06": "06 存储与双屏"
+      "nav_06": "06 存储与双屏",
+      "nav_07": "07 诊断信息",
+      "appearance": "外观",
+      "language": "语言",
+      "hardware": "硬件",
+      "tracking": "追踪",
+      "shortcuts": "快捷键",
+      "storage": "存储",
+      "diagnostics": "诊断"
     },
     "general": {
       "ui_language": "界面语言",
@@ -153,6 +165,19 @@
       "storage_mode": "存储模式",
       "open_logs": "打开日志文件夹",
       "reset_defaults": "恢复默认设置"
+    },
+    "diagnostics": {
+      "title": "运行时诊断",
+      "fps": "帧率",
+      "hardware_tier": "硬件等级",
+      "gpu_name": "显卡适配器",
+      "vram": "专用显存",
+      "system_ram": "系统内存",
+      "process_ram": "进程内存",
+      "active_decoder": "当前解码器",
+      "runtime_mode": "存储模式",
+      "portable": "便携模式",
+      "appdata": "AppData"
     }
   },
   "tagging": {
@@ -214,7 +239,7 @@
     "notes_label": "战术笔记",
     "tags_label": "自定义标签 (逗号分隔)",
     "apply_meta": "保存笔记",
-    "send_to_editor": "发送所选至剪辑室 ->",
+    "send_to_editor": "发送所选到编辑器",
     "sent_to_editor_toast": "已将片段发送至视频剪辑室",
     "lineup_button": "首发阵容",
     "lineup_title": "首发阵容浮层",
@@ -454,8 +479,8 @@
     "easing_ease_in_out": "平滑进出",
     "reset_curve": "重置曲线",
     "selected_token": "已选球员棋子",
-    "jersey_number": "球衣号",
-    "player_label": "标签",
+    "jersey_number": "号码",
+    "player_label": "位置",
     "delete_token": "删除球员",
     "annotation_props": "标注属性",
     "annotation_color": "颜色",
@@ -465,7 +490,7 @@
     "delete_annotation": "删除标注",
     "step_caption": "战术说明",
     "caption_hint": "例如：后场组织突破中位防守进入进攻三区...",
-    "add_step": "+ 添加步骤",
+    "add_step": "添加步骤",
     "duplicate_step": "复制步骤",
     "delete_step": "删除步骤",
     "play": "播放",
@@ -495,7 +520,7 @@
     "notes_label": "分析师点评",
     "scan_clip_qr": "扫码看片段",
     "page_label": "页",
-    "footer_brand": "replaylark - 展翅起飞的播放键。",
+    "footer_brand": "replaylark",
     "offline_placeholder": "视频源离线 - 无法预览画面",
     "builder_title": "报告生成器",
     "cover_section": "封面与比赛信息",
@@ -553,5 +578,21 @@
     "ready": "就绪",
     "error": "错误",
     "warning": "警告"
+  },
+  "viewport": {
+    "empty_title": "暂无比赛视频",
+    "empty_hint": "导入视频以开始标记精彩瞬间。",
+    "empty_hint_tagging": "导入视频以开始标记精彩瞬间。",
+    "empty_hint_editor": "导入视频或从标记工作室发送片段。"
+  },
+  "transport": {
+    "play": "播放",
+    "pause": "暂停",
+    "step_back": "上一帧",
+    "step_forward": "下一帧",
+    "jump_back_5s": "后退5秒",
+    "jump_forward_5s": "前进5秒",
+    "audio": "音频",
+    "muted": "静音"
   }
 }

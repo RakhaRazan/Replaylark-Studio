@@ -334,12 +334,36 @@ TEST(VisionTurfAndAutoDetector, EstimatesTurfAndHandlesNoisyFrames) {
 
     const TurfHsvParams params = TurfSegmentation::estimateFromPitchInterior(frame, gt_p2i, pitch);
     EXPECT_LT(params.h_min, params.h_max);
-    EXPECT_GE(params.h_min, 18.0f);
-    EXPECT_LE(params.h_max, 105.0f);
+    EXPECT_GE(params.h_min, 25.0f);
+    EXPECT_LE(params.h_max, 92.0f);
+    EXPECT_LE(params.h_max - params.h_min, 42.0f);
+    EXPECT_GE(params.s_min, 35.0f);
+    EXPECT_GE(params.v_min, 25.0f);
 
     const cv::Mat mask = TurfSegmentation::buildTurfMask(frame, params);
     ASSERT_FALSE(mask.empty());
     EXPECT_GT(cv::countNonZero(mask), 5000);
+
+    // Mixed non-grass (yellow/cyan/white/red LED boards & crowd) + green pitch must stay tight.
+    cv::Mat mixed(360, 640, CV_8UC3, cv::Scalar(42, 128, 48));
+    cv::rectangle(mixed, cv::Rect(0, 0, 640, 90), cv::Scalar(20, 210, 235), -1);   // Bright yellow/orange LED
+    cv::rectangle(mixed, cv::Rect(0, 90, 220, 70), cv::Scalar(230, 200, 30), -1); // Bright cyan banner
+    cv::rectangle(mixed, cv::Rect(220, 90, 200, 70), cv::Scalar(240, 240, 240), -1); // White overlay
+    cv::rectangle(mixed, cv::Rect(420, 90, 220, 70), cv::Scalar(40, 40, 220), -1); // Red kit/board
+    const TurfHsvParams mixed_params = TurfSegmentation::estimateFromFrame(mixed);
+    EXPECT_GE(mixed_params.h_min, 25.0f);
+    EXPECT_LE(mixed_params.h_max, 92.0f);
+    EXPECT_LE(mixed_params.h_max - mixed_params.h_min, 42.0f);
+    EXPECT_GE(mixed_params.s_min, 35.0f);
+    EXPECT_GE(mixed_params.v_min, 25.0f);
+
+    // Non-grass close-up (< 8% grass) must return safe stadium-turf fallback.
+    const cv::Mat no_grass(360, 640, CV_8UC3, cv::Scalar(200, 40, 40));
+    const TurfHsvParams fb = TurfSegmentation::estimateFromFrame(no_grass);
+    EXPECT_FLOAT_EQ(fb.h_min, 32.0f);
+    EXPECT_FLOAT_EQ(fb.h_max, 82.0f);
+    EXPECT_FLOAT_EQ(fb.s_min, 40.0f);
+    EXPECT_FLOAT_EQ(fb.v_min, 35.0f);
 
     // PitchAutoDetector must return std::nullopt cleanly on dark/noisy non-pitch frame.
     PitchAutoDetector detector;

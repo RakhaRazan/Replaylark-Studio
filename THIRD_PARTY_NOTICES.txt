@@ -76,3 +76,14 @@ authors and is governed by its own license terms.
     License: BSD-3-Clause
     Usage: Unit and integration testing framework (dev/test builds only).
     Website: https://github.com/google/googletest
+
+15. Inter
+    License: SIL Open Font License 1.1 (OFL-1.1)
+    Usage: Primary studio UI typography (assets/fonts/Inter-Regular.ttf, Inter-SemiBold.ttf).
+    Website: https://rsms.me/inter/
+
+16. Lucide Icons
+    License: ISC
+    Usage: Single 16 px stroke icon set for studio chrome and toolbars (assets/fonts/lucide.ttf).
+    Website: https://lucide.dev/
+

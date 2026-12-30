@@ -138,6 +138,16 @@ std::string LocalizationManager::humanizeFallbackKey(const std::string& key) {
     return out.empty() ? "Untitled" : out;
 }
 
+bool LocalizationManager::hasKey(std::string_view key) const {
+    const std::string k(key);
+    const auto it_a = active_strings_.find(k);
+    if (it_a != active_strings_.end() && !it_a->second.empty()) {
+        return true;
+    }
+    const auto it_f = fallback_strings_.find(k);
+    return it_f != fallback_strings_.end() && !it_f->second.empty();
+}
+
 std::string LocalizationManager::tr(const std::string& key) const {
     if (const auto it = active_strings_.find(key);
         it != active_strings_.end() && !it->second.empty()) {

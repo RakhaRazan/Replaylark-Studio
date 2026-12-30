@@ -217,6 +217,130 @@ std::vector<std::string> wrapTextLines(
     return lines;
 }
 
+std::string ellipsizeTextToWidth(
+    HPDF_Page page,
+    HPDF_Font font,
+    float size_pt,
+    const std::string& text,
+    float max_width_pt,
+    bool utf8_supported
+) {
+    if (text.empty() || max_width_pt <= 12.0f) {
+        return {};
+    }
+    const std::string safe = sanitizeForFont(text, utf8_supported);
+    if (measureTextWidth(page, font, size_pt, safe, utf8_supported) <= max_width_pt) {
+        return safe;
+    }
+    const std::string ellipsis = "...";
+    const float ellipsis_w = measureTextWidth(page, font, size_pt, ellipsis, utf8_supported);
+    if (ellipsis_w >= max_width_pt) {
+        return ellipsis;
+    }
+
+    size_t len = safe.size();
+    while (len > 0) {
+        // Step back one full UTF-8 codepoint.
+        --len;
+        while (len > 0 && (static_cast<unsigned char>(safe[len]) & 0xC0u) == 0x80u) {
+            --len;
+        }
+        std::string trimmed = safe.substr(0, len);
+        while (!trimmed.empty() && trimmed.back() == ' ') {
+            trimmed.pop_back();
+        }
+        const std::string cand = trimmed + ellipsis;
+        if (measureTextWidth(page, font, size_pt, cand, utf8_supported) <= max_width_pt) {
+            return cand;
+        }
+    }
+    return ellipsis;
+}
+
+std::string toLowerAsciiKey(std::string s) {
+    for (char& ch : s) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    return s;
+}
+
+std::string localizeTacticalLabel(
+    const LocalizationManager& i18n,
+    const std::string& raw_label,
+    const std::string& output_lang
+) {
+    if (raw_label.empty()) {
+        return raw_label;
+    }
+    // 1. Check active i18n dictionary first using canonical slug keys.
+    std::string slug;
+    slug.reserve(raw_label.size());
+    for (unsigned char ch : raw_label) {
+        if (std::isalnum(ch)) {
+            slug.push_back(static_cast<char>(std::tolower(ch)));
+        } else if (ch == ' ' || ch == '-' || ch == '_') {
+            if (slug.empty() || slug.back() != '_') {
+                slug.push_back('_');
+            }
+        }
+    }
+    while (!slug.empty() && slug.back() == '_') {
+        slug.pop_back();
+    }
+
+    const std::string candidates[3] = {
+        "report.phase_" + slug,
+        "tag." + slug,
+        "phase." + slug
+    };
+    for (const auto& key : candidates) {
+        if (i18n.hasKey(key)) {
+            return i18n.tr(key);
+        }
+    }
+
+    // 2. Built-in localized mapping for standard Pro_Tactical phases and tags.
+    const std::string lang = toLowerAsciiKey(output_lang);
+    if (lang.empty() || lang == "en" || lang.rfind("en-", 0) == 0 || lang.rfind("en_", 0) == 0) {
+        return raw_label;
+    }
+
+    struct StandardEntry {
+        const char* slug;
+        const char* id_str;
+        const char* es_str;
+        const char* fr_str;
+        const char* de_str;
+        const char* pt_str;
+        const char* it_str;
+    };
+    static constexpr StandardEntry kTable[] = {
+        {"attacking",   "Menyerang",          "Ataque",           "Attaque",          "Angriff",        "Ataque",           "Attacco"},
+        {"defending",   "Bertahan",           "Defensa",          "Defense",          "Verteidigung",   "Defesa",           "Difesa"},
+        {"transition",  "Transisi",           "Transicion",       "Transition",       "Umschaltspiel",  "Transicao",        "Transizione"},
+        {"set_pieces",  "Bola Mati",          "Balon Parado",     "Coups de Pied",    "Standards",      "Bola Parada",      "Palle Inattive"},
+        {"buildup",     "Membangun Serangan", "Salida de Balon",  "Construction",     "Spielaufbau",    "Construcao",       "Costruzione"},
+        {"progression", "Progresi",           "Progresion",       "Progression",      "Spielvortrag",   "Progressao",       "Progressione"},
+        {"final_third", "Sepertiga Akhir",    "Ultimo Tercio",    "Dernier Tiers",    "Letztes Drittel","Ultimo Terco",     "Ultimo Terzo"},
+        {"mid_block",   "Blok Menengah",      "Bloque Medio",     "Bloc Median",      "Mittelfeldpress","Bloco Medio",      "Blocco Medio"},
+        {"key_play",    "Permainan Kunci",    "Jugada Clave",     "Action Cle",       "Schlusselszene", "Jogada Chave",     "Azione Chiave"},
+        {"shot",        "Tembakan",           "Disparo",          "Tir",              "Abschluss",      "Finalizacao",      "Tiro"}
+    };
+
+    for (const auto& entry : kTable) {
+        if (slug == entry.slug) {
+            if (lang == "id" || lang.rfind("id-", 0) == 0) return entry.id_str;
+            if (lang == "es" || lang.rfind("es-", 0) == 0) return entry.es_str;
+            if (lang == "fr" || lang.rfind("fr-", 0) == 0) return entry.fr_str;
+            if (lang == "de" || lang.rfind("de-", 0) == 0) return entry.de_str;
+            if (lang == "pt" || lang.rfind("pt-", 0) == 0) return entry.pt_str;
+            if (lang == "it" || lang.rfind("it-", 0) == 0) return entry.it_str;
+            break;
+        }
+    }
+    return raw_label;
+}
+
 void drawVectorQrCode(
     HPDF_Page page,
     const std::string& url,
@@ -287,12 +411,36 @@ HPDF_Page addStyledA4Page(
     return page;
 }
 
-HPDF_Image loadLogoImageToPdf(HPDF_Doc pdf, const std::filesystem::path& logo_path) {
-    if (logo_path.empty() || !std::filesystem::exists(logo_path)) {
+HPDF_Image loadLogoImageToPdf(
+    HPDF_Doc pdf,
+    const std::filesystem::path& logo_path,
+    PdfRgb page_bg_rgb
+) {
+    if (logo_path.empty()) {
         return nullptr;
     }
-    // Load via OpenCV (handles UTF-16 Unicode paths safely) and re-encode to JPEG in memory.
-    std::ifstream ifs(logo_path, std::ios::binary);
+
+    // Prefer crisp 256px brand logo if a legacy 64px filename is supplied.
+    std::filesystem::path resolved_path = logo_path;
+    {
+        const std::string fname_l = toLowerAsciiKey(resolved_path.filename().string());
+        if (fname_l == "logo_dark.png" || fname_l == "logo_light.png") {
+            const std::string hi_name = (fname_l == "logo_light.png")
+                ? "logo_light_256.png"
+                : "logo_dark_256.png";
+            const std::filesystem::path hi_candidate = resolved_path.parent_path() / hi_name;
+            std::error_code ec;
+            if (std::filesystem::exists(hi_candidate, ec) && !ec) {
+                resolved_path = hi_candidate;
+            }
+        }
+    }
+    if (!std::filesystem::exists(resolved_path)) {
+        return nullptr;
+    }
+
+    // Load via OpenCV preserving RGBA alpha (handles UTF-16 Unicode paths safely).
+    std::ifstream ifs(resolved_path, std::ios::binary);
     if (!ifs.is_open()) {
         return nullptr;
     }
@@ -300,12 +448,42 @@ HPDF_Image loadLogoImageToPdf(HPDF_Doc pdf, const std::filesystem::path& logo_pa
     if (raw.empty()) {
         return nullptr;
     }
-    cv::Mat img = cv::imdecode(raw, cv::IMREAD_COLOR);
+    cv::Mat img = cv::imdecode(raw, cv::IMREAD_UNCHANGED);
     if (img.empty()) {
         return nullptr;
     }
+
+    // Composite transparent RGBA logos onto solid page_bg BGR canvas before JPEG encoding
+    // so rounded brand icons have zero black square corners on Light or Dark covers.
+    cv::Mat bgr;
+    if (img.channels() == 4) {
+        const float bg_b = std::clamp(page_bg_rgb.b, 0.0f, 1.0f) * 255.0f;
+        const float bg_g = std::clamp(page_bg_rgb.g, 0.0f, 1.0f) * 255.0f;
+        const float bg_r = std::clamp(page_bg_rgb.r, 0.0f, 1.0f) * 255.0f;
+        bgr.create(img.rows, img.cols, CV_8UC3);
+        for (int y = 0; y < img.rows; ++y) {
+            const uint8_t* srow = img.ptr<uint8_t>(y);
+            uint8_t* drow = bgr.ptr<uint8_t>(y);
+            for (int x = 0; x < img.cols; ++x) {
+                const int sx = x * 4;
+                const int dx = x * 3;
+                const float a = static_cast<float>(srow[sx + 3]) / 255.0f;
+                const float inv_a = 1.0f - a;
+                drow[dx + 0] = static_cast<uint8_t>(std::clamp(std::lround(static_cast<float>(srow[sx + 0]) * a + bg_b * inv_a), 0L, 255L));
+                drow[dx + 1] = static_cast<uint8_t>(std::clamp(std::lround(static_cast<float>(srow[sx + 1]) * a + bg_g * inv_a), 0L, 255L));
+                drow[dx + 2] = static_cast<uint8_t>(std::clamp(std::lround(static_cast<float>(srow[sx + 2]) * a + bg_r * inv_a), 0L, 255L));
+            }
+        }
+    } else if (img.channels() == 3) {
+        bgr = img;
+    } else if (img.channels() == 1) {
+        cv::cvtColor(img, bgr, cv::COLOR_GRAY2BGR);
+    } else {
+        return nullptr;
+    }
+
     std::vector<uint8_t> jpg;
-    if (!cv::imencode(".jpg", img, jpg, {cv::IMWRITE_JPEG_QUALITY, 92}) || jpg.empty()) {
+    if (!cv::imencode(".jpg", bgr, jpg, {cv::IMWRITE_JPEG_QUALITY, 95}) || jpg.empty()) {
         return nullptr;
     }
     return HPDF_LoadJpegImageFromMem(pdf, jpg.data(), static_cast<HPDF_UINT>(jpg.size()));
@@ -434,20 +612,35 @@ Result<PdfExportResult> PdfReportWriter::generatePdf(
     HPDF_Font font_bold = nullptr;
 
     if (HPDF_UseUTFEncodings(pdf) == HPDF_OK && HPDF_SetCurrentEncoder(pdf, "UTF-8") == HPDF_OK) {
-        const char* kRegCandidates[] = {
-            "C:\\Windows\\Fonts\\segoeui.ttf",
-            "C:\\Windows\\Fonts\\arial.ttf",
-            "C:\\Windows\\Fonts\\calibri.ttf"
-        };
-        const char* kBoldCandidates[] = {
-            "C:\\Windows\\Fonts\\segoeuib.ttf",
-            "C:\\Windows\\Fonts\\arialbd.ttf",
-            "C:\\Windows\\Fonts\\calibrib.ttf"
-        };
+        const std::string lang_l = toLowerAsciiKey(config.output_language);
+        const bool prefer_inter = (
+            lang_l.empty() || lang_l == "en" || lang_l == "id" || lang_l == "es" ||
+            lang_l == "fr" || lang_l == "de" || lang_l == "pt" || lang_l == "it" ||
+            lang_l == "nl" || lang_l == "tr" || lang_l == "pl"
+        );
+        std::vector<std::filesystem::path> reg_candidates;
+        std::vector<std::filesystem::path> bold_candidates;
+        if (prefer_inter) {
+            if (!config.assets_dir.empty()) {
+                reg_candidates.push_back(config.assets_dir / L"fonts" / L"Inter-Regular.ttf");
+                reg_candidates.push_back(config.assets_dir / L"fonts" / L"Inter-SemiBold.ttf");
+                bold_candidates.push_back(config.assets_dir / L"fonts" / L"Inter-SemiBold.ttf");
+            }
+            reg_candidates.emplace_back(L"assets/fonts/Inter-Regular.ttf");
+            reg_candidates.emplace_back(L"assets/fonts/Inter-SemiBold.ttf");
+            bold_candidates.emplace_back(L"assets/fonts/Inter-SemiBold.ttf");
+        }
+        reg_candidates.emplace_back(L"C:\\Windows\\Fonts\\segoeui.ttf");
+        reg_candidates.emplace_back(L"C:\\Windows\\Fonts\\arial.ttf");
+        reg_candidates.emplace_back(L"C:\\Windows\\Fonts\\calibri.ttf");
+        bold_candidates.emplace_back(L"C:\\Windows\\Fonts\\segoeuib.ttf");
+        bold_candidates.emplace_back(L"C:\\Windows\\Fonts\\arialbd.ttf");
+        bold_candidates.emplace_back(L"C:\\Windows\\Fonts\\calibrib.ttf");
 
-        for (const char* path : kRegCandidates) {
+        for (const auto& path : reg_candidates) {
             if (std::filesystem::exists(path)) {
-                const char* fname = HPDF_LoadTTFontFromFile(pdf, path, HPDF_TRUE);
+                const std::string p_str = path.string();
+                const char* fname = HPDF_LoadTTFontFromFile(pdf, p_str.c_str(), HPDF_TRUE);
                 if (fname != nullptr) {
                     font_reg = HPDF_GetFont(pdf, fname, "UTF-8");
                     if (font_reg != nullptr) {
@@ -458,9 +651,10 @@ Result<PdfExportResult> PdfReportWriter::generatePdf(
                 pdf_guard.clearError();
             }
         }
-        for (const char* path : kBoldCandidates) {
+        for (const auto& path : bold_candidates) {
             if (std::filesystem::exists(path)) {
-                const char* fname = HPDF_LoadTTFontFromFile(pdf, path, HPDF_TRUE);
+                const std::string p_str = path.string();
+                const char* fname = HPDF_LoadTTFontFromFile(pdf, p_str.c_str(), HPDF_TRUE);
                 if (fname != nullptr) {
                     font_bold = HPDF_GetFont(pdf, fname, "UTF-8");
                     if (font_bold != nullptr) {
@@ -494,10 +688,10 @@ Result<PdfExportResult> PdfReportWriter::generatePdf(
         // Top Accent Header Bar
         fillRect(page, 0.0f, kA4HeightPt - 18.0f, kA4WidthPt, 18.0f, theme.accent);
 
-        // Optional Club Logo (aspect-ratio preserved)
+        // Optional Club Logo (aspect-ratio preserved, alpha-composited onto page_bg)
         float cursor_y = kA4HeightPt - 90.0f;
         if (!config.club_logo_path.empty()) {
-            HPDF_Image logo_img = loadLogoImageToPdf(pdf, config.club_logo_path);
+            HPDF_Image logo_img = loadLogoImageToPdf(pdf, config.club_logo_path, theme.page_bg);
             if (logo_img != nullptr) {
                 const float lw = static_cast<float>(std::max<HPDF_UINT>(1, HPDF_Image_GetWidth(logo_img)));
                 const float lh = static_cast<float>(std::max<HPDF_UINT>(1, HPDF_Image_GetHeight(logo_img)));
@@ -593,7 +787,15 @@ Result<PdfExportResult> PdfReportWriter::generatePdf(
         const size_t max_rows = std::min<size_t>(phases.size(), 8);
         for (size_t i = 0; i < max_rows; ++i) {
             const float row_y = y - static_cast<float>(i) * 24.0f;
-            drawText(page, font_reg, 9.5f, kMarginPt, row_y + 4.0f, phases[i].first, theme.ink_primary, utf8_supported);
+            const std::string phase_lbl = ellipsizeTextToWidth(
+                page,
+                font_reg,
+                9.5f,
+                localizeTacticalLabel(i18n, phases[i].first, config.output_language),
+                label_col_w - 8.0f,
+                utf8_supported
+            );
+            drawText(page, font_reg, 9.5f, kMarginPt, row_y + 4.0f, phase_lbl, theme.ink_primary, utf8_supported);
             fillRect(page, kMarginPt + label_col_w, row_y, bar_max_w, 14.0f, theme.card_bg);
             const float bw = (static_cast<float>(phases[i].second) / static_cast<float>(max_phase)) * bar_max_w;
             fillRect(page, kMarginPt + label_col_w, row_y, std::max(4.0f, bw), 14.0f, theme.accent);
@@ -656,7 +858,8 @@ Result<PdfExportResult> PdfReportWriter::generatePdf(
             if (i % 2 == 0) {
                 fillRect(page, kMarginPt, row_y - 4.0f, avail_w, 20.0f, theme.card_bg);
             }
-            drawText(page, font_reg, 9.5f, kMarginPt + 8.0f, row_y + 2.0f, tags[i].first, theme.ink_primary, utf8_supported);
+            const std::string tag_lbl = localizeTacticalLabel(i18n, tags[i].first, config.output_language);
+            drawText(page, font_reg, 9.5f, kMarginPt + 8.0f, row_y + 2.0f, tag_lbl, theme.ink_primary, utf8_supported);
             drawText(page, font_bold, 9.5f, kMarginPt + avail_w - 42.0f, row_y + 2.0f, std::to_string(tags[i].second), theme.accent, utf8_supported);
         }
     }
@@ -725,14 +928,21 @@ Result<PdfExportResult> PdfReportWriter::generatePdf(
                 const float img_x = kMarginPt + 12.0f;
                 const float img_y = card_y + card_h - img_h - 36.0f;
 
-                // Top header inside card: Category badge + Title + Timestamp
+                // Top header inside card: Category badge + Title + Timestamp (width-clamped to avoid collision)
                 fillRect(page, img_x, card_y + card_h - 24.0f, 8.0f, 12.0f, sent_col);
-                drawText(page, font_bold, 11.0f, img_x + 14.0f, card_y + card_h - 22.0f, item.title, theme.ink_primary, utf8_supported);
+                float badge_w = 0.0f;
                 if (config.include_timestamps) {
-                    const std::string badge = item.category + "  |  " + item.timestamp_label;
-                    const float bw = measureTextWidth(page, font_reg, 8.5f, badge, utf8_supported);
-                    drawText(page, font_reg, 8.5f, kMarginPt + avail_w - bw - 12.0f, card_y + card_h - 21.0f, badge, theme.ink_muted, utf8_supported);
+                    const std::string loc_cat = localizeTacticalLabel(i18n, item.category, config.output_language);
+                    const std::string badge = loc_cat + "  |  " + item.timestamp_label;
+                    badge_w = measureTextWidth(page, font_reg, 8.5f, badge, utf8_supported);
+                    drawText(page, font_reg, 8.5f, kMarginPt + avail_w - badge_w - 12.0f, card_y + card_h - 21.0f, badge, theme.ink_muted, utf8_supported);
                 }
+                const float max_two_title_w = std::max(
+                    60.0f,
+                    avail_w - 24.0f - 14.0f - (config.include_timestamps ? (badge_w + 10.0f) : 0.0f)
+                );
+                const std::string safe_title = ellipsizeTextToWidth(page, font_bold, 11.0f, item.title, max_two_title_w, utf8_supported);
+                drawText(page, font_bold, 11.0f, img_x + 14.0f, card_y + card_h - 22.0f, safe_title, theme.ink_primary, utf8_supported);
 
                 if (frame_img != nullptr) {
                     HPDF_Page_DrawImage(page, frame_img, img_x, img_y, img_w, img_h);
@@ -792,16 +1002,42 @@ Result<PdfExportResult> PdfReportWriter::generatePdf(
                 strokeRect(page, card_x, card_y, card_w, card_h, theme.border, 0.8f);
 
                 const float pad = 10.0f;
+                const float ts_width = config.include_timestamps
+                    ? measureTextWidth(page, font_reg, 8.0f, item.timestamp_label, utf8_supported)
+                    : 0.0f;
+                const float max_title_w = std::max(
+                    40.0f,
+                    card_w - pad * 2.0f - 12.0f - (config.include_timestamps ? (ts_width + 8.0f) : 0.0f)
+                );
+
                 fillRect(page, card_x + pad, card_y + card_h - 20.0f, 6.0f, 10.0f, sent_col);
-                drawText(page, font_bold, 9.5f, card_x + pad + 10.0f, card_y + card_h - 19.0f, item.title, theme.ink_primary, utf8_supported);
                 if (config.include_timestamps) {
-                    const float tw = measureTextWidth(page, font_reg, 8.0f, item.timestamp_label, utf8_supported);
-                    drawText(page, font_reg, 8.0f, card_x + card_w - pad - tw, card_y + card_h - 18.0f, item.timestamp_label, theme.ink_muted, utf8_supported);
+                    drawText(page, font_reg, 8.0f, card_x + card_w - pad - ts_width, card_y + card_h - 18.0f, item.timestamp_label, theme.ink_muted, utf8_supported);
+                }
+
+                // Wrap cleanly into up to 2 lines (ellipsizing line 2 if needed) so titles never
+                // collide with timestamps or overflow card/page margins.
+                const auto title_lines = wrapTextLines(page, font_bold, 9.5f, item.title, max_title_w, utf8_supported);
+                float header_h = 28.0f;
+                if (title_lines.size() <= 1) {
+                    const std::string line0 = title_lines.empty()
+                        ? std::string{}
+                        : ellipsizeTextToWidth(page, font_bold, 9.5f, title_lines[0], max_title_w, utf8_supported);
+                    drawText(page, font_bold, 9.5f, card_x + pad + 10.0f, card_y + card_h - 19.0f, line0, theme.ink_primary, utf8_supported);
+                } else {
+                    header_h = 39.0f;
+                    drawText(page, font_bold, 9.5f, card_x + pad + 10.0f, card_y + card_h - 18.0f, title_lines[0], theme.ink_primary, utf8_supported);
+                    std::string rest = title_lines[1];
+                    for (size_t ti = 2; ti < title_lines.size(); ++ti) {
+                        rest += " " + title_lines[ti];
+                    }
+                    const std::string line1 = ellipsizeTextToWidth(page, font_bold, 9.5f, rest, max_title_w, utf8_supported);
+                    drawText(page, font_bold, 9.5f, card_x + pad + 10.0f, card_y + card_h - 29.0f, line1, theme.ink_primary, utf8_supported);
                 }
 
                 const float img_w = card_w - pad * 2.0f;
                 const float img_h = img_w * (9.0f / 16.0f);
-                const float img_y = card_y + card_h - 28.0f - img_h;
+                const float img_y = card_y + card_h - header_h - img_h;
                 if (frame_img != nullptr) {
                     HPDF_Page_DrawImage(page, frame_img, card_x + pad, img_y, img_w, img_h);
                     strokeRect(page, card_x + pad, img_y, img_w, img_h, theme.border, 0.5f);

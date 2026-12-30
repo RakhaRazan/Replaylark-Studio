@@ -4,6 +4,7 @@
 
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -21,6 +22,9 @@ public:
 
     // Translates key with Anti-Leak Guard: active -> en fallback -> humanized trailing token.
     std::string tr(const std::string& key) const;
+
+    // Returns true if key exists in active or fallback locale dictionary (without Anti-Leak Guard).
+    bool hasKey(std::string_view key) const;
 
     // Measurement formatting helpers (metric vs imperial).
     static std::string formatDistance(double meters, UnitSystem units = UnitSystem::Metric);

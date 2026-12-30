@@ -8,7 +8,9 @@
 #include "core/HardwareCapabilities.hpp"
 #include "core/LocalizationManager.hpp"
 #include "core/Logger.hpp"
+#include "core/AnalystShowcase.hpp"
 #include "core/PortablePaths.hpp"
+#include "core/SamplesSelfTest.hpp"
 #include "core/SettingsManager.hpp"
 #include "core/ThreadPool.hpp"
 #include "core/Types.hpp"
@@ -2638,9 +2640,15 @@ int WINAPI wWinMain(
     bool self_test_tagging = false;
     bool self_test_vision = false;
     bool self_test_render = false;
+    bool self_test_samples = false;
+    bool demo_analyst = false;
+    bool full_breakdown = false;
+    bool full_game = false;
     bool smoke_ui = false;
     bool force_cpu = false;
     std::filesystem::path self_test_media_path;
+    SamplesSelfTestOptions samples_opts;
+    AnalystShowcaseOptions demo_opts;
     for (size_t i = 0; i < args.size(); ++i) {
         const auto& arg = args[i];
         if (arg == L"--self-test-all") {
@@ -2660,15 +2668,59 @@ int WINAPI wWinMain(
             self_test_vision = true;
         } else if (arg == L"--self-test-render") {
             self_test_render = true;
+        } else if (arg == L"--self-test-samples") {
+            self_test_samples = true;
+            if (i + 1 < args.size() && args[i + 1].rfind(L"--", 0) != 0) {
+                samples_opts.target_path = std::filesystem::path(args[++i]);
+                samples_opts.explicit_target_path = true;
+            }
+        } else if (arg == L"--demo-analyst") {
+            demo_analyst = true;
+            if (i + 1 < args.size() && args[i + 1].rfind(L"--", 0) != 0) {
+                demo_opts.target_path = std::filesystem::path(args[++i]);
+                demo_opts.explicit_target_path = true;
+            }
+        } else if (arg == L"--full-breakdown") {
+            full_breakdown = true;
+            if (i + 1 < args.size() && args[i + 1].rfind(L"--", 0) != 0) {
+                demo_opts.target_path = std::filesystem::path(args[++i]);
+                demo_opts.explicit_target_path = true;
+            }
+        } else if (arg == L"--full-game") {
+            full_game = true;
+            if (i + 1 < args.size() && args[i + 1].rfind(L"--", 0) != 0) {
+                demo_opts.target_path = std::filesystem::path(args[++i]);
+                demo_opts.explicit_target_path = true;
+            }
+        } else if (arg == L"--output-dir") {
+            if (i + 1 < args.size() && args[i + 1].rfind(L"--", 0) != 0) {
+                demo_opts.output_dir = std::filesystem::path(args[++i]);
+                demo_opts.explicit_output_dir = true;
+            }
+        } else if (arg == L"--slice-sec") {
+            if (i + 1 < args.size()) {
+                try {
+                    samples_opts.slice_sec = std::stoi(args[++i]);
+                } catch (...) {
+                    samples_opts.slice_sec = 5;
+                }
+            }
+        } else if (arg == L"--keep-artifacts") {
+            if (i + 1 < args.size() && args[i + 1].rfind(L"--", 0) != 0) {
+                samples_opts.keep_artifacts_dir = std::filesystem::path(args[++i]);
+            }
         } else if (arg == L"--smoke-ui") {
             smoke_ui = true;
         } else if (arg == L"--force-cpu") {
             force_cpu = true;
         }
     }
+    samples_opts.force_cpu = force_cpu;
+    demo_opts.force_cpu = force_cpu;
 
     const bool headless = self_test_all || self_test_hw || self_test_db || self_test_media ||
-                          self_test_tagging || self_test_vision || self_test_render || smoke_ui;
+                          self_test_tagging || self_test_vision || self_test_render ||
+                          self_test_samples || demo_analyst || full_breakdown || full_game || smoke_ui;
 
     // Single-instance guard (Audit Gate A1: RAII UniqueHandle).
     UniqueHandle instance_mutex(::CreateMutexW(
@@ -2711,6 +2763,14 @@ int WINAPI wWinMain(
         exit_code = runSelfTestVision(paths, force_cpu);
     } else if (self_test_render) {
         exit_code = runSelfTestRender(paths, force_cpu);
+    } else if (self_test_samples) {
+        exit_code = runSamplesSelfTest(paths, samples_opts);
+    } else if (demo_analyst) {
+        exit_code = runAnalystShowcase(paths, demo_opts);
+    } else if (full_breakdown) {
+        exit_code = runFullTacticalBreakdown(paths, demo_opts);
+    } else if (full_game) {
+        exit_code = runFullGameAnalysis(paths, demo_opts);
     } else if (smoke_ui) {
         exit_code = runSmokeUi(paths, process_start, force_cpu);
     } else {
