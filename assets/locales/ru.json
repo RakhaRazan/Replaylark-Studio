@@ -39,7 +39,10 @@
     "tools": "Инструменты",
     "help_shortcuts": "Горячие клавиши",
     "help_diagnostics": "Диагностика системы",
-    "help_quick_start": "Краткое руководство"
+    "help_quick_start": "Краткое руководство",
+    "file_close_project": "Закрыть проект",
+    "menu": "Меню",
+    "view_tools": "Вид и инструменты"
   },
   "workspaces": {
     "tagging": "Студия тегирования",
@@ -461,7 +464,11 @@
     "hide_layer": "Скрыть слой",
     "layers_title": "Active Layers",
     "no_layers": "Draw on the pitch to add tactical layers.",
-    "reanchor_prompt": "Click player feet to re-anchor position..."
+    "reanchor_prompt": "Click player feet to re-anchor position...",
+    "callout_placeholder": "Введите текст...",
+    "player_tracking": "Трекинг игрока",
+    "size": "Размер",
+    "turf_keying": "Turf Keying"
   },
   "timeline": {
     "track_video": "Видео",
@@ -697,7 +704,11 @@
     "loading": "Загрузка...",
     "ready": "Готово",
     "error": "Ошибка",
-    "warning": "Предупреждение"
+    "warning": "Предупреждение",
+    "hide": "Скрыть",
+    "off": "ВЫКЛ",
+    "on": "ВКЛ",
+    "show": "Показать"
   },
   "viewport": {
     "empty_title": "Видео матча еще не загружено",
@@ -713,7 +724,8 @@
     "jump_back_5s": "Назад на 5 с",
     "jump_forward_5s": "Вперед на 5 с",
     "audio": "Звук",
-    "muted": "Без звука"
+    "muted": "Без звука",
+    "speed": "Скорость воспроизведения"
   },
   "about": {
     "title": "О программе Replaylark",
@@ -933,7 +945,14 @@
     "board2d_step_deleted": "Шаг удалён",
     "report_logo_loaded": "Логотип клуба загружен для обложки",
     "report_logo_removed": "Логотип клуба удалён",
-    "report_snapshot_updated": "Снимок элемента отчёта обновлён"
+    "report_snapshot_updated": "Снимок элемента отчёта обновлён",
+    "demo_open_failed": "Failed to launch 3D demo",
+    "project_open_failed": "Failed to open project",
+    "project_save_failed": "Failed to save project",
+    "settings_reset": "Reset settings to defaults",
+    "settings_reset_failed": "Failed to reset settings",
+    "settings_save_failed": "Failed to save settings",
+    "unsupported_file": "Unsupported file type dropped"
   },
   "command_palette": {
     "title": "Быстрые действия и клипы",
@@ -948,7 +967,14 @@
     "act_split_clip": "Разрезать клип",
     "act_stop_frame": "Добавить стоп-кадр",
     "act_toggle_turf": "Переключить кеинг газона",
-    "hint_nav": "Вверх/Вниз выбор  -  Enter выполнить  -  Esc закрыть"
+    "hint_nav": "Вверх/Вниз выбор  -  Enter выполнить  -  Esc закрыть",
+    "set_appearance": "Settings: Appearance & Theme",
+    "set_diagnostics": "Settings: Diagnostics & System Test",
+    "set_hardware": "Settings: Hardware & Dual-Screen",
+    "set_language": "Settings: Language (13 Locales)",
+    "set_shortcuts": "Settings: Keyboard Shortcuts",
+    "set_storage": "Settings: Storage & Auto-Proxy Cache",
+    "set_tracking": "Settings: Tracking & 3D Calibration"
   },
   "mini_toolbar": {
     "solid": "Сплошная",
@@ -966,7 +992,9 @@
     "color_tip": "Применить цвет",
     "apply_text": "ОК",
     "duplicate": "Duplicate",
-    "delete": "Delete"
+    "delete": "Delete",
+    "larger": "Larger",
+    "smaller": "Smaller"
   },
   "pitch_mode": {
     "mode_2d": "2D-слой",
@@ -980,7 +1008,8 @@
     "manual_4pt": "Вручную (4 точки)",
     "calibrated": "Калибровано",
     "recalibrate_tip": "Поле откалибровано. Нажмите для повторной калибровки.",
-    "manual_progress": "Укажите углы поля"
+    "manual_progress": "Укажите углы поля",
+    "mode_tracked": "3D Tracked"
   },
   "start_screen": {
     "headline": "Студия тактического видеоанализа",
@@ -998,7 +1027,13 @@
     "date_days_ago_suffix": " дн. назад",
     "date_months_ago_suffix": " мес. назад",
     "continue_workspace": "Перейти в пустую студию",
-    "demo_loaded_toast": "Интерактивное 3D-демо готово (Кеинг газона ВКЛ)"
+    "demo_loaded_toast": "Интерактивное 3D-демо готово (Кеинг газона ВКЛ)",
+    "missing_db": "Missing project.db",
+    "missing_short": "Missing",
+    "mode_child_hwnd": "2015 Child-HWND Mode",
+    "mode_dcomp": "DirectComposition Mode",
+    "remove_recent": "Remove from recents",
+    "tier_label": "Tier"
   },
   "guided_tour": {
     "title": "Гид по студии",
@@ -1012,7 +1047,10 @@
     "spot_step2": "Нажмите кнопку тега для разметки",
     "spot_step3": "Выберите инструмент и рисуйте на поле",
     "spot_step4": "Добавьте стоп-кадр на этом таймлайне",
-    "spot_step5": "Откройте Отчет или Экспорт"
+    "spot_step5": "Откройте Отчет или Экспорт",
+    "collapse": "Collapse Guided Tour",
+    "dismiss": "Dismiss Guided Tour",
+    "expand": "Expand Guided Tour"
   },
   "auto_suggest": {
     "button": "Автоподбор моментов",
@@ -1052,7 +1090,11 @@
     "pick_image": "Select Logo Image...",
     "lower_third_title": "Lower-Thirds",
     "lt_title_placeholder": "Title (e.g. High Press)",
-    "lt_subtitle_placeholder": "Subtitle"
+    "lt_subtitle_placeholder": "Subtitle",
+    "corner_bottom_left": "Bottom Left",
+    "corner_bottom_right": "Bottom Right",
+    "corner_top_left": "Top Left",
+    "corner_top_right": "Top Right"
   },
   "multi_select": {
     "selected_suffix": "objects selected",
@@ -1072,7 +1114,21 @@
     "speed_ramps": "Speed Ramps",
     "zoom_keyframes": "Zoom Keyframes",
     "transitions": "Transitions",
-    "vo_saved_toast": "Voice-Over saved to timeline"
+    "vo_saved_toast": "Voice-Over saved to timeline",
+    "hold_badge_tip": "Video frozen on Stop-Frame hold",
+    "hold_prefix": "Hold:",
+    "quick_presets": "Quick Duration Presets",
+    "resize_timeline": "Resize Timeline",
+    "speed_label": "Скорость",
+    "stop_frame": "Stop-Frame",
+    "stop_frame_dur_tip": "Custom Stop-Frame hold duration (0.5s - 60s)",
+    "tracks_header": "Дорожки",
+    "trans_crossfade": "Наплыв",
+    "trans_dip_black": "Затемнение",
+    "trans_none": "Нет",
+    "zoom_in": "Zoom In",
+    "zoom_label": "Zoom",
+    "zoom_out": "Zoom Out"
   },
   "export_v2": {
     "render_video": "Render Video",
@@ -1089,7 +1145,12 @@
     "still_saved_toast": "Tactical PNG frame exported",
     "open_folder": "Open Output Folder",
     "complete_toast": "Video export complete",
-    "cancelled_toast": "Video export cancelled"
+    "cancelled_toast": "Video export cancelled",
+    "fps": "FPS",
+    "output_placeholder": "Выберите файл вывода...",
+    "res_1080p": "1080p (Full HD)",
+    "res_720p": "720p (HD)",
+    "res_source": "Исходное"
   },
   "board2d_v2": {
     "documents_title": "Доски",
@@ -1163,7 +1224,16 @@
     "loop_tip": "Loop tactical animation playback",
     "scrubber": "Animation timeline",
     "undo": "Undo",
-    "redo": "Redo"
+    "redo": "Redo",
+    "capture_failed": "Failed to capture snapshot",
+    "captured_report_toast": "Snapshot added to PDF Report",
+    "export_failed": "2D board export failed",
+    "insert_failed": "Failed to insert into timeline",
+    "inserted_timeline_toast": "Inserted onto Track 2",
+    "load_failed": "Failed to load 2D Tactical Board",
+    "loading": "Loading 2D Tactical Board...",
+    "mp4_exported_toast": "2D Tactical Board MP4 exported",
+    "png_saved_toast": "2D Tactical Board PNG saved"
   },
   "report_v2": {
     "available_sources": "Клипы и кадры",
@@ -1207,6 +1277,29 @@
     "export_pdf_cta": "Экспорт PDF отчета",
     "exporting_pdf": "Generating PDF...",
     "open_pdf": "Открыть PDF",
-    "open_folder": "Открыть папку"
+    "open_folder": "Открыть папку",
+    "add_clips_failed": "Failed to add clips to storyboard",
+    "added_clips_toast": "Added clips to storyboard",
+    "capture_failed": "Failed to capture video frame",
+    "captured_frame_toast": "Captured video frame to storyboard",
+    "export_failed": "PDF export failed",
+    "exported_toast": "PDF Report exported",
+    "load_failed": "Failed to load PDF Report Studio",
+    "loading": "Loading Editorial PDF Report Studio..."
+  },
+  "settings_v2": {
+    "tab_appearance": "Внешний вид",
+    "tab_language": "Язык",
+    "tab_hardware": "Оборудование",
+    "tab_tracking": "Трекинг",
+    "tab_shortcuts": "Горячие клавиши",
+    "tab_storage": "Хранилище",
+    "tab_diagnostics": "Диагностика"
+  },
+  "workspace": {
+    "short_tagging": "Разметка",
+    "short_editor": "Редактор",
+    "short_tactics": "Тактика 2D",
+    "short_report": "PDF-отчет"
   }
 }

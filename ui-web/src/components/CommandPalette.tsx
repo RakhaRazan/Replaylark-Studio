@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { RecentProjectItem } from "../bridge/rpc";
+import { useI18n } from "../i18n/useI18n";
 import type { SettingsTabId, WorkspaceId } from "../stores/appStore";
 
 export interface PaletteCommand {
@@ -35,107 +36,114 @@ export function CommandPalette({
   onOpenRecent,
   onTogglePresenter,
 }: CommandPaletteProps) {
+  const { t } = useI18n();
   const [query, setQuery] = useState("");
   const [selectedIdx, setSelectedIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
 
   const commands = useMemo<PaletteCommand[]>(() => {
+    const wsGroup = t("command_palette.cat_workspaces");
+    const actGroup = t("command_palette.cat_actions");
+    const setGroup = t("command_palette.cat_settings");
+    const recentGroup = t("start_screen.recent_projects");
+
     const base: PaletteCommand[] = [
       {
         id: "ws-tagging",
-        group: "Workspaces",
-        label: "Switch to Tagging Workspace",
+        group: wsGroup,
+        label: t("workspaces.tagging"),
         hint: "1",
         run: () => onSelectWorkspace("tagging"),
       },
       {
         id: "ws-editor",
-        group: "Workspaces",
-        label: "Switch to Editor & 3D Telestration",
+        group: wsGroup,
+        label: t("workspaces.editor"),
         hint: "2",
         run: () => onSelectWorkspace("editor"),
       },
       {
         id: "ws-board2d",
-        group: "Workspaces",
-        label: "Switch to 2D Tactical Board",
+        group: wsGroup,
+        label: t("workspaces.board2d"),
         hint: "3",
         run: () => onSelectWorkspace("board2d"),
       },
       {
         id: "ws-report",
-        group: "Workspaces",
-        label: "Switch to PDF Report Studio",
+        group: wsGroup,
+        label: t("workspaces.report"),
         hint: "4",
         run: () => onSelectWorkspace("report"),
       },
       {
         id: "act-demo",
-        group: "Studio Actions",
-        label: "Try Interactive 3D Tactical Demo",
+        group: actGroup,
+        label: t("start_screen.try_demo"),
         run: onOpenDemo3D,
       },
       {
         id: "act-import",
-        group: "Studio Actions",
-        label: "Import Match Video...",
+        group: actGroup,
+        label: t("start_screen.import_video"),
         hint: "Ctrl+I",
         run: onImportVideo,
       },
       {
         id: "act-open",
-        group: "Studio Actions",
-        label: "Open Project (.db)...",
+        group: actGroup,
+        label: t("menus.file_open_project"),
         hint: "Ctrl+O",
         run: onOpenProjectDialog,
       },
       {
         id: "act-f11",
-        group: "Studio Actions",
-        label: "Toggle Dual-Screen Presenter",
+        group: actGroup,
+        label: t("menus.view_dual_screen"),
         hint: "F11",
         run: onTogglePresenter,
       },
       {
         id: "set-appearance",
-        group: "Settings",
-        label: "Settings: Appearance & Theme",
+        group: setGroup,
+        label: t("command_palette.set_appearance"),
         run: () => onOpenSettings("appearance"),
       },
       {
         id: "set-language",
-        group: "Settings",
-        label: "Settings: Language (13 Locales)",
+        group: setGroup,
+        label: t("command_palette.set_language"),
         run: () => onOpenSettings("language"),
       },
       {
         id: "set-hardware",
-        group: "Settings",
-        label: "Settings: Hardware & Dual-Screen",
+        group: setGroup,
+        label: t("command_palette.set_hardware"),
         run: () => onOpenSettings("hardware"),
       },
       {
         id: "set-tracking",
-        group: "Settings",
-        label: "Settings: Tracking & 3D Calibration",
+        group: setGroup,
+        label: t("command_palette.set_tracking"),
         run: () => onOpenSettings("tracking"),
       },
       {
         id: "set-shortcuts",
-        group: "Settings",
-        label: "Settings: Keyboard Shortcuts",
+        group: setGroup,
+        label: t("command_palette.set_shortcuts"),
         run: () => onOpenSettings("shortcuts"),
       },
       {
         id: "set-storage",
-        group: "Settings",
-        label: "Settings: Storage & Auto-Proxy Cache",
+        group: setGroup,
+        label: t("command_palette.set_storage"),
         run: () => onOpenSettings("storage"),
       },
       {
         id: "set-diagnostics",
-        group: "Settings",
-        label: "Settings: Diagnostics & System Test",
+        group: setGroup,
+        label: t("command_palette.set_diagnostics"),
         run: () => onOpenSettings("diagnostics"),
       },
     ];
@@ -143,14 +151,15 @@ export function CommandPalette({
     for (const rp of recentProjects.slice(0, 6)) {
       base.push({
         id: `recent-${rp.path}`,
-        group: "Recent Projects",
-        label: `Open Project: ${rp.name}`,
-        hint: rp.dbExists ? "Ready" : "Missing",
+        group: recentGroup,
+        label: `${t("menus.file_open_project")}: ${rp.name}`,
+        hint: rp.dbExists ? t("common.ready") : t("start_screen.missing_short"),
         run: () => onOpenRecent(rp.path),
       });
     }
     return base;
   }, [
+    t,
     recentProjects,
     onSelectWorkspace,
     onOpenSettings,
@@ -171,12 +180,35 @@ export function CommandPalette({
   }, [commands, query]);
 
   useEffect(() => {
-    if (open) {
-      setQuery("");
-      setSelectedIdx(0);
-      window.setTimeout(() => inputRef.current?.focus(), 0);
-    }
-  }, [open]);
+    if (!open) return;
+    setQuery("");
+    setSelectedIdx(0);
+    window.setTimeout(() => inputRef.current?.focus(), 0);
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+        return;
+      }
+      if (e.key !== "Tab" || !dialogRef.current) return;
+      const focusables = dialogRef.current.querySelectorAll<HTMLElement>(
+        'input, button:not([disabled]), [tabindex]:not([tabindex="-1"])'
+      );
+      if (focusables.length === 0) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -190,7 +222,13 @@ export function CommandPalette({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="rl-glass w-full max-w-xl overflow-hidden rounded-2xl">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("command_palette.title")}
+        className="rl-glass w-full max-w-xl overflow-hidden rounded-2xl"
+      >
         <div
           className="flex items-center border-b px-4 py-3"
           style={{ borderColor: "var(--rl-border-subtle)" }}
@@ -219,7 +257,8 @@ export function CommandPalette({
                 onClose();
               }
             }}
-            placeholder="Type a workspace, action, setting, or recent project..."
+            placeholder={t("command_palette.placeholder")}
+            aria-label={t("command_palette.placeholder")}
             className="w-full bg-transparent text-sm outline-none"
             style={{ color: "var(--rl-text-primary)" }}
           />
@@ -240,7 +279,7 @@ export function CommandPalette({
               className="py-6 text-center text-xs"
               style={{ color: "var(--rl-text-muted)" }}
             >
-              No matching commands found.
+              {t("command_palette.empty_results")}
             </div>
           ) : (
             filtered.map((cmd, idx) => {
@@ -265,10 +304,7 @@ export function CommandPalette({
                   }}
                 >
                   <div>
-                    <span
-                      className="mr-2 text-[10px] font-semibold uppercase"
-                      style={{ color: "var(--rl-accent-highlight)" }}
-                    >
+                    <span className="mr-2 text-[10px] font-semibold uppercase text-(--rl-accent-text)">
                       {cmd.group}
                     </span>
                     <span className="font-medium">{cmd.label}</span>

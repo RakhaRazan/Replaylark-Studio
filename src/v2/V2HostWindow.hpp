@@ -46,7 +46,7 @@ struct V2HostConfig {
     bool force_cpu = false;
     int initial_width = 1360;
     int initial_height = 840;
-    std::wstring window_title = L"Replaylark v2.0 - Bridge PoC";
+    std::wstring window_title = L"Replaylark v2.0.0";
 };
 
 struct ViewportRect {
@@ -101,6 +101,7 @@ public:
 
     CompositionMode compositionMode() const noexcept { return composition_mode_; }
     const std::string& webView2Version() const noexcept { return webview2_version_; }
+    std::filesystem::path resolveUiDistDir() const;
 
 private:
     static LRESULT CALLBACK hostWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
@@ -119,6 +120,8 @@ private:
 
     bool initDirectComposition();
     bool initWebView2();
+    bool fallbackToChildHwndSurface();
+    void showFatalStartupDialog(const std::wstring& title, const std::wstring& detail, HRESULT hr = S_OK) const;
     void onWebView2EnvironmentCreated(HRESULT hr, ICoreWebView2Environment* env);
     void onWebView2ControllerCreated(HRESULT hr, ICoreWebView2Controller* controller);
     void onWebView2CompositionControllerCreated(HRESULT hr, ICoreWebView2CompositionController* comp_controller);
@@ -144,8 +147,6 @@ private:
     int64_t currentPlayheadMs() const;
     int64_t currentDurationMs() const;
     void renderBlitTexture(unsigned int tex_id, int video_w, int video_h, int vx, int vy, int vw, int vh);
-
-    std::filesystem::path resolveUiDistDir() const;
 
     const PortablePaths& paths_;
     HardwareCapabilities hw_caps_;
@@ -189,9 +190,15 @@ private:
     std::filesystem::path loaded_media_path_;
     std::shared_ptr<const media::DecodedVideoFrame> current_frame_;
     int64_t playhead_ms_ = 0;
+    double playhead_precise_ms_ = 0.0;
     int64_t duration_ms_ = 0;
     double media_fps_ = 30.0;
     int64_t current_frame_index_ = 0;
+    int64_t last_decoded_source_ms_ = -1;
+    bool in_stop_frame_ = false;
+    int64_t stop_frame_remaining_ms_ = 0;
+    int64_t stop_frame_duration_ms_ = 0;
+    bool audio_paused_for_hold_ = false;
     double playback_rate_ = 1.0;
     bool loop_enabled_ = false;
     int64_t loop_in_ms_ = 0;

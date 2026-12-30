@@ -39,7 +39,10 @@
     "tools": "Outils",
     "help_shortcuts": "Raccourcis clavier",
     "help_diagnostics": "Diagnostic système",
-    "help_quick_start": "Guide de démarrage rapide"
+    "help_quick_start": "Guide de démarrage rapide",
+    "file_close_project": "Fermer le projet",
+    "menu": "Menu",
+    "view_tools": "Affichage et outils"
   },
   "workspaces": {
     "tagging": "Studio de Séquençage",
@@ -461,7 +464,11 @@
     "hide_layer": "Masquer le calque",
     "layers_title": "Active Layers",
     "no_layers": "Draw on the pitch to add tactical layers.",
-    "reanchor_prompt": "Click player feet to re-anchor position..."
+    "reanchor_prompt": "Click player feet to re-anchor position...",
+    "callout_placeholder": "Saisir le texte...",
+    "player_tracking": "Suivi du joueur",
+    "size": "Taille",
+    "turf_keying": "Turf Keying"
   },
   "timeline": {
     "track_video": "Vidéo",
@@ -697,7 +704,11 @@
     "loading": "Chargement...",
     "ready": "Prêt",
     "error": "Erreur",
-    "warning": "Avertissement"
+    "warning": "Avertissement",
+    "hide": "Masquer",
+    "off": "NON",
+    "on": "OUI",
+    "show": "Afficher"
   },
   "viewport": {
     "empty_title": "Aucune vidéo de match",
@@ -713,7 +724,8 @@
     "jump_back_5s": "Reculer de 5 s",
     "jump_forward_5s": "Avancer de 5 s",
     "audio": "Audio",
-    "muted": "Muet"
+    "muted": "Muet",
+    "speed": "Vitesse de lecture"
   },
   "about": {
     "title": "À propos de Replaylark",
@@ -933,7 +945,14 @@
     "board2d_step_deleted": "Étape supprimée",
     "report_logo_loaded": "Logo du club chargé pour la couverture",
     "report_logo_removed": "Logo du club supprimé",
-    "report_snapshot_updated": "Capture de l'élément mise à jour"
+    "report_snapshot_updated": "Capture de l'élément mise à jour",
+    "demo_open_failed": "Failed to launch 3D demo",
+    "project_open_failed": "Failed to open project",
+    "project_save_failed": "Failed to save project",
+    "settings_reset": "Reset settings to defaults",
+    "settings_reset_failed": "Failed to reset settings",
+    "settings_save_failed": "Failed to save settings",
+    "unsupported_file": "Unsupported file type dropped"
   },
   "command_palette": {
     "title": "Actions Rapides & Clips",
@@ -948,7 +967,14 @@
     "act_split_clip": "Couper le Clip",
     "act_stop_frame": "Ajouter Arret sur Image",
     "act_toggle_turf": "Activer/Desactiver Incrustation Pelouse",
-    "hint_nav": "Haut/Bas naviguer  -  Entree executer  -  Echap fermer"
+    "hint_nav": "Haut/Bas naviguer  -  Entree executer  -  Echap fermer",
+    "set_appearance": "Settings: Appearance & Theme",
+    "set_diagnostics": "Settings: Diagnostics & System Test",
+    "set_hardware": "Settings: Hardware & Dual-Screen",
+    "set_language": "Settings: Language (13 Locales)",
+    "set_shortcuts": "Settings: Keyboard Shortcuts",
+    "set_storage": "Settings: Storage & Auto-Proxy Cache",
+    "set_tracking": "Settings: Tracking & 3D Calibration"
   },
   "mini_toolbar": {
     "solid": "Plein",
@@ -966,7 +992,9 @@
     "color_tip": "Appliquer la couleur",
     "apply_text": "OK",
     "duplicate": "Duplicate",
-    "delete": "Delete"
+    "delete": "Delete",
+    "larger": "Larger",
+    "smaller": "Smaller"
   },
   "pitch_mode": {
     "mode_2d": "Calque 2D",
@@ -980,7 +1008,8 @@
     "manual_4pt": "Manuel 4 Points",
     "calibrated": "Calibre",
     "recalibrate_tip": "Terrain calibre. Cliquez pour recalibrer.",
-    "manual_progress": "Cliquez les coins du terrain"
+    "manual_progress": "Cliquez les coins du terrain",
+    "mode_tracked": "3D Tracked"
   },
   "start_screen": {
     "headline": "Studio d'Analyse Video Tactique",
@@ -998,7 +1027,13 @@
     "date_days_ago_suffix": "j",
     "date_months_ago_suffix": "m",
     "continue_workspace": "Continuer vers l'Espace Vide",
-    "demo_loaded_toast": "Demo 3D interactive prete (Pelouse ACTIVE)"
+    "demo_loaded_toast": "Demo 3D interactive prete (Pelouse ACTIVE)",
+    "missing_db": "Missing project.db",
+    "missing_short": "Missing",
+    "mode_child_hwnd": "2015 Child-HWND Mode",
+    "mode_dcomp": "DirectComposition Mode",
+    "remove_recent": "Remove from recents",
+    "tier_label": "Tier"
   },
   "guided_tour": {
     "title": "Visite Guidee",
@@ -1012,7 +1047,10 @@
     "spot_step2": "Cliquez un bouton pour marquer l'action",
     "spot_step3": "Choisissez un outil et tracez sur le terrain",
     "spot_step4": "Ajoutez un arret sur image ici",
-    "spot_step5": "Ouvrez Rapport ou Exportez"
+    "spot_step5": "Ouvrez Rapport ou Exportez",
+    "collapse": "Collapse Guided Tour",
+    "dismiss": "Dismiss Guided Tour",
+    "expand": "Expand Guided Tour"
   },
   "auto_suggest": {
     "button": "Suggerer des Moments",
@@ -1052,7 +1090,11 @@
     "pick_image": "Select Logo Image...",
     "lower_third_title": "Lower-Thirds",
     "lt_title_placeholder": "Title (e.g. High Press)",
-    "lt_subtitle_placeholder": "Subtitle"
+    "lt_subtitle_placeholder": "Subtitle",
+    "corner_bottom_left": "Bottom Left",
+    "corner_bottom_right": "Bottom Right",
+    "corner_top_left": "Top Left",
+    "corner_top_right": "Top Right"
   },
   "multi_select": {
     "selected_suffix": "objects selected",
@@ -1072,7 +1114,21 @@
     "speed_ramps": "Speed Ramps",
     "zoom_keyframes": "Zoom Keyframes",
     "transitions": "Transitions",
-    "vo_saved_toast": "Voice-Over saved to timeline"
+    "vo_saved_toast": "Voice-Over saved to timeline",
+    "hold_badge_tip": "Video frozen on Stop-Frame hold",
+    "hold_prefix": "Hold:",
+    "quick_presets": "Quick Duration Presets",
+    "resize_timeline": "Resize Timeline",
+    "speed_label": "Vitesse",
+    "stop_frame": "Stop-Frame",
+    "stop_frame_dur_tip": "Custom Stop-Frame hold duration (0.5s - 60s)",
+    "tracks_header": "Pistes",
+    "trans_crossfade": "Crossfade",
+    "trans_dip_black": "Fondu au noir",
+    "trans_none": "Aucune",
+    "zoom_in": "Zoom In",
+    "zoom_label": "Zoom",
+    "zoom_out": "Zoom Out"
   },
   "export_v2": {
     "render_video": "Render Video",
@@ -1089,7 +1145,12 @@
     "still_saved_toast": "Tactical PNG frame exported",
     "open_folder": "Open Output Folder",
     "complete_toast": "Video export complete",
-    "cancelled_toast": "Video export cancelled"
+    "cancelled_toast": "Video export cancelled",
+    "fps": "FPS",
+    "output_placeholder": "Choisir le fichier de sortie...",
+    "res_1080p": "1080p (Full HD)",
+    "res_720p": "720p (HD)",
+    "res_source": "Source"
   },
   "board2d_v2": {
     "documents_title": "Tableaux Tactiques",
@@ -1163,7 +1224,16 @@
     "loop_tip": "Loop tactical animation playback",
     "scrubber": "Animation timeline",
     "undo": "Undo",
-    "redo": "Redo"
+    "redo": "Redo",
+    "capture_failed": "Failed to capture snapshot",
+    "captured_report_toast": "Snapshot added to PDF Report",
+    "export_failed": "2D board export failed",
+    "insert_failed": "Failed to insert into timeline",
+    "inserted_timeline_toast": "Inserted onto Track 2",
+    "load_failed": "Failed to load 2D Tactical Board",
+    "loading": "Loading 2D Tactical Board...",
+    "mp4_exported_toast": "2D Tactical Board MP4 exported",
+    "png_saved_toast": "2D Tactical Board PNG saved"
   },
   "report_v2": {
     "available_sources": "Clips & Images",
@@ -1207,6 +1277,29 @@
     "export_pdf_cta": "Exporter Rapport PDF",
     "exporting_pdf": "Generating PDF...",
     "open_pdf": "Ouvrir PDF",
-    "open_folder": "Ouvrir Dossier"
+    "open_folder": "Ouvrir Dossier",
+    "add_clips_failed": "Failed to add clips to storyboard",
+    "added_clips_toast": "Added clips to storyboard",
+    "capture_failed": "Failed to capture video frame",
+    "captured_frame_toast": "Captured video frame to storyboard",
+    "export_failed": "PDF export failed",
+    "exported_toast": "PDF Report exported",
+    "load_failed": "Failed to load PDF Report Studio",
+    "loading": "Loading Editorial PDF Report Studio..."
+  },
+  "settings_v2": {
+    "tab_appearance": "Apparence",
+    "tab_language": "Langue",
+    "tab_hardware": "Materiel",
+    "tab_tracking": "Suivi",
+    "tab_shortcuts": "Raccourcis",
+    "tab_storage": "Stockage",
+    "tab_diagnostics": "Diagnostics"
+  },
+  "workspace": {
+    "short_tagging": "Marquage",
+    "short_editor": "Editeur",
+    "short_tactics": "Tactique 2D",
+    "short_report": "Rapport PDF"
   }
 }

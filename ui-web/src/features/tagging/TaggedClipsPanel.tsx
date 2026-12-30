@@ -189,7 +189,15 @@ export function TaggedClipsPanel({
             onClick={() => setActiveTab("clips")}
           >
             <span>{t("auto_suggest.tab_clips")}</span>
-            <span className="rounded-full bg-black/25 px-1.5 text-[10px] tabular-nums">
+            <span
+              className="rounded-full px-1.5 text-[10px] tabular-nums"
+              style={{
+                backgroundColor:
+                  activeTab === "clips"
+                    ? "rgba(0, 0, 0, 0.22)"
+                    : "var(--rl-bg-surface)",
+              }}
+            >
               {clips.length}
             </span>
           </button>
@@ -207,14 +215,22 @@ export function TaggedClipsPanel({
           >
             <span>{t("auto_suggest.tab_suggested")}</span>
             <span
-              className="rounded-full px-1.5 text-[10px] tabular-nums"
+              className={`rounded-full px-1.5 text-[10px] tabular-nums ${
+                pendingSuggestions.length > 0 && activeTab !== "suggested"
+                  ? "text-(--rl-accent-text)"
+                  : ""
+              }`}
               style={
                 pendingSuggestions.length > 0 && activeTab !== "suggested"
                   ? {
                       backgroundColor: "var(--rl-accent-soft)",
-                      color: "var(--rl-accent-highlight)",
                     }
-                  : { backgroundColor: "rgba(0,0,0,0.25)" }
+                  : {
+                      backgroundColor:
+                        activeTab === "suggested"
+                          ? "rgba(0, 0, 0, 0.22)"
+                          : "var(--rl-bg-surface)",
+                    }
               }
             >
               {pendingSuggestions.length}
@@ -296,8 +312,7 @@ export function TaggedClipsPanel({
               <div className="flex gap-1">
                 <button
                   type="button"
-                  className="text-[11px] hover:underline"
-                  style={{ color: "var(--rl-accent-highlight)" }}
+                  className="text-[11px] text-(--rl-accent-text) hover:underline"
                   onClick={() => setSelectedIds(new Set(filteredClips.map((c) => c.id)))}
                 >
                   {t("tagging.select_all")}

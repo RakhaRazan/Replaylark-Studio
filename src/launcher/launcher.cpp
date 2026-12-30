@@ -84,7 +84,11 @@ std::wstring extractRawArguments(const wchar_t* full_cmd_line) {
 
 bool isHeadlessFlagPresent(const std::wstring& args) {
     return args.find(L"--self-test-") != std::wstring::npos ||
-           args.find(L"--smoke-ui") != std::wstring::npos;
+           args.find(L"--smoke-ui") != std::wstring::npos ||
+           args.find(L"--demo-analyst") != std::wstring::npos ||
+           args.find(L"--full-breakdown") != std::wstring::npos ||
+           args.find(L"--full-game") != std::wstring::npos ||
+           args.find(L"--generate-demo-asset") != std::wstring::npos;
 }
 
 } // namespace
@@ -110,6 +114,23 @@ int WINAPI wWinMain(
     const std::wstring core_exe = runtime_dir + L"\\ReplaylarkCore.exe";
 
     ::SetDllDirectoryW(runtime_dir.c_str());
+
+    // Prepend <exe_dir>\runtime to PATH inherited by ReplaylarkCore.exe so delay-loaded
+    // and nested native DLLs always resolve from our portable runtime directory first.
+    {
+        const DWORD needed = ::GetEnvironmentVariableW(L"PATH", nullptr, 0);
+        std::wstring new_path = runtime_dir;
+        if (needed > 1) {
+            std::wstring existing(needed, L'\0');
+            const DWORD copied = ::GetEnvironmentVariableW(L"PATH", existing.data(), needed);
+            if (copied > 0) {
+                existing.resize(copied);
+                new_path += L";";
+                new_path += existing;
+            }
+        }
+        ::SetEnvironmentVariableW(L"PATH", new_path.c_str());
+    }
 
     const std::wstring raw_args = extractRawArguments(::GetCommandLineW());
     const bool headless = isHeadlessFlagPresent(raw_args);

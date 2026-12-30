@@ -23,7 +23,7 @@ struct RemapSample {
 class TimeRemapper {
 public:
     static constexpr TimecodeMs kMinHoldDurationMs = 500;
-    static constexpr TimecodeMs kMaxHoldDurationMs = 10000;
+    static constexpr TimecodeMs kMaxHoldDurationMs = 60000;
 
     static TimecodeMs clampHoldDurationMs(TimecodeMs hold_duration_ms) noexcept;
 

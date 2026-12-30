@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   rpcBridge,
   type ExportCompleteEvent,
@@ -46,15 +46,48 @@ export default function ExportModal({
   const [exporting, setExporting] = useState(false);
   const [progress, setProgress] = useState<ExportProgressEvent | null>(null);
   const [completedPath, setCompletedPath] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
 
-  // Critical 2015 Child-HWND Airspace Guard: hide native GL viewport while ExportModal is open
+  // Escape close + keyboard Tab focus trap (QW-5); airspace lock is managed centrally in App/EditorWorkspace (QW-1)
   useEffect(() => {
     if (!open) return;
-    void rpcBridge.invoke("viewport.setVisible", { visible: false }).catch(() => {});
-    return () => {
-      void rpcBridge.invoke("viewport.setVisible", { visible: true }).catch(() => {});
+    const prevFocused = document.activeElement as HTMLElement | null;
+    window.setTimeout(() => {
+      const first = dialogRef.current?.querySelector<HTMLElement>(
+        'input:not([disabled]), select:not([disabled]), button:not([disabled])'
+      );
+      first?.focus();
+    }, 0);
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (!exporting) {
+          e.preventDefault();
+          onClose();
+        }
+        return;
+      }
+      if (e.key !== "Tab" || !dialogRef.current) return;
+      const focusables = dialogRef.current.querySelectorAll<HTMLElement>(
+        'input:not([disabled]), select:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])'
+      );
+      if (focusables.length === 0) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
     };
-  }, [open]);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      prevFocused?.focus();
+    };
+  }, [open, exporting, onClose]);
 
   useEffect(() => {
     if (!open) return;
@@ -169,13 +202,19 @@ export default function ExportModal({
       }}
     >
       <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="rl-export-modal-title"
         className="rl-glass flex w-full max-w-lg flex-col gap-4 rounded-2xl p-5 text-xs"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
         <div className="flex items-center justify-between">
           <div>
-            <h2 className="text-base font-bold">{t("export_v2.title")}</h2>
+            <h2 id="rl-export-modal-title" className="text-base font-bold">
+              {t("export_v2.title")}
+            </h2>
             <p className="text-[11px]" style={{ color: "var(--rl-text-secondary)" }}>
               {t("export_v2.subtitle")}
             </p>
@@ -184,6 +223,8 @@ export default function ExportModal({
             type="button"
             disabled={exporting}
             className="rl-btn rl-btn-ghost px-2 py-1 disabled:opacity-40"
+            title={t("common.close")}
+            aria-label={t("common.close")}
             onClick={onClose}
           >
             x
@@ -196,10 +237,9 @@ export default function ExportModal({
             {featureBadges.map((b) => (
               <span
                 key={b.label}
-                className="rounded-full px-2.5 py-0.5 text-[10px] font-semibold"
+                className="rounded-full px-2.5 py-0.5 text-[10px] font-semibold text-(--rl-accent-text)"
                 style={{
                   backgroundColor: "var(--rl-accent-soft)",
-                  color: "var(--rl-accent-highlight)",
                 }}
               >
                 {b.label}
@@ -216,7 +256,7 @@ export default function ExportModal({
               type="text"
               value={outputPath}
               onChange={(e) => setOutputPath(e.target.value)}
-              placeholder="Select output file..."
+              placeholder={t("export_v2.output_placeholder")}
               disabled={exporting}
               className="min-w-0 flex-1 rounded-md border px-2.5 py-1.5 font-mono text-[11px]"
               style={{
@@ -269,14 +309,14 @@ export default function ExportModal({
                 borderColor: "var(--rl-border-subtle)",
               }}
             >
-              <option value="source">Source</option>
-              <option value="1080p">1080p (Full HD)</option>
-              <option value="720p">720p (HD)</option>
+              <option value="source">{t("export_v2.res_source")}</option>
+              <option value="1080p">{t("export_v2.res_1080p")}</option>
+              <option value="720p">{t("export_v2.res_720p")}</option>
             </select>
           </label>
 
           <label className="flex flex-col gap-1">
-            <span className="text-[11px] font-semibold">FPS</span>
+            <span className="text-[11px] font-semibold">{t("export_v2.fps")}</span>
             <select
               value={fps}
               disabled={exporting}
@@ -330,7 +370,10 @@ export default function ExportModal({
                 {Math.round((progress?.progress ?? 0) * 100)}%
               </span>
             </div>
-            <div className="h-2 w-full overflow-hidden rounded-full bg-black/30">
+            <div
+              className="h-2 w-full overflow-hidden rounded-full"
+              style={{ backgroundColor: "var(--rl-border-strong)" }}
+            >
               <div
                 className="h-full transition-all duration-150"
                 style={{
@@ -354,7 +397,13 @@ export default function ExportModal({
 
         {/* Completed State */}
         {completedPath && !exporting && (
-          <div className="flex items-center justify-between rounded-lg border p-2.5" style={{ backgroundColor: "rgba(52, 211, 153, 0.14)", borderColor: "var(--rl-status-ok)" }}>
+          <div
+            className="flex items-center justify-between rounded-lg border p-2.5"
+            style={{
+              backgroundColor: "var(--rl-status-ok-soft)",
+              borderColor: "var(--rl-status-ok)",
+            }}
+          >
             <span className="truncate font-semibold" style={{ color: "var(--rl-status-ok)" }}>
               {t("export_v2.complete_toast")}
             </span>

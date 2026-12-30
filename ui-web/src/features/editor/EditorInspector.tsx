@@ -78,7 +78,7 @@ export function EditorInspector({
   const is2D = pitchMode === "2d";
 
   return (
-    <aside className="rl-surface flex w-77.5 shrink-0 flex-col border-l text-xs">
+    <aside className="rl-surface flex w-68 shrink-0 flex-col border-l text-xs xl:w-77.5">
       {/* Top Active Layers List */}
       <div
         className="flex max-h-52 flex-col border-b"
@@ -149,9 +149,18 @@ export function EditorInspector({
                         e.stopPropagation();
                         onToggleVisibility(obj.id, !obj.is_visible);
                       }}
-                      title={obj.is_visible ? "Hide" : "Show"}
+                      title={
+                        obj.is_visible
+                          ? t("common.hide")
+                          : t("common.show")
+                      }
+                      aria-label={
+                        obj.is_visible
+                          ? t("common.hide")
+                          : t("common.show")
+                      }
                     >
-                      {obj.is_visible ? "ON" : "OFF"}
+                      {obj.is_visible ? t("common.on") : t("common.off")}
                     </button>
                     <button
                       type="button"
@@ -160,7 +169,8 @@ export function EditorInspector({
                         e.stopPropagation();
                         onDeleteObjects([obj.id]);
                       }}
-                      title="Delete"
+                      title={t("mini_toolbar.delete")}
+                      aria-label={t("mini_toolbar.delete")}
                     >
                       x
                     </button>
@@ -211,7 +221,7 @@ export function EditorInspector({
                 className="text-[11px]"
                 style={{ color: "var(--rl-text-secondary)" }}
               >
-                Opacity
+                {t("dimming.opacity")}
               </span>
               <input
                 type="range"
@@ -287,7 +297,7 @@ export function EditorInspector({
             <label className="flex flex-col gap-1">
               <div className="flex justify-between text-[11px]">
                 <span style={{ color: "var(--rl-text-secondary)" }}>
-                  Opacity
+                  {t("dimming.opacity")}
                 </span>
                 <span className="font-mono tabular-nums">
                   {Math.round(single.style.opacity * 100)}%
@@ -391,7 +401,9 @@ export function EditorInspector({
               single.object_type === "spotlight") && (
               <label className="flex flex-col gap-1">
                 <div className="flex justify-between text-[11px]">
-                  <span style={{ color: "var(--rl-text-secondary)" }}>Size</span>
+                  <span style={{ color: "var(--rl-text-secondary)" }}>
+                    {t("telestration.size")}
+                  </span>
                   <span className="font-mono tabular-nums">
                     {is2D
                       ? `${Math.round(single.style.diameter_m * 10)}`
@@ -442,11 +454,16 @@ export function EditorInspector({
                     borderColor: "var(--rl-border-subtle)",
                   }}
                 >
-                  <div className="text-[11px] font-bold">Player Tracking</div>
+                  <div className="text-[11px] font-bold">
+                    {t("telestration.player_tracking")}
+                  </div>
                   {trackingProgress &&
                   trackingProgress.objectId === single.id ? (
                     <div className="space-y-1.5">
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-black/30">
+                      <div
+                        className="h-1.5 w-full overflow-hidden rounded-full"
+                        style={{ backgroundColor: "var(--rl-border-strong)" }}
+                      >
                         <div
                           className="h-full"
                           style={{
@@ -470,14 +487,14 @@ export function EditorInspector({
                         className="rl-btn rl-btn-primary flex-1 py-1 text-[11px]"
                         onClick={() => onStartTrack(single.id)}
                       >
-                        Track Player
+                        {t("telestration.track_player")}
                       </button>
                       <button
                         type="button"
                         className="rl-btn flex-1 py-1 text-[11px]"
                         onClick={() => onStartReanchor(single.id)}
                       >
-                        Correct Position
+                        {t("telestration.correct_position")}
                       </button>
                     </div>
                   )}
@@ -645,10 +662,10 @@ export function EditorInspector({
                     borderColor: "var(--rl-border-subtle)",
                   }}
                 >
-                  <option value="top_left">Top Left</option>
-                  <option value="top_right">Top Right</option>
-                  <option value="bottom_left">Bottom Left</option>
-                  <option value="bottom_right">Bottom Right</option>
+                  <option value="top_left">{t("branding.corner_top_left")}</option>
+                  <option value="top_right">{t("branding.corner_top_right")}</option>
+                  <option value="bottom_left">{t("branding.corner_bottom_left")}</option>
+                  <option value="bottom_right">{t("branding.corner_bottom_right")}</option>
                 </select>
                 <input
                   type="range"
@@ -701,6 +718,8 @@ export function EditorInspector({
                 <button
                   type="button"
                   className="rl-btn rl-btn-primary px-2 py-1 text-[11px]"
+                  title={t("report_v2.add_btn")}
+                  aria-label={t("report_v2.add_btn")}
                   onClick={() => {
                     if (!ltTitle.trim()) return;
                     onUpsertLowerThird({
@@ -724,7 +743,9 @@ export function EditorInspector({
                   <span className="truncate font-semibold">{lt.title}</span>
                   <button
                     type="button"
-                    className="text-red-400"
+                    className="cursor-pointer text-red-400"
+                    title={t("mini_toolbar.delete")}
+                    aria-label={t("mini_toolbar.delete")}
                     onClick={() => onDeleteLowerThird(lt.id)}
                   >
                     x

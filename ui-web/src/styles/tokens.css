@@ -25,8 +25,10 @@
   --rl-accent-deep: #331d8a;
   --rl-accent-soft: rgba(91, 76, 230, 0.16);
   --rl-accent-highlight: #f8b4cb;
+  --rl-accent-text: #f8b4cb;
 
   --rl-status-ok: #34d399;
+  --rl-status-ok-soft: rgba(52, 211, 153, 0.16);
   --rl-status-warn: #fbbf24;
   --rl-status-err: #f87171;
   --rl-status-info: #60a5fa;
@@ -46,7 +48,19 @@
   --rl-border-strong: rgba(255, 255, 255, 0.2);
   --rl-text-primary: #f4f5f7;
   --rl-text-secondary: #a1a7b5;
-  --rl-text-muted: #707786;
+  --rl-text-muted: #8b93a5;
+  --rl-accent-text: var(--rl-accent-highlight);
+
+  /* Semantic Timeline Canvas2D Tokens (Dark) */
+  --rl-tl-ruler-bg: rgba(15, 16, 18, 0.72);
+  --rl-tl-tick: rgba(255, 255, 255, 0.16);
+  --rl-tl-tick-text: #a1a7b5;
+  --rl-tl-lane-alt: rgba(255, 255, 255, 0.025);
+  --rl-tl-lane-odd: rgba(0, 0, 0, 0.08);
+  --rl-tl-lane-border: rgba(255, 255, 255, 0.07);
+  --rl-tl-waveform: rgba(255, 255, 255, 0.34);
+  --rl-tl-duck-scrim: rgba(15, 16, 18, 0.45);
+  --rl-tl-excitement: rgba(248, 180, 203, 0.35);
 }
 
 /* Daylight Paper (Light) */
@@ -62,12 +76,25 @@
   --rl-border-strong: rgba(15, 16, 18, 0.22);
   --rl-text-primary: #14161b;
   --rl-text-secondary: #4b5160;
-  --rl-text-muted: #737a89;
+  --rl-text-muted: #575f6e;
+  --rl-accent-text: var(--rl-accent-deep);
 
   --rl-status-ok: #059669;
+  --rl-status-ok-soft: rgba(5, 150, 105, 0.14);
   --rl-status-warn: #d97706;
   --rl-status-err: #dc2626;
   --rl-status-info: #2563eb;
+
+  /* Semantic Timeline Canvas2D Tokens (Light) */
+  --rl-tl-ruler-bg: #eeeeea;
+  --rl-tl-tick: rgba(15, 16, 18, 0.22);
+  --rl-tl-tick-text: #4b5160;
+  --rl-tl-lane-alt: rgba(15, 16, 18, 0.025);
+  --rl-tl-lane-odd: rgba(15, 16, 18, 0.055);
+  --rl-tl-lane-border: rgba(15, 16, 18, 0.1);
+  --rl-tl-waveform: rgba(255, 255, 255, 0.52);
+  --rl-tl-duck-scrim: rgba(15, 16, 18, 0.28);
+  --rl-tl-excitement: rgba(91, 76, 230, 0.28);
 }
 
 /* Accent Variants */

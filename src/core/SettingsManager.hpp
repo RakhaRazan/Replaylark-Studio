@@ -42,11 +42,17 @@ struct StudioSettings {
     std::string theme = "dark";
     std::string accent = "indigo";
     double ui_scale = 1.0;
+    std::string reduced_effects_mode = "auto"; // "auto" | "on" | "off"
+    bool auto_hide_transport = true;
+    float default_stop_frame_sec = 5.0f;       // [0.5 .. 60.0]
+    bool default_auto_ducking = true;
+    float default_duck_db = -12.0f;            // [-30.0 .. 0.0]
 
     // 03 Hardware & Performance
     std::string tier_override = "auto";
     std::string decode_backend = "auto";
     std::string encode_backend = "auto";
+    std::string viewport_mode = "auto";        // "auto" | "child_hwnd"
     int ring_buffer_frames = 20;
 
     // 04 Media & Auto-Proxy
@@ -56,6 +62,7 @@ struct StudioSettings {
     int proxy_trigger_height = 1080;
     std::string cache_dir_rel = "./data/cache/";
     double max_cache_gb = 10.0;
+    int auto_save_interval_min = 3;            // 0 | 1 | 3 | 5 | 10
 
     // Vision & Tracking
     std::string default_backend = "classical_opencv";
@@ -70,11 +77,34 @@ struct StudioSettings {
     // 06 Shortcuts & Storage
     std::string active_coding_board = "pro_tactical";
     std::map<std::string, std::string> bindings = {
+        {"command_palette", "Ctrl+K"},
+        {"save_project", "Ctrl+S"},
+        {"undo", "Ctrl+Z"},
+        {"redo", "Ctrl+Y"},
+        {"dual_screen", "F11"},
+        {"studio_settings", "Ctrl+,"},
         {"play_pause", "Space"},
         {"step_back", "Left"},
         {"step_forward", "Right"},
+        {"jump_back_5s", "J"},
+        {"jump_forward_5s", "L"},
+        {"select_tool", "V"},
+        {"split_clip", "S"},
         {"stop_frame", "H"},
-        {"dual_screen", "F11"}
+        {"duplicate_object", "Ctrl+D"},
+        {"delete_selected", "Delete"},
+        {"tag_buildup", "Q"},
+        {"tag_progression", "W"},
+        {"tag_final_third", "E"},
+        {"tag_key_play", "K"},
+        {"tag_shot", "S"},
+        {"tag_atk_def", "A"},
+        {"tag_def_atk", "D"},
+        {"tag_high_press", "1"},
+        {"tag_mid_block", "2"},
+        {"tag_low_block", "3"},
+        {"tag_corner", "C"},
+        {"tag_free_kick", "F"}
     };
 
     // Window bounds & Dual-Screen

@@ -39,7 +39,10 @@
     "tools": "ツール",
     "help_shortcuts": "キーボードショートカット",
     "help_diagnostics": "システム診断",
-    "help_quick_start": "クイックスタートガイド"
+    "help_quick_start": "クイックスタートガイド",
+    "file_close_project": "プロジェクトを閉じる",
+    "menu": "メニュー",
+    "view_tools": "表示とツール"
   },
   "workspaces": {
     "tagging": "タギングスタジオ",
@@ -461,7 +464,11 @@
     "hide_layer": "レイヤーを非表示",
     "layers_title": "Active Layers",
     "no_layers": "Draw on the pitch to add tactical layers.",
-    "reanchor_prompt": "Click player feet to re-anchor position..."
+    "reanchor_prompt": "Click player feet to re-anchor position...",
+    "callout_placeholder": "テキストを入力...",
+    "player_tracking": "選手トラッキング",
+    "size": "サイズ",
+    "turf_keying": "Turf Keying"
   },
   "timeline": {
     "track_video": "映像",
@@ -697,7 +704,11 @@
     "loading": "読み込み中...",
     "ready": "準備完了",
     "error": "エラー",
-    "warning": "警告"
+    "warning": "警告",
+    "hide": "非表示",
+    "off": "OFF",
+    "on": "ON",
+    "show": "表示"
   },
   "viewport": {
     "empty_title": "試合動画がまだありません",
@@ -713,7 +724,8 @@
     "jump_back_5s": "5秒戻る",
     "jump_forward_5s": "5秒進む",
     "audio": "音声",
-    "muted": "ミュート"
+    "muted": "ミュート",
+    "speed": "再生速度"
   },
   "about": {
     "title": "Replaylarkについて",
@@ -933,7 +945,14 @@
     "board2d_step_deleted": "ステップを削除しました",
     "report_logo_loaded": "レポート表紙用のクラブエンブレムを読み込みました",
     "report_logo_removed": "クラブエンブレムを削除しました",
-    "report_snapshot_updated": "レポート項目のスナップショットを更新しました"
+    "report_snapshot_updated": "レポート項目のスナップショットを更新しました",
+    "demo_open_failed": "Failed to launch 3D demo",
+    "project_open_failed": "Failed to open project",
+    "project_save_failed": "Failed to save project",
+    "settings_reset": "Reset settings to defaults",
+    "settings_reset_failed": "Failed to reset settings",
+    "settings_save_failed": "Failed to save settings",
+    "unsupported_file": "Unsupported file type dropped"
   },
   "command_palette": {
     "title": "クイックアクションとクリップ",
@@ -948,7 +967,14 @@
     "act_split_clip": "クリップを分割",
     "act_stop_frame": "ストップフレームを追加",
     "act_toggle_turf": "芝キーイング切替",
-    "hint_nav": "上下で選択  -  Enterで実行  -  Escで閉じる"
+    "hint_nav": "上下で選択  -  Enterで実行  -  Escで閉じる",
+    "set_appearance": "Settings: Appearance & Theme",
+    "set_diagnostics": "Settings: Diagnostics & System Test",
+    "set_hardware": "Settings: Hardware & Dual-Screen",
+    "set_language": "Settings: Language (13 Locales)",
+    "set_shortcuts": "Settings: Keyboard Shortcuts",
+    "set_storage": "Settings: Storage & Auto-Proxy Cache",
+    "set_tracking": "Settings: Tracking & 3D Calibration"
   },
   "mini_toolbar": {
     "solid": "実線",
@@ -966,7 +992,9 @@
     "color_tip": "色を適用",
     "apply_text": "適用",
     "duplicate": "Duplicate",
-    "delete": "Delete"
+    "delete": "Delete",
+    "larger": "Larger",
+    "smaller": "Smaller"
   },
   "pitch_mode": {
     "mode_2d": "2Dオーバーレイ",
@@ -980,7 +1008,8 @@
     "manual_4pt": "手動4点指定",
     "calibrated": "調整済み",
     "recalibrate_tip": "キャリブレーション済みです。クリックして再調整できます。",
-    "manual_progress": "一致するピッチ角をクリック"
+    "manual_progress": "一致するピッチ角をクリック",
+    "mode_tracked": "3D Tracked"
   },
   "start_screen": {
     "headline": "戦術ビデオ分析スタジオ",
@@ -998,7 +1027,13 @@
     "date_days_ago_suffix": "日前",
     "date_months_ago_suffix": "か月前",
     "continue_workspace": "空のワークスペースへ進む",
-    "demo_loaded_toast": "3Dデモの準備ができました (芝キーイング ON)"
+    "demo_loaded_toast": "3Dデモの準備ができました (芝キーイング ON)",
+    "missing_db": "Missing project.db",
+    "missing_short": "Missing",
+    "mode_child_hwnd": "2015 Child-HWND Mode",
+    "mode_dcomp": "DirectComposition Mode",
+    "remove_recent": "Remove from recents",
+    "tier_label": "Tier"
   },
   "guided_tour": {
     "title": "ガイドツアー",
@@ -1012,7 +1047,10 @@
     "spot_step2": "タグボタンでシーンを記録",
     "spot_step3": "ツールを選んでピッチ上に描画",
     "spot_step4": "このタイムラインにストップフレームを追加",
-    "spot_step5": "準備ができたらレポートまたは出力へ"
+    "spot_step5": "準備ができたらレポートまたは出力へ",
+    "collapse": "Collapse Guided Tour",
+    "dismiss": "Dismiss Guided Tour",
+    "expand": "Expand Guided Tour"
   },
   "auto_suggest": {
     "button": "注目シーンを自動提案",
@@ -1052,7 +1090,11 @@
     "pick_image": "Select Logo Image...",
     "lower_third_title": "Lower-Thirds",
     "lt_title_placeholder": "Title (e.g. High Press)",
-    "lt_subtitle_placeholder": "Subtitle"
+    "lt_subtitle_placeholder": "Subtitle",
+    "corner_bottom_left": "Bottom Left",
+    "corner_bottom_right": "Bottom Right",
+    "corner_top_left": "Top Left",
+    "corner_top_right": "Top Right"
   },
   "multi_select": {
     "selected_suffix": "objects selected",
@@ -1072,7 +1114,21 @@
     "speed_ramps": "Speed Ramps",
     "zoom_keyframes": "Zoom Keyframes",
     "transitions": "Transitions",
-    "vo_saved_toast": "Voice-Over saved to timeline"
+    "vo_saved_toast": "Voice-Over saved to timeline",
+    "hold_badge_tip": "Video frozen on Stop-Frame hold",
+    "hold_prefix": "Hold:",
+    "quick_presets": "Quick Duration Presets",
+    "resize_timeline": "Resize Timeline",
+    "speed_label": "速度",
+    "stop_frame": "Stop-Frame",
+    "stop_frame_dur_tip": "Custom Stop-Frame hold duration (0.5s - 60s)",
+    "tracks_header": "トラック",
+    "trans_crossfade": "クロスフェード",
+    "trans_dip_black": "ブラックフェード",
+    "trans_none": "なし",
+    "zoom_in": "Zoom In",
+    "zoom_label": "ズーム",
+    "zoom_out": "Zoom Out"
   },
   "export_v2": {
     "render_video": "Render Video",
@@ -1089,7 +1145,12 @@
     "still_saved_toast": "Tactical PNG frame exported",
     "open_folder": "Open Output Folder",
     "complete_toast": "Video export complete",
-    "cancelled_toast": "Video export cancelled"
+    "cancelled_toast": "Video export cancelled",
+    "fps": "FPS",
+    "output_placeholder": "出力ファイルを選択...",
+    "res_1080p": "1080p (Full HD)",
+    "res_720p": "720p (HD)",
+    "res_source": "ソース"
   },
   "board2d_v2": {
     "documents_title": "ボード一覧",
@@ -1163,7 +1224,16 @@
     "loop_tip": "Loop tactical animation playback",
     "scrubber": "Animation timeline",
     "undo": "Undo",
-    "redo": "Redo"
+    "redo": "Redo",
+    "capture_failed": "Failed to capture snapshot",
+    "captured_report_toast": "Snapshot added to PDF Report",
+    "export_failed": "2D board export failed",
+    "insert_failed": "Failed to insert into timeline",
+    "inserted_timeline_toast": "Inserted onto Track 2",
+    "load_failed": "Failed to load 2D Tactical Board",
+    "loading": "Loading 2D Tactical Board...",
+    "mp4_exported_toast": "2D Tactical Board MP4 exported",
+    "png_saved_toast": "2D Tactical Board PNG saved"
   },
   "report_v2": {
     "available_sources": "クリップとフレーム",
@@ -1207,6 +1277,29 @@
     "export_pdf_cta": "PDFレポート出力",
     "exporting_pdf": "Generating PDF...",
     "open_pdf": "PDFを開く",
-    "open_folder": "フォルダを開く"
+    "open_folder": "フォルダを開く",
+    "add_clips_failed": "Failed to add clips to storyboard",
+    "added_clips_toast": "Added clips to storyboard",
+    "capture_failed": "Failed to capture video frame",
+    "captured_frame_toast": "Captured video frame to storyboard",
+    "export_failed": "PDF export failed",
+    "exported_toast": "PDF Report exported",
+    "load_failed": "Failed to load PDF Report Studio",
+    "loading": "Loading Editorial PDF Report Studio..."
+  },
+  "settings_v2": {
+    "tab_appearance": "外観",
+    "tab_language": "言語",
+    "tab_hardware": "ハードウェア",
+    "tab_tracking": "トラッキング",
+    "tab_shortcuts": "ショートカット",
+    "tab_storage": "ストレージ",
+    "tab_diagnostics": "診断"
+  },
+  "workspace": {
+    "short_tagging": "タグ付け",
+    "short_editor": "動画編集",
+    "short_tactics": "2D戦術盤",
+    "short_report": "PDFレポート"
   }
 }

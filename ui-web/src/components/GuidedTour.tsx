@@ -1,16 +1,18 @@
 import { useEffect, useState } from "react";
-import type { GuidedTourState } from "../bridge/rpc";
+import type { GuidedTourState, ViewportCompositionMode } from "../bridge/rpc";
+import { useI18n } from "../i18n/useI18n";
 
 const TOUR_STEPS = [
-  { label: "Open Match or 3D Demo", target: '[data-tour="demo-cta"]' },
-  { label: "Tag First Event Clip", target: '[data-tour="workspace-switcher"]' },
-  { label: "Add 3D Pitch Graphic", target: '[data-tour="viewport-stage"]' },
-  { label: "Insert Stop-Frame", target: '[data-tour="command-palette"]' },
-  { label: "Export Breakdown / PDF", target: '[data-tour="settings-btn"]' },
+  { labelKey: "guided_tour.step1", target: '[data-tour="demo-cta"]' },
+  { labelKey: "guided_tour.step2", target: '[data-tour="workspace-switcher"]' },
+  { labelKey: "guided_tour.step3", target: '[data-tour="viewport-stage"]' },
+  { labelKey: "guided_tour.step4", target: '[data-tour="command-palette"]' },
+  { labelKey: "guided_tour.step5", target: '[data-tour="settings-btn"]' },
 ];
 
 interface GuidedTourProps {
   tour: GuidedTourState;
+  viewportMode: ViewportCompositionMode;
   spotlightSelector: string | null;
   onUpdateTour: (next: GuidedTourState) => void;
   onSpotlight: (selector: string | null) => void;
@@ -18,11 +20,14 @@ interface GuidedTourProps {
 
 export function GuidedTour({
   tour,
+  viewportMode,
   spotlightSelector,
   onUpdateTour,
   onSpotlight,
 }: GuidedTourProps) {
+  const { t } = useI18n();
   const [spotRect, setSpotRect] = useState<DOMRect | null>(null);
+  const isChildHwnd = viewportMode === "child_hwnd_fallback";
 
   useEffect(() => {
     if (!spotlightSelector) {
@@ -57,15 +62,18 @@ export function GuidedTour({
         />
       )}
 
-      <aside className="rl-glass fixed bottom-16 right-4 z-40 w-72 rounded-2xl p-3 text-xs">
+      <aside
+        className={`rl-glass fixed z-40 rounded-2xl p-3 text-xs ${
+          isChildHwnd ? "right-2 bottom-2 w-64" : "right-4 bottom-16 w-72"
+        }`}
+      >
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <span className="font-semibold">Quick Tour</span>
+            <span className="font-semibold">{t("guided_tour.title")}</span>
             <span
-              className="tabular-nums rounded px-1.5 py-0.5 text-[10px] font-semibold"
+              className="tabular-nums rounded px-1.5 py-0.5 text-[10px] font-semibold text-(--rl-accent-text)"
               style={{
                 backgroundColor: "var(--rl-accent-soft)",
-                color: "var(--rl-accent-highlight)",
               }}
             >
               {doneCount}/5
@@ -78,6 +86,16 @@ export function GuidedTour({
               onClick={() =>
                 onUpdateTour({ ...tour, collapsed: !tour.collapsed })
               }
+              title={
+                tour.collapsed
+                  ? t("guided_tour.expand")
+                  : t("guided_tour.collapse")
+              }
+              aria-label={
+                tour.collapsed
+                  ? t("guided_tour.expand")
+                  : t("guided_tour.collapse")
+              }
             >
               {tour.collapsed ? "+" : "-"}
             </button>
@@ -85,7 +103,8 @@ export function GuidedTour({
               type="button"
               className="cursor-pointer rounded px-1.5 py-0.5 text-[11px] hover:bg-(--rl-bg-hover)"
               onClick={() => onUpdateTour({ ...tour, dismissed: true })}
-              title="Dismiss Guided Tour"
+              title={t("guided_tour.dismiss")}
+              aria-label={t("guided_tour.dismiss")}
             >
               x
             </button>
@@ -98,7 +117,7 @@ export function GuidedTour({
               const done = Boolean(tour.steps_done[idx]);
               return (
                 <li
-                  key={step.label}
+                  key={step.labelKey}
                   className="flex items-center justify-between gap-2 rounded-lg px-2 py-1"
                   style={{ backgroundColor: "var(--rl-bg-elevated)" }}
                 >
@@ -115,16 +134,15 @@ export function GuidedTour({
                     <span
                       className={done ? "line-through opacity-60" : ""}
                     >
-                      {step.label}
+                      {t(step.labelKey)}
                     </span>
                   </label>
                   <button
                     type="button"
                     onClick={() => onSpotlight(step.target)}
-                    className="cursor-pointer text-[10px] font-semibold"
-                    style={{ color: "var(--rl-accent-highlight)" }}
+                    className="cursor-pointer text-[10px] font-semibold text-(--rl-accent-text)"
                   >
-                    Show me
+                    {t("guided_tour.show_me")}
                   </button>
                 </li>
               );

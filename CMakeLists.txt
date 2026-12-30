@@ -1,10 +1,13 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(Replaylark VERSION 1.2.0 LANGUAGES CXX)
+project(Replaylark VERSION 2.0.0 LANGUAGES CXX)
 
 if(NOT WIN32)
-    message(FATAL_ERROR "Replaylark v1.2.0 targets Windows 10/11 x64 MSVC.")
+    message(FATAL_ERROR "Replaylark v2.0.0 targets Windows 10/11 x64 MSVC.")
 endif()
+
+option(REPLAYLARK_BUILD_LEGACY_IMGUI "Build legacy Dear ImGui desktop shell into ReplaylarkCore" OFF)
+option(REPLAYLARK_BUILD_V2 "Build standalone ReplaylarkV2 dev host target" OFF)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -18,7 +21,9 @@ find_package(unofficial-sqlite3 CONFIG REQUIRED)
 find_package(GTest CONFIG REQUIRED)
 find_package(glfw3 CONFIG REQUIRED)
 find_package(glad CONFIG REQUIRED)
-find_package(imgui CONFIG REQUIRED)
+if(REPLAYLARK_BUILD_LEGACY_IMGUI)
+    find_package(imgui CONFIG REQUIRED)
+endif()
 find_package(Freetype REQUIRED)
 find_package(FFMPEG REQUIRED)
 find_package(OpenCV CONFIG REQUIRED)
@@ -38,12 +43,20 @@ FetchContent_Declare(
     DOWNLOAD_NAME "Microsoft.AI.DirectML.1.15.4.zip"
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
 )
-FetchContent_MakeAvailable(onnxruntime_directml directml_redist)
+FetchContent_Declare(
+    webview2_sdk
+    URL "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/1.0.4443.33"
+    DOWNLOAD_NAME "Microsoft.Web.WebView2.1.0.4443.33.zip"
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+)
+FetchContent_MakeAvailable(onnxruntime_directml directml_redist webview2_sdk)
 
 set(REPLAYLARK_ORT_INCLUDE_DIR "${onnxruntime_directml_SOURCE_DIR}/build/native/include")
 set(REPLAYLARK_ORT_LIB "${onnxruntime_directml_SOURCE_DIR}/runtimes/win-x64/native/onnxruntime.lib")
 set(REPLAYLARK_ORT_DLL "${onnxruntime_directml_SOURCE_DIR}/runtimes/win-x64/native/onnxruntime.dll")
 set(REPLAYLARK_DML_DLL "${directml_redist_SOURCE_DIR}/bin/x64-win/DirectML.dll")
+set(REPLAYLARK_WV2_INCLUDE_DIR "${webview2_sdk_SOURCE_DIR}/build/native/include")
+set(REPLAYLARK_WV2_STATIC_LIB "${webview2_sdk_SOURCE_DIR}/build/native/x64/WebView2LoaderStatic.lib")
 
 function(replaylark_apply_common_options target_name)
     target_compile_definitions(${target_name} PRIVATE
@@ -206,10 +219,14 @@ set_target_properties(Replaylark PROPERTIES
 )
 
 # ---------------------------------------------------------------------------
-# Target 2: Core Application -> <master_root>/runtime/ReplaylarkCore.exe
+# Target 2: Core Application (v2.0.0 Hybrid WebView2 + OpenGL 3.3 Studio)
+#           -> <master_root>/runtime/ReplaylarkCore.exe
 # ---------------------------------------------------------------------------
-add_executable(ReplaylarkCore WIN32
+set(REPLAYLARK_CORE_SOURCES
     src/main.cpp
+    src/bridge/RpcDispatcher.cpp
+    src/bridge/V2SessionBridge.cpp
+    src/v2/V2HostWindow.cpp
     src/core/AnalystShowcase.cpp
     src/core/DemoAssetGenerator.cpp
     src/core/MatchMomentScanner.cpp
@@ -220,43 +237,62 @@ add_executable(ReplaylarkCore WIN32
     src/render/OffscreenRenderer.cpp
     src/render/ExportJobQueue.cpp
     src/render/DualScreenPresenter.cpp
-    src/ui/ThemeManager.cpp
-    src/ui/ToastManager.cpp
-    src/ui/HardwareStatusBar.cpp
-    src/ui/StudioSettingsModal.cpp
-    src/ui/QuickStartModal.cpp
-    src/ui/CommandPaletteModal.cpp
-    src/ui/StartScreenPanel.cpp
-    src/ui/GuidedTourOverlay.cpp
-    src/ui/ViewportCanvas.cpp
-    src/ui/CodingBoardPanel.cpp
-    src/ui/ClipListPanel.cpp
-    src/ui/LineupOverlayPanel.cpp
-    src/ui/DrawingToolbar.cpp
-    src/ui/InspectorPanel.cpp
-    src/ui/TimelinePanel.cpp
-    src/ui/RenderExportDialog.cpp
-    src/ui/Board2DPanel.cpp
-    src/ui/PdfReportPanel.cpp
-    src/ui/AppShell.cpp
     assets/app.rc
+)
+
+if(REPLAYLARK_BUILD_LEGACY_IMGUI)
+    list(APPEND REPLAYLARK_CORE_SOURCES
+        src/ui/ThemeManager.cpp
+        src/ui/ToastManager.cpp
+        src/ui/HardwareStatusBar.cpp
+        src/ui/StudioSettingsModal.cpp
+        src/ui/QuickStartModal.cpp
+        src/ui/CommandPaletteModal.cpp
+        src/ui/StartScreenPanel.cpp
+        src/ui/GuidedTourOverlay.cpp
+        src/ui/ViewportCanvas.cpp
+        src/ui/CodingBoardPanel.cpp
+        src/ui/ClipListPanel.cpp
+        src/ui/LineupOverlayPanel.cpp
+        src/ui/DrawingToolbar.cpp
+        src/ui/InspectorPanel.cpp
+        src/ui/TimelinePanel.cpp
+        src/ui/RenderExportDialog.cpp
+        src/ui/Board2DPanel.cpp
+        src/ui/PdfReportPanel.cpp
+        src/ui/AppShell.cpp
+    )
+endif()
+
+add_executable(ReplaylarkCore WIN32
+    ${REPLAYLARK_CORE_SOURCES}
 )
 
 replaylark_apply_common_options(ReplaylarkCore)
 
 target_compile_definitions(ReplaylarkCore PRIVATE
     REPLAYLARK_HAS_ONNXRUNTIME=1
+    $<$<BOOL:${REPLAYLARK_BUILD_LEGACY_IMGUI}>:REPLAYLARK_BUILD_LEGACY_IMGUI=1>
+)
+
+target_include_directories(ReplaylarkCore SYSTEM PRIVATE
+    "${REPLAYLARK_WV2_INCLUDE_DIR}"
 )
 
 target_link_libraries(ReplaylarkCore PRIVATE
     ReplaylarkCoreLib
     glfw
     glad::glad
-    imgui::imgui
+    $<$<BOOL:${REPLAYLARK_BUILD_LEGACY_IMGUI}>:imgui::imgui>
     Freetype::Freetype
+    "${REPLAYLARK_WV2_STATIC_LIB}"
+    dcomp
+    d3d11
     opengl32
     windowscodecs
     comdlg32
+    version
+    shlwapi
     psapi
 )
 
@@ -535,22 +571,10 @@ set_tests_properties(test_coding_board_xml test_packet_index_vfr test_tagging_en
 )
 
 # ---------------------------------------------------------------------------
-# Target 3 (Opt-In v2.0 Parallel PoC): ReplaylarkV2 -> build/<preset>/ReplaylarkV2.exe
-# Leaves v1.2 (Replaylark + ReplaylarkCore) 100% untouched.
+# Target 3 (Optional Dev Host): ReplaylarkV2 -> build/<preset>/ReplaylarkV2.exe
+# Production v2.0.0 runs directly through Replaylark.exe -> runtime/ReplaylarkCore.exe.
 # ---------------------------------------------------------------------------
-option(REPLAYLARK_BUILD_V2 "Build Replaylark v2.0 WebView2 + Zero-Copy OpenGL 3.3 PoC host" ON)
-
 if(REPLAYLARK_BUILD_V2)
-    FetchContent_Declare(
-        webview2_sdk
-        URL "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/1.0.4443.33"
-        DOWNLOAD_NAME "Microsoft.Web.WebView2.1.0.4443.33.zip"
-        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-    )
-    FetchContent_MakeAvailable(webview2_sdk)
-
-    set(REPLAYLARK_WV2_INCLUDE_DIR "${webview2_sdk_SOURCE_DIR}/build/native/include")
-    set(REPLAYLARK_WV2_STATIC_LIB "${webview2_sdk_SOURCE_DIR}/build/native/x64/WebView2LoaderStatic.lib")
 
     add_executable(ReplaylarkV2 WIN32
         src/bridge/RpcDispatcher.cpp

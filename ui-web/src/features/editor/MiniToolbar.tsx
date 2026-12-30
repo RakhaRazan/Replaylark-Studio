@@ -84,9 +84,10 @@ export function MiniToolbar({
               backgroundColor: hex,
               borderColor:
                 single?.style.primary_color?.toUpperCase() === hex
-                  ? "var(--rl-accent-highlight)"
-                  : "rgba(255,255,255,0.35)",
+                  ? "var(--rl-accent)"
+                  : "var(--rl-border-strong)",
             }}
+            aria-label={hex}
           />
         ))}
       </div>
@@ -129,7 +130,8 @@ export function MiniToolbar({
             type="button"
             className="rl-btn px-1.5 py-0.5 text-[11px]"
             onClick={() => onAdjustSize(-0.35)}
-            title="Smaller"
+            title={t("mini_toolbar.smaller")}
+            aria-label={t("mini_toolbar.smaller")}
           >
             -
           </button>
@@ -137,7 +139,8 @@ export function MiniToolbar({
             type="button"
             className="rl-btn px-1.5 py-0.5 text-[11px]"
             onClick={() => onAdjustSize(0.35)}
-            title="Larger"
+            title={t("mini_toolbar.larger")}
+            aria-label={t("mini_toolbar.larger")}
           >
             +
           </button>

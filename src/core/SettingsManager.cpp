@@ -77,6 +77,11 @@ void SettingsManager::validate() {
         settings_.accent = "indigo";
     }
     settings_.ui_scale = std::clamp(settings_.ui_scale, 0.75, 2.0);
+    if (!isInSet(settings_.reduced_effects_mode, {"auto", "on", "off"})) {
+        settings_.reduced_effects_mode = "auto";
+    }
+    settings_.default_stop_frame_sec = std::clamp(settings_.default_stop_frame_sec, 0.5f, 60.0f);
+    settings_.default_duck_db = std::clamp(settings_.default_duck_db, -30.0f, 0.0f);
 
     if (!isInSet(settings_.tier_override, {"auto", "tier0", "tier1", "tier2"})) {
         settings_.tier_override = "auto";
@@ -87,7 +92,21 @@ void SettingsManager::validate() {
     if (!isInSet(settings_.encode_backend, {"auto", "nvenc", "amf", "qsv", "libx264"})) {
         settings_.encode_backend = "auto";
     }
+    if (!isInSet(settings_.viewport_mode, {"auto", "child_hwnd"})) {
+        settings_.viewport_mode = "auto";
+    }
     settings_.ring_buffer_frames = std::clamp(settings_.ring_buffer_frames, 16, 24);
+    if (!isInSet(settings_.auto_proxy_policy, {"never", "gt_1080p_or_hevc", "always"})) {
+        settings_.auto_proxy_policy = "gt_1080p_or_hevc";
+    }
+    settings_.max_cache_gb = std::clamp(settings_.max_cache_gb, 1.0, 200.0);
+    if (settings_.auto_save_interval_min != 0 &&
+        settings_.auto_save_interval_min != 1 &&
+        settings_.auto_save_interval_min != 3 &&
+        settings_.auto_save_interval_min != 5 &&
+        settings_.auto_save_interval_min != 10) {
+        settings_.auto_save_interval_min = 3;
+    }
 
     if (settings_.proxy_height < 360 || settings_.proxy_height > 1080) {
         settings_.proxy_height = 720;
@@ -106,6 +125,11 @@ void SettingsManager::validate() {
     }
     if (!isInSet(settings_.default_pitch_blueprint, {"fifa_105x68", "futsal_40x20"})) {
         settings_.default_pitch_blueprint = "fifa_105x68";
+    }
+    if (settings_.onnx_execution_provider == "directml") {
+        settings_.onnx_execution_provider = "auto_dml";
+    } else if (settings_.onnx_execution_provider == "cpu") {
+        settings_.onnx_execution_provider = "cpu_only";
     }
     if (!isInSet(settings_.onnx_execution_provider, {"auto_dml", "cpu_only"})) {
         settings_.onnx_execution_provider = "auto_dml";
@@ -219,6 +243,11 @@ Result<void> SettingsManager::load(const std::filesystem::path& path) {
         }
         settings_.accent = readOr<std::string>(a, "accent", settings_.accent);
         settings_.ui_scale = readOr<double>(a, "ui_scale", settings_.ui_scale);
+        settings_.reduced_effects_mode = readOr<std::string>(a, "reduced_effects_mode", settings_.reduced_effects_mode);
+        settings_.auto_hide_transport = readOr<bool>(a, "auto_hide_transport", settings_.auto_hide_transport);
+        settings_.default_stop_frame_sec = readOr<float>(a, "default_stop_frame_sec", settings_.default_stop_frame_sec);
+        settings_.default_auto_ducking = readOr<bool>(a, "default_auto_ducking", settings_.default_auto_ducking);
+        settings_.default_duck_db = readOr<float>(a, "default_duck_db", settings_.default_duck_db);
     }
 
     if (root.contains("hardware") && root["hardware"].is_object()) {
@@ -226,15 +255,19 @@ Result<void> SettingsManager::load(const std::filesystem::path& path) {
         settings_.tier_override = readOr<std::string>(h, "tier_override", settings_.tier_override);
         settings_.decode_backend = readOr<std::string>(h, "decode_backend", settings_.decode_backend);
         settings_.encode_backend = readOr<std::string>(h, "encode_backend", settings_.encode_backend);
+        settings_.viewport_mode = readOr<std::string>(h, "viewport_mode", settings_.viewport_mode);
         settings_.ring_buffer_frames = readOr<int>(h, "ring_buffer_frames", settings_.ring_buffer_frames);
     }
 
     if (root.contains("media") && root["media"].is_object()) {
         const auto& m = root["media"];
         settings_.auto_proxy_enabled = readOr<bool>(m, "auto_proxy_enabled", settings_.auto_proxy_enabled);
+        settings_.auto_proxy_policy = readOr<std::string>(m, "auto_proxy_policy", settings_.auto_proxy_policy);
         settings_.proxy_height = readOr<int>(m, "proxy_height", settings_.proxy_height);
         settings_.proxy_trigger_height = readOr<int>(m, "proxy_trigger_height", settings_.proxy_trigger_height);
         settings_.cache_dir_rel = readOr<std::string>(m, "cache_dir_rel", settings_.cache_dir_rel);
+        settings_.max_cache_gb = readOr<double>(m, "max_cache_gb", settings_.max_cache_gb);
+        settings_.auto_save_interval_min = readOr<int>(m, "auto_save_interval_min", settings_.auto_save_interval_min);
     }
 
     if (root.contains("tracking") && root["tracking"].is_object()) {
@@ -329,19 +362,28 @@ Result<void> SettingsManager::save(const std::filesystem::path& path) const {
         {"appearance", {
             {"theme", s.theme},
             {"accent", s.accent},
-            {"ui_scale", s.ui_scale}
+            {"ui_scale", s.ui_scale},
+            {"reduced_effects_mode", s.reduced_effects_mode},
+            {"auto_hide_transport", s.auto_hide_transport},
+            {"default_stop_frame_sec", s.default_stop_frame_sec},
+            {"default_auto_ducking", s.default_auto_ducking},
+            {"default_duck_db", s.default_duck_db}
         }},
         {"hardware", {
             {"tier_override", s.tier_override},
             {"decode_backend", s.decode_backend},
             {"encode_backend", s.encode_backend},
+            {"viewport_mode", s.viewport_mode},
             {"ring_buffer_frames", s.ring_buffer_frames}
         }},
         {"media", {
             {"auto_proxy_enabled", s.auto_proxy_enabled},
+            {"auto_proxy_policy", s.auto_proxy_policy},
             {"proxy_height", s.proxy_height},
             {"proxy_trigger_height", s.proxy_trigger_height},
-            {"cache_dir_rel", s.cache_dir_rel}
+            {"cache_dir_rel", s.cache_dir_rel},
+            {"max_cache_gb", s.max_cache_gb},
+            {"auto_save_interval_min", s.auto_save_interval_min}
         }},
         {"tracking", {
             {"default_backend", s.default_backend},

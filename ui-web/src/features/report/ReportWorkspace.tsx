@@ -6,6 +6,7 @@ import {
   type ReportExportProgressEvent,
   type ReportStatePayload,
 } from "../../bridge/rpc";
+import { useI18n } from "../../i18n/useI18n";
 import type { ToastKind } from "../../stores/appStore";
 import { ReportA4Preview } from "./ReportA4Preview";
 import { ReportConfigPanel } from "./ReportConfigPanel";
@@ -20,6 +21,7 @@ export function ReportWorkspace({
   projectId,
   onPushToast,
 }: ReportWorkspaceProps) {
+  const { t } = useI18n();
   const [state, setState] = useState<ReportStatePayload | null>(null);
   const [busyAction, setBusyAction] = useState(false);
   const [exportProgress, setExportProgress] = useState<number | null>(null);
@@ -33,11 +35,11 @@ export function ReportWorkspace({
       }
     } catch (err) {
       onPushToast(
-        err instanceof Error ? err.message : "Failed to load PDF Report Studio",
+        err instanceof Error ? err.message : t("report_v2.load_failed"),
         "error"
       );
     }
-  }, [onPushToast]);
+  }, [onPushToast, t]);
 
   useEffect(() => {
     void loadState();
@@ -58,11 +60,11 @@ export function ReportWorkspace({
           setLastExportPath(ev.outputPath);
           const kb = Math.max(1, Math.round((ev.sizeBytes || 0) / 1024));
           onPushToast(
-            `PDF Report exported (${ev.pageCount} pages, ${kb} KB)`,
+            `${t("report_v2.exported_toast")} (${ev.pageCount} p, ${kb} KB)`,
             "success"
           );
         } else {
-          onPushToast(ev.error || "PDF export failed", "error");
+          onPushToast(ev.error || t("report_v2.export_failed"), "error");
         }
       }
     );
@@ -70,7 +72,7 @@ export function ReportWorkspace({
       unsubProg();
       unsubDone();
     };
-  }, [onPushToast]);
+  }, [onPushToast, t]);
 
   const handleUpdateConfig = async (patch: Partial<ReportConfigData>) => {
     setState((prev) =>
@@ -124,12 +126,12 @@ export function ReportWorkspace({
       }
       setState(latest);
       onPushToast(
-        `Added ${state.availableClips.length} clips to storyboard`,
+        `${t("report_v2.added_clips_toast")} (${state.availableClips.length})`,
         "success"
       );
     } catch (err) {
       onPushToast(
-        err instanceof Error ? err.message : "Failed to add all clips",
+        err instanceof Error ? err.message : t("report_v2.add_clips_failed"),
         "error"
       );
     } finally {
@@ -147,11 +149,11 @@ export function ReportWorkspace({
       );
       if (res?.state) {
         setState(res.state);
-        onPushToast("Captured current video frame to storyboard", "success");
+        onPushToast(t("report_v2.captured_frame_toast"), "success");
       }
     } catch (err) {
       onPushToast(
-        err instanceof Error ? err.message : "Failed to capture frame",
+        err instanceof Error ? err.message : t("report_v2.capture_failed"),
         "error"
       );
     } finally {
@@ -240,7 +242,7 @@ export function ReportWorkspace({
   if (!state) {
     return (
       <main className="flex flex-1 items-center justify-center bg-(--rl-bg-canvas) text-xs text-(--rl-text-secondary)">
-        Loading Editorial PDF Report Studio...
+        {t("report_v2.loading")}
       </main>
     );
   }

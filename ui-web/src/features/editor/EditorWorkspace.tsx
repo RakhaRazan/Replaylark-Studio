@@ -13,7 +13,11 @@ import {
   type ViewportCompositionMode,
 } from "../../bridge/rpc";
 import { TransportBar } from "../../components/TransportBar";
-import type { ToastKind } from "../../stores/appStore";
+import type {
+  EditDomain,
+  ResolvedTheme,
+  ToastKind,
+} from "../../stores/appStore";
 import { ProTimeline } from "../timeline/ProTimeline";
 import { CanvasHud } from "./CanvasHud";
 import { DrawingRail } from "./DrawingRail";
@@ -101,6 +105,11 @@ export interface EditorWorkspaceProps {
   projectId: string;
   viewportMode: ViewportCompositionMode;
   hardwareTier: 0 | 1 | 2;
+  resolvedTheme: ResolvedTheme;
+  lastEditDomain: EditDomain;
+  onSetEditDomain: (domain: EditDomain) => void;
+  acquireAirspaceLock: (id: string) => void;
+  releaseAirspaceLock: (id: string) => void;
   stageRef: React.RefObject<HTMLDivElement | null>;
   onPushToast: (message: string, kind?: ToastKind) => void;
 }
@@ -109,6 +118,11 @@ export default function EditorWorkspace({
   projectId,
   viewportMode,
   hardwareTier,
+  resolvedTheme,
+  lastEditDomain,
+  onSetEditDomain,
+  acquireAirspaceLock,
+  releaseAirspaceLock,
   stageRef,
   onPushToast,
 }: EditorWorkspaceProps) {
@@ -129,6 +143,13 @@ export default function EditorWorkspace({
 
   const stageWrapRef = useRef<HTMLDivElement | null>(null);
   const playheadMsRef = useRef<number>(0);
+
+  // Register ExportModal with centralized ref-counted airspace lock (QW-1)
+  useEffect(() => {
+    if (exportOpen) acquireAirspaceLock("export");
+    else releaseAirspaceLock("export");
+    return () => releaseAirspaceLock("export");
+  }, [exportOpen, acquireAirspaceLock, releaseAirspaceLock]);
 
   const refreshScene = useCallback(async () => {
     try {
@@ -196,6 +217,7 @@ export default function EditorWorkspace({
   const handleDuplicate = useCallback(
     async (ids: string[]) => {
       if (ids.length === 0) return;
+      onSetEditDomain("editor");
       try {
         const res = await rpcBridge.invoke<{
           newIds?: string[];
@@ -207,24 +229,28 @@ export default function EditorWorkspace({
         // Ignore
       }
     },
-    []
+    [onSetEditDomain]
   );
 
-  const handleDelete = useCallback(async (ids: string[]) => {
-    if (ids.length === 0) return;
-    try {
-      const res = await rpcBridge.invoke<{ scene?: FrameScenePayload }>(
-        "telestration.deleteObjects",
-        { ids }
-      );
-      if (res.scene) setScene(res.scene);
-      setSelectedIds((prev) => prev.filter((id) => !ids.includes(id)));
-    } catch {
-      // Ignore
-    }
-  }, []);
+  const handleDelete = useCallback(
+    async (ids: string[]) => {
+      if (ids.length === 0) return;
+      onSetEditDomain("editor");
+      try {
+        const res = await rpcBridge.invoke<{ scene?: FrameScenePayload }>(
+          "telestration.deleteObjects",
+          { ids }
+        );
+        if (res.scene) setScene(res.scene);
+        setSelectedIds((prev) => prev.filter((id) => !ids.includes(id)));
+      } catch {
+        // Ignore
+      }
+    },
+    [onSetEditDomain]
+  );
 
-  // Editor keyboard shortcuts: V/1-9 tools, Ctrl+D duplicate, Del/Backspace delete, Ctrl+Z/Y undo/redo
+  // Editor keyboard shortcuts: V/1-9 tools, Ctrl+D duplicate, Del/Backspace delete, context-aware Ctrl+Z/Y undo/redo
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -245,22 +271,45 @@ export default function EditorWorkspace({
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
         e.preventDefault();
-        void rpcBridge
-          .invoke<{ scene?: FrameScenePayload }>(
-            e.shiftKey ? "editor.redo" : "editor.undo"
-          )
-          .then((res) => {
-            if (res.scene) setScene(res.scene);
-          });
+        const isRedo = e.shiftKey;
+        if (lastEditDomain === "timeline") {
+          void rpcBridge
+            .invoke<{ sequence?: TimelineSequencePayload }>(
+              isRedo ? "timeline.redo" : "timeline.undo"
+            )
+            .then((res) => {
+              if (res.sequence) setSequence(res.sequence);
+            })
+            .catch(() => {});
+        } else {
+          void rpcBridge
+            .invoke<{ scene?: FrameScenePayload }>(
+              isRedo ? "editor.redo" : "editor.undo"
+            )
+            .then((res) => {
+              if (res.scene) setScene(res.scene);
+            })
+            .catch(() => {});
+        }
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
         e.preventDefault();
-        void rpcBridge
-          .invoke<{ scene?: FrameScenePayload }>("editor.redo")
-          .then((res) => {
-            if (res.scene) setScene(res.scene);
-          });
+        if (lastEditDomain === "timeline") {
+          void rpcBridge
+            .invoke<{ sequence?: TimelineSequencePayload }>("timeline.redo")
+            .then((res) => {
+              if (res.sequence) setSequence(res.sequence);
+            })
+            .catch(() => {});
+        } else {
+          void rpcBridge
+            .invoke<{ scene?: FrameScenePayload }>("editor.redo")
+            .then((res) => {
+              if (res.scene) setScene(res.scene);
+            })
+            .catch(() => {});
+        }
         return;
       }
       if (e.key === "Delete" || e.key === "Backspace") {
@@ -275,6 +324,7 @@ export default function EditorWorkspace({
         const mapped = TOOL_SHORTCUTS[e.key.toLowerCase()];
         if (mapped) {
           e.preventDefault();
+          onSetEditDomain("editor");
           setActiveTool(mapped);
           setCalibratingManual(false);
           setReanchoringObjectId(null);
@@ -283,12 +333,13 @@ export default function EditorWorkspace({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleDelete, handleDuplicate, selectedIds]);
+  }, [handleDelete, handleDuplicate, lastEditDomain, onSetEditDomain, selectedIds]);
 
   const handleCreateObject = async (
     type: Exclude<EditorToolId, "select">,
     coords: Record<string, unknown>
   ) => {
+    onSetEditDomain("editor");
     try {
       const res = await rpcBridge.invoke<{
         object?: { id: string };
@@ -314,6 +365,7 @@ export default function EditorWorkspace({
     coalesceKey?: string
   ) => {
     if (ids.length === 0) return;
+    onSetEditDomain("editor");
     try {
       const res = await rpcBridge.invoke<{ scene?: FrameScenePayload }>(
         "telestration.updateObjects",
@@ -332,6 +384,7 @@ export default function EditorWorkspace({
     y: number,
     commit: boolean
   ) => {
+    onSetEditDomain("editor");
     void rpcBridge
       .invoke<{ scene?: FrameScenePayload }>("telestration.setControlHandle", {
         id,
@@ -451,6 +504,7 @@ export default function EditorWorkspace({
       <DrawingRail
         activeTool={activeTool}
         onSelectTool={(tool) => {
+          onSetEditDomain("editor");
           setActiveTool(tool);
           setCalibratingManual(false);
           setReanchoringObjectId(null);
@@ -465,24 +519,41 @@ export default function EditorWorkspace({
           calibratingManual={calibratingManual}
           turfKeyEnabled={scene.turfKeying.enabled}
           dimmingEnabled={scene.dimming.enabled}
-          onSetPitchMode={(m) => void handleSetPitchMode(m)}
-          onAutoCalibrate={() => void handleAutoCalibrate()}
-          onToggleManualCalibration={() =>
-            setCalibratingManual((prev) => !prev)
-          }
-          onResetCalibration={() =>
+          viewportMode={viewportMode}
+          activeTool={activeTool}
+          onSubmitDockedTextCallout={(text) => {
+            void handleCreateObject("text_callout", { x: 0.5, y: 0.5, text });
+            setActiveTool("select");
+          }}
+          onCancelDockedTextCallout={() => setActiveTool("select")}
+          onSetPitchMode={(m) => {
+            onSetEditDomain("editor");
+            void handleSetPitchMode(m);
+          }}
+          onAutoCalibrate={() => {
+            onSetEditDomain("editor");
+            void handleAutoCalibrate();
+          }}
+          onToggleManualCalibration={() => {
+            onSetEditDomain("editor");
+            setCalibratingManual((prev) => !prev);
+          }}
+          onResetCalibration={() => {
+            onSetEditDomain("editor");
             void rpcBridge
               .invoke<{ scene?: FrameScenePayload }>("pitch.resetCalibration")
               .then((res) => {
                 if (res.scene) setScene(res.scene);
-              })
-          }
-          onToggleTurfKey={() =>
-            void handleUpdateTurfKeying({ enabled: !scene.turfKeying.enabled })
-          }
-          onToggleDimming={() =>
-            void handleUpdateDimming({ enabled: !scene.dimming.enabled })
-          }
+              });
+          }}
+          onToggleTurfKey={() => {
+            onSetEditDomain("editor");
+            void handleUpdateTurfKeying({ enabled: !scene.turfKeying.enabled });
+          }}
+          onToggleDimming={() => {
+            onSetEditDomain("editor");
+            void handleUpdateDimming({ enabled: !scene.dimming.enabled });
+          }}
         />
 
         {/* In 2015 Child-HWND mode, dock MiniToolbar cleanly ABOVE GL cutout */}
@@ -533,7 +604,12 @@ export default function EditorWorkspace({
             calibratingManual={calibratingManual}
             manualPoints={scene.manualPoints}
             reanchoringObjectId={reanchoringObjectId}
-            onSelectIds={setSelectedIds}
+            acquireAirspaceLock={acquireAirspaceLock}
+            releaseAirspaceLock={releaseAirspaceLock}
+            onSelectIds={(ids) => {
+              onSetEditDomain("editor");
+              setSelectedIds(ids);
+            }}
             onCreateObject={handleCreateObject}
             onMoveHandle={handleMoveHandle}
             onPromoteArrowMidpoint={handlePromoteArrowMidpoint}
@@ -604,9 +680,17 @@ export default function EditorWorkspace({
         {/* 7-Track Pro NLE Timeline with Waveforms, Speed Ramps, Zoom Keyframes, Transitions, & VO */}
         <ProTimeline
           sequence={sequence}
+          viewportMode={viewportMode}
+          resolvedTheme={resolvedTheme}
           playheadMsRef={playheadMsRef}
+          acquireAirspaceLock={acquireAirspaceLock}
+          releaseAirspaceLock={releaseAirspaceLock}
+          onDomainActive={() => onSetEditDomain("timeline")}
           onSequenceChange={setSequence}
-          onSelectTelestrationId={(id) => setSelectedIds([id])}
+          onSelectTelestrationId={(id) => {
+            onSetEditDomain("editor");
+            setSelectedIds([id]);
+          }}
           onOpenExportModal={() => setExportOpen(true)}
           onPushToast={onPushToast}
         />
@@ -635,7 +719,7 @@ export default function EditorWorkspace({
         </Suspense>
       )}
 
-      {/* Right 310px Adaptive Inspector */}
+      {/* Right Responsive Adaptive Inspector */}
       <EditorInspector
         pitchMode={scene.pitchMode}
         objects={scene.objects}
@@ -644,7 +728,10 @@ export default function EditorWorkspace({
         turfKeying={scene.turfKeying}
         branding={branding}
         trackingProgress={trackingProgress}
-        onSelectIds={setSelectedIds}
+        onSelectIds={(ids) => {
+          onSetEditDomain("editor");
+          setSelectedIds(ids);
+        }}
         onToggleVisibility={(id, visible) =>
           void rpcBridge
             .invoke<{ scene?: FrameScenePayload }>(

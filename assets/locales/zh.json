@@ -39,7 +39,10 @@
     "tools": "工具",
     "help_shortcuts": "键盘快捷键",
     "help_diagnostics": "系统诊断",
-    "help_quick_start": "快速入门指南"
+    "help_quick_start": "快速入门指南",
+    "file_close_project": "关闭项目",
+    "menu": "菜单",
+    "view_tools": "视图与工具"
   },
   "workspaces": {
     "tagging": "打点标记工作室",
@@ -461,7 +464,11 @@
     "hide_layer": "隐藏图层",
     "layers_title": "Active Layers",
     "no_layers": "Draw on the pitch to add tactical layers.",
-    "reanchor_prompt": "Click player feet to re-anchor position..."
+    "reanchor_prompt": "Click player feet to re-anchor position...",
+    "callout_placeholder": "输入标注文本...",
+    "player_tracking": "球员追踪",
+    "size": "大小",
+    "turf_keying": "Turf Keying"
   },
   "timeline": {
     "track_video": "视频",
@@ -697,7 +704,11 @@
     "loading": "加载中...",
     "ready": "就绪",
     "error": "错误",
-    "warning": "警告"
+    "warning": "警告",
+    "hide": "隐藏",
+    "off": "关",
+    "on": "开",
+    "show": "显示"
   },
   "viewport": {
     "empty_title": "暂无比赛视频",
@@ -713,7 +724,8 @@
     "jump_back_5s": "后退5秒",
     "jump_forward_5s": "前进5秒",
     "audio": "音频",
-    "muted": "静音"
+    "muted": "静音",
+    "speed": "播放速度"
   },
   "about": {
     "title": "关于 Replaylark",
@@ -933,7 +945,14 @@
     "board2d_step_deleted": "步骤已删除",
     "report_logo_loaded": "已加载报告封面俱乐部队徽",
     "report_logo_removed": "已移除俱乐部队徽",
-    "report_snapshot_updated": "报告项截图已更新"
+    "report_snapshot_updated": "报告项截图已更新",
+    "demo_open_failed": "Failed to launch 3D demo",
+    "project_open_failed": "Failed to open project",
+    "project_save_failed": "Failed to save project",
+    "settings_reset": "Reset settings to defaults",
+    "settings_reset_failed": "Failed to reset settings",
+    "settings_save_failed": "Failed to save settings",
+    "unsupported_file": "Unsupported file type dropped"
   },
   "command_palette": {
     "title": "快捷操作与片段",
@@ -948,7 +967,14 @@
     "act_split_clip": "分割片段",
     "act_stop_frame": "添加定格帧",
     "act_toggle_turf": "切换草皮抠像",
-    "hint_nav": "上下选择  -  Enter 执行  -  Esc 关闭"
+    "hint_nav": "上下选择  -  Enter 执行  -  Esc 关闭",
+    "set_appearance": "Settings: Appearance & Theme",
+    "set_diagnostics": "Settings: Diagnostics & System Test",
+    "set_hardware": "Settings: Hardware & Dual-Screen",
+    "set_language": "Settings: Language (13 Locales)",
+    "set_shortcuts": "Settings: Keyboard Shortcuts",
+    "set_storage": "Settings: Storage & Auto-Proxy Cache",
+    "set_tracking": "Settings: Tracking & 3D Calibration"
   },
   "mini_toolbar": {
     "solid": "实线",
@@ -966,7 +992,9 @@
     "color_tip": "应用颜色",
     "apply_text": "确定",
     "duplicate": "Duplicate",
-    "delete": "Delete"
+    "delete": "Delete",
+    "larger": "Larger",
+    "smaller": "Smaller"
   },
   "pitch_mode": {
     "mode_2d": "2D 叠加",
@@ -980,7 +1008,8 @@
     "manual_4pt": "手动 4 点校准",
     "calibrated": "已校准",
     "recalibrate_tip": "球场已校准，点击可重新微调。",
-    "manual_progress": "点击对应的球场角点"
+    "manual_progress": "点击对应的球场角点",
+    "mode_tracked": "3D Tracked"
   },
   "start_screen": {
     "headline": "战术视频分析工作室",
@@ -998,7 +1027,13 @@
     "date_days_ago_suffix": "天前",
     "date_months_ago_suffix": "个月前",
     "continue_workspace": "进入空白工作区",
-    "demo_loaded_toast": "交互式 3D 演示已就绪（草皮抠像已开启）"
+    "demo_loaded_toast": "交互式 3D 演示已就绪（草皮抠像已开启）",
+    "missing_db": "Missing project.db",
+    "missing_short": "Missing",
+    "mode_child_hwnd": "2015 Child-HWND Mode",
+    "mode_dcomp": "DirectComposition Mode",
+    "remove_recent": "Remove from recents",
+    "tier_label": "Tier"
   },
   "guided_tour": {
     "title": "交互引导",
@@ -1012,7 +1047,10 @@
     "spot_step2": "点击标签按钮记录比赛瞬间",
     "spot_step3": "选择绘图工具并在球场上拖动",
     "spot_step4": "在下方时间轴添加定格帧",
-    "spot_step5": "完成后打开报告或导出"
+    "spot_step5": "完成后打开报告或导出",
+    "collapse": "Collapse Guided Tour",
+    "dismiss": "Dismiss Guided Tour",
+    "expand": "Expand Guided Tour"
   },
   "auto_suggest": {
     "button": "自动推荐精彩片段",
@@ -1052,7 +1090,11 @@
     "pick_image": "Select Logo Image...",
     "lower_third_title": "Lower-Thirds",
     "lt_title_placeholder": "Title (e.g. High Press)",
-    "lt_subtitle_placeholder": "Subtitle"
+    "lt_subtitle_placeholder": "Subtitle",
+    "corner_bottom_left": "Bottom Left",
+    "corner_bottom_right": "Bottom Right",
+    "corner_top_left": "Top Left",
+    "corner_top_right": "Top Right"
   },
   "multi_select": {
     "selected_suffix": "objects selected",
@@ -1072,7 +1114,21 @@
     "speed_ramps": "Speed Ramps",
     "zoom_keyframes": "Zoom Keyframes",
     "transitions": "Transitions",
-    "vo_saved_toast": "Voice-Over saved to timeline"
+    "vo_saved_toast": "Voice-Over saved to timeline",
+    "hold_badge_tip": "Video frozen on Stop-Frame hold",
+    "hold_prefix": "Hold:",
+    "quick_presets": "Quick Duration Presets",
+    "resize_timeline": "Resize Timeline",
+    "speed_label": "速度",
+    "stop_frame": "Stop-Frame",
+    "stop_frame_dur_tip": "Custom Stop-Frame hold duration (0.5s - 60s)",
+    "tracks_header": "轨道",
+    "trans_crossfade": "叠化",
+    "trans_dip_black": "黑场过渡",
+    "trans_none": "无",
+    "zoom_in": "Zoom In",
+    "zoom_label": "缩放",
+    "zoom_out": "Zoom Out"
   },
   "export_v2": {
     "render_video": "Render Video",
@@ -1089,7 +1145,12 @@
     "still_saved_toast": "Tactical PNG frame exported",
     "open_folder": "Open Output Folder",
     "complete_toast": "Video export complete",
-    "cancelled_toast": "Video export cancelled"
+    "cancelled_toast": "Video export cancelled",
+    "fps": "FPS",
+    "output_placeholder": "选择输出文件...",
+    "res_1080p": "1080p (Full HD)",
+    "res_720p": "720p (HD)",
+    "res_source": "源分辨率"
   },
   "board2d_v2": {
     "documents_title": "战术板文档",
@@ -1163,7 +1224,16 @@
     "loop_tip": "Loop tactical animation playback",
     "scrubber": "Animation timeline",
     "undo": "Undo",
-    "redo": "Redo"
+    "redo": "Redo",
+    "capture_failed": "Failed to capture snapshot",
+    "captured_report_toast": "Snapshot added to PDF Report",
+    "export_failed": "2D board export failed",
+    "insert_failed": "Failed to insert into timeline",
+    "inserted_timeline_toast": "Inserted onto Track 2",
+    "load_failed": "Failed to load 2D Tactical Board",
+    "loading": "Loading 2D Tactical Board...",
+    "mp4_exported_toast": "2D Tactical Board MP4 exported",
+    "png_saved_toast": "2D Tactical Board PNG saved"
   },
   "report_v2": {
     "available_sources": "可用片段与画面",
@@ -1207,6 +1277,29 @@
     "export_pdf_cta": "导出PDF报告",
     "exporting_pdf": "Generating PDF...",
     "open_pdf": "打开PDF",
-    "open_folder": "打开文件夹"
+    "open_folder": "打开文件夹",
+    "add_clips_failed": "Failed to add clips to storyboard",
+    "added_clips_toast": "Added clips to storyboard",
+    "capture_failed": "Failed to capture video frame",
+    "captured_frame_toast": "Captured video frame to storyboard",
+    "export_failed": "PDF export failed",
+    "exported_toast": "PDF Report exported",
+    "load_failed": "Failed to load PDF Report Studio",
+    "loading": "Loading Editorial PDF Report Studio..."
+  },
+  "settings_v2": {
+    "tab_appearance": "外观",
+    "tab_language": "语言",
+    "tab_hardware": "硬件",
+    "tab_tracking": "追踪",
+    "tab_shortcuts": "快捷键",
+    "tab_storage": "存储",
+    "tab_diagnostics": "诊断"
+  },
+  "workspace": {
+    "short_tagging": "标记",
+    "short_editor": "视频编辑",
+    "short_tactics": "2D战术板",
+    "short_report": "PDF报告"
   }
 }

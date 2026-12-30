@@ -1,4 +1,9 @@
-import type { PitchModeId } from "../../bridge/rpc";
+import { useState } from "react";
+import type {
+  EditorToolId,
+  PitchModeId,
+  ViewportCompositionMode,
+} from "../../bridge/rpc";
 import { useI18n } from "../../i18n/useI18n";
 
 export interface PitchModeHeaderProps {
@@ -7,6 +12,10 @@ export interface PitchModeHeaderProps {
   calibratingManual: boolean;
   turfKeyEnabled: boolean;
   dimmingEnabled: boolean;
+  viewportMode?: ViewportCompositionMode;
+  activeTool?: EditorToolId;
+  onSubmitDockedTextCallout?: (text: string) => void;
+  onCancelDockedTextCallout?: () => void;
   onSetPitchMode: (mode: PitchModeId) => void;
   onAutoCalibrate: () => void;
   onToggleManualCalibration: () => void;
@@ -21,6 +30,10 @@ export function PitchModeHeader({
   calibratingManual,
   turfKeyEnabled,
   dimmingEnabled,
+  viewportMode,
+  activeTool,
+  onSubmitDockedTextCallout,
+  onCancelDockedTextCallout,
   onSetPitchMode,
   onAutoCalibrate,
   onToggleManualCalibration,
@@ -29,6 +42,9 @@ export function PitchModeHeader({
   onToggleDimming,
 }: PitchModeHeaderProps) {
   const { t } = useI18n();
+  const [dockedText, setDockedText] = useState("");
+  const showDockedTextInput =
+    viewportMode === "child_hwnd_fallback" && activeTool === "text_callout";
 
   const modes: Array<{ id: PitchModeId; label: string }> = [
     { id: "2d", label: t("pitch_mode.mode_2d") },
@@ -95,7 +111,7 @@ export function PitchModeHeader({
               <span
                 className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
                 style={{
-                  backgroundColor: "rgba(52, 211, 153, 0.16)",
+                  backgroundColor: "var(--rl-status-ok-soft)",
                   color: "var(--rl-status-ok)",
                 }}
               >
@@ -134,6 +150,60 @@ export function PitchModeHeader({
           {t("dimming.title")}
         </button>
       </div>
+
+      {/* Docked inline Text Callout input for 2015 child_hwnd_fallback (never covered by gl_hwnd_) */}
+      {showDockedTextInput && (
+        <form
+          className="flex w-full items-center gap-1.5 border-t pt-1.5"
+          style={{ borderColor: "var(--rl-border-subtle)" }}
+          onSubmit={(e) => {
+            e.preventDefault();
+            const val = dockedText.trim();
+            if (val) {
+              onSubmitDockedTextCallout?.(val);
+              setDockedText("");
+            }
+          }}
+        >
+          <input
+            type="text"
+            autoFocus
+            value={dockedText}
+            onChange={(e) => setDockedText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                setDockedText("");
+                onCancelDockedTextCallout?.();
+              }
+            }}
+            placeholder={t("telestration.callout_placeholder")}
+            aria-label={t("telestration.callout_placeholder")}
+            className="min-w-0 flex-1 rounded-md border px-2 py-1 text-xs outline-none focus:border-(--rl-accent)"
+            style={{
+              backgroundColor: "var(--rl-bg-elevated)",
+              borderColor: "var(--rl-border-strong)",
+              color: "var(--rl-text-primary)",
+            }}
+          />
+          <button
+            type="submit"
+            className="rl-btn rl-btn-primary px-2.5 py-1 text-[11px]"
+          >
+            {t("common.apply")}
+          </button>
+          <button
+            type="button"
+            className="rl-btn px-2 py-1 text-[11px]"
+            onClick={() => {
+              setDockedText("");
+              onCancelDockedTextCallout?.();
+            }}
+          >
+            {t("common.cancel")}
+          </button>
+        </form>
+      )}
     </div>
   );
 }

@@ -6,6 +6,7 @@
 #include "media/VideoDecoder.hpp"
 #include "media/WaveformExtractor.hpp"
 #include "timeline/TimeRemapper.hpp"
+#include "vision/PitchAutoDetector.hpp"
 #include "vision/ClassicalTracker.hpp"
 
 #include <opencv2/imgcodecs.hpp>
@@ -193,6 +194,40 @@ std::vector<V2DisplayInfo> V2SessionBridge::enumerateDisplays() {
     return out;
 }
 
+timeline::RemapSample V2SessionBridge::mapTimelineToSource(TimecodeMs timeline_ms) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto video_strips = sequence_model_.stripsOnTrack(timeline::kTrackVideo);
+    if (video_strips.empty()) {
+        timeline::RemapSample passthrough;
+        passthrough.source_ms = std::max<TimecodeMs>(0, timeline_ms);
+        passthrough.in_range = true;
+        return passthrough;
+    }
+
+    const timeline::TimelineStrip* matched = nullptr;
+    for (const auto* st : video_strips) {
+        if (!st) continue;
+        const TimecodeMs eff = timeline::TimeRemapper::effectiveDurationMs(*st);
+        if (timeline_ms >= st->timeline_start_ms && timeline_ms <= st->timeline_start_ms + eff) {
+            matched = st;
+            break;
+        }
+    }
+    if (!matched) {
+        if (timeline_ms < video_strips.front()->timeline_start_ms) {
+            matched = video_strips.front();
+        } else {
+            matched = video_strips.back();
+        }
+    }
+    return timeline::TimeRemapper::mapTimelineToSource(*matched, timeline_ms);
+}
+
+TimecodeMs V2SessionBridge::sequenceDurationMs() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return sequence_model_.totalDurationMs();
+}
+
 nlohmann::json V2SessionBridge::settingsToJson() const {
     const StudioSettings& s = settings_mgr_.settings();
     nlohmann::json steps = nlohmann::json::array();
@@ -208,14 +243,21 @@ nlohmann::json V2SessionBridge::settingsToJson() const {
         {"accent", s.accent},
         {"ui_scale", s.ui_scale},
         {"density", ui_density_},
+        {"reduced_effects_mode", s.reduced_effects_mode},
+        {"auto_hide_transport", s.auto_hide_transport},
+        {"default_stop_frame_sec", s.default_stop_frame_sec},
+        {"default_auto_ducking", s.default_auto_ducking},
+        {"default_duck_db", s.default_duck_db},
         {"tier_override", s.tier_override},
         {"decode_backend", s.decode_backend},
         {"encode_backend", s.encode_backend},
+        {"viewport_mode", s.viewport_mode},
         {"ring_buffer_frames", s.ring_buffer_frames},
         {"auto_proxy_enabled", s.auto_proxy_enabled},
         {"auto_proxy_policy", s.auto_proxy_policy},
         {"proxy_height", s.proxy_height},
         {"max_cache_gb", s.max_cache_gb},
+        {"auto_save_interval_min", s.auto_save_interval_min},
         {"default_backend", s.default_backend},
         {"default_tracker_algo", s.default_tracker_algo},
         {"default_pitch_blueprint", s.default_pitch_blueprint},
@@ -264,6 +306,21 @@ void V2SessionBridge::applySettingsFromJson(const nlohmann::json& j) {
         const std::string d = j["density"].get<std::string>();
         ui_density_ = (d == "compact") ? "compact" : "comfortable";
     }
+    if (j.contains("reduced_effects_mode") && j["reduced_effects_mode"].is_string()) {
+        s.reduced_effects_mode = j["reduced_effects_mode"].get<std::string>();
+    }
+    if (j.contains("auto_hide_transport") && j["auto_hide_transport"].is_boolean()) {
+        s.auto_hide_transport = j["auto_hide_transport"].get<bool>();
+    }
+    if (j.contains("default_stop_frame_sec") && j["default_stop_frame_sec"].is_number()) {
+        s.default_stop_frame_sec = std::clamp(j["default_stop_frame_sec"].get<float>(), 0.5f, 60.0f);
+    }
+    if (j.contains("default_auto_ducking") && j["default_auto_ducking"].is_boolean()) {
+        s.default_auto_ducking = j["default_auto_ducking"].get<bool>();
+    }
+    if (j.contains("default_duck_db") && j["default_duck_db"].is_number()) {
+        s.default_duck_db = std::clamp(j["default_duck_db"].get<float>(), -30.0f, 0.0f);
+    }
     if (j.contains("tier_override") && j["tier_override"].is_string()) {
         s.tier_override = j["tier_override"].get<std::string>();
     }
@@ -272,6 +329,9 @@ void V2SessionBridge::applySettingsFromJson(const nlohmann::json& j) {
     }
     if (j.contains("encode_backend") && j["encode_backend"].is_string()) {
         s.encode_backend = j["encode_backend"].get<std::string>();
+    }
+    if (j.contains("viewport_mode") && j["viewport_mode"].is_string()) {
+        s.viewport_mode = j["viewport_mode"].get<std::string>();
     }
     if (j.contains("ring_buffer_frames") && j["ring_buffer_frames"].is_number_integer()) {
         s.ring_buffer_frames = j["ring_buffer_frames"].get<int>();
@@ -284,6 +344,9 @@ void V2SessionBridge::applySettingsFromJson(const nlohmann::json& j) {
     }
     if (j.contains("max_cache_gb") && j["max_cache_gb"].is_number()) {
         s.max_cache_gb = std::clamp(j["max_cache_gb"].get<double>(), 1.0, 200.0);
+    }
+    if (j.contains("auto_save_interval_min") && j["auto_save_interval_min"].is_number_integer()) {
+        s.auto_save_interval_min = j["auto_save_interval_min"].get<int>();
     }
     if (j.contains("default_tracker_algo") && j["default_tracker_algo"].is_string()) {
         s.default_tracker_algo = j["default_tracker_algo"].get<std::string>();
@@ -727,6 +790,7 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
             {"encodeBackend", hw_caps_.defaults.encoder_mode},
             {"storageMode", paths_.isPortable() ? "Portable" : "AppData Fallback"},
             {"viewportMode", host_cb_.get_viewport_mode ? host_cb_.get_viewport_mode() : "direct_composition"},
+            {"onnxProvider", settings_mgr_.settings().onnx_execution_provider == "cpu_only" ? "CPU Only" : "Auto DirectML -> CPU"},
             {"onnxModels", {
                 {"yolo11n_football.onnx", has_yolo},
                 {"pitch_keypoints_lite.onnx", has_pitch_kp}
@@ -827,6 +891,12 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
             s.theme = def.theme;
             s.accent = def.accent;
             s.ui_scale = def.ui_scale;
+            s.reduced_effects_mode = def.reduced_effects_mode;
+            s.auto_hide_transport = def.auto_hide_transport;
+            s.show_start_screen = def.show_start_screen;
+            s.default_stop_frame_sec = def.default_stop_frame_sec;
+            s.default_auto_ducking = def.default_auto_ducking;
+            s.default_duck_db = def.default_duck_db;
             ui_density_ = "comfortable";
         } else if (tab == "language") {
             // Strict contract: Language tab reset MUST reset both UI and report languages to "en"
@@ -837,6 +907,7 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
             s.tier_override = def.tier_override;
             s.decode_backend = def.decode_backend;
             s.encode_backend = def.encode_backend;
+            s.viewport_mode = def.viewport_mode;
             s.ring_buffer_frames = def.ring_buffer_frames;
             s.dual_screen_monitor_index = def.dual_screen_monitor_index;
             s.dual_screen_borderless = def.dual_screen_borderless;
@@ -855,6 +926,7 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
             s.auto_proxy_policy = def.auto_proxy_policy;
             s.proxy_height = def.proxy_height;
             s.max_cache_gb = def.max_cache_gb;
+            s.auto_save_interval_min = def.auto_save_interval_min;
         } else {
             settings_mgr_.resetToDefaults();
             ui_density_ = "comfortable";
@@ -865,9 +937,165 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
         return RpcResult::success(settingsToJson());
     });
 
+    auto buildModelsStatusJson = [this]() {
+        const auto models_dir = paths_.modelsDir();
+        const std::string provider = (settings_mgr_.settings().onnx_execution_provider == "cpu_only")
+            ? "CPU"
+            : "DirectML";
+        auto inspectModel = [&](const char* id, const char* filename, bool loaded) {
+            const auto p = models_dir / PortablePaths::utf8ToWide(filename);
+            std::error_code ec;
+            const bool exists = std::filesystem::exists(p, ec) && std::filesystem::is_regular_file(p, ec);
+            const uint64_t bytes = exists ? std::filesystem::file_size(p, ec) : 0u;
+            return nlohmann::json{
+                {"id", id},
+                {"filename", filename},
+                {"installed", exists && bytes > 0u},
+                {"sizeBytes", bytes},
+                {"activeProvider", provider},
+                {"loadedInMemory", loaded},
+                {"modelsDir", PortablePaths::wideToUtf8(models_dir.wstring())}
+            };
+        };
+        return nlohmann::json{
+            {"modelsDir", PortablePaths::wideToUtf8(models_dir.wstring())},
+            {"provider", settings_mgr_.settings().onnx_execution_provider},
+            {"models", nlohmann::json::array({
+                inspectModel("yolo_player_ball", "yolo11n_football.onnx", false),
+                inspectModel("pitch_keypoints", "pitch_keypoints_lite.onnx", false)
+            })}
+        };
+    };
+
+    dispatcher.registerMethod("settings.getModelsStatus", [this, buildModelsStatusJson](const nlohmann::json&) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return RpcResult::success(buildModelsStatusJson());
+    });
+
+    dispatcher.registerMethod("settings.importOnnxModelDialog", [this, buildModelsStatusJson](const nlohmann::json& params) {
+        const std::string model_id = params.value("modelId", std::string{"yolo_player_ball"});
+        const std::wstring target_filename =
+            (model_id == "pitch_keypoints") ? L"pitch_keypoints_lite.onnx" : L"yolo11n_football.onnx";
+
+        const HWND owner = host_cb_.get_host_hwnd ? host_cb_.get_host_hwnd() : nullptr;
+        const auto picked = showWin32OpenFileDialog(
+            owner,
+            L"Import ONNX Model (.onnx)",
+            L"ONNX Models (*.onnx)",
+            L"*.onnx"
+        );
+        if (!picked.has_value()) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            auto res = buildModelsStatusJson();
+            res["canceled"] = true;
+            return RpcResult::success(std::move(res));
+        }
+
+        std::error_code ec;
+        const uint64_t src_bytes = std::filesystem::file_size(*picked, ec);
+        if (ec || src_bytes == 0u) {
+            return RpcResult::failure("INVALID_MODEL", "Selected .onnx file is empty or unreadable");
+        }
+
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto models_dir = paths_.modelsDir();
+        std::filesystem::create_directories(models_dir, ec);
+        const auto dst_path = models_dir / target_filename;
+        const auto tmp_path = models_dir / (target_filename + L".tmp." + std::to_wstring(::GetCurrentProcessId()));
+        std::filesystem::copy_file(*picked, tmp_path, std::filesystem::copy_options::overwrite_existing, ec);
+        if (ec) {
+            std::filesystem::remove(tmp_path, ec);
+            return RpcResult::failure("MODEL_IMPORT_FAILED", "Failed to copy ONNX model: " + ec.message());
+        }
+        const auto mv_res = PortablePaths::atomicMoveFile(tmp_path, dst_path);
+        if (!mv_res.ok()) {
+            std::filesystem::remove(tmp_path, ec);
+            return RpcResult::failure("MODEL_IMPORT_FAILED", mv_res.error().message);
+        }
+
+        auto res = buildModelsStatusJson();
+        res["canceled"] = false;
+        res["importedBytes"] = src_bytes;
+        return RpcResult::success(std::move(res));
+    });
+
+    dispatcher.registerMethod("settings.openModelsFolder", [this](const nlohmann::json&) {
+        std::error_code ec;
+        std::filesystem::create_directories(paths_.modelsDir(), ec);
+        ShellExecuteW(nullptr, L"open", paths_.modelsDir().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        return RpcResult::success({{"opened", true}});
+    });
+
+    dispatcher.registerMethod("settings.unloadAiModels", [this](const nlohmann::json&) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        vision::PitchAutoDetector().unloadOnnxKeypointsModel();
+        return RpcResult::success({{"ok", true}, {"unloaded", true}});
+    });
+
+    dispatcher.registerMethod("settings.getStorageUsage", [this](const nlohmann::json&) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto cache_dir = paths_.cacheDir();
+        const uint64_t proxies_bytes = PortablePaths::computeDirectorySizeBytes(cache_dir / L"proxies");
+        const uint64_t thumbs_bytes = PortablePaths::computeDirectorySizeBytes(cache_dir / L"thumbs");
+        const uint64_t waveforms_bytes = PortablePaths::computeDirectorySizeBytes(cache_dir / L"waveforms");
+        const uint64_t total_bytes = PortablePaths::computeDirectorySizeBytes(cache_dir);
+        const uint64_t limit_bytes = static_cast<uint64_t>(
+            std::max(1.0, settings_mgr_.settings().max_cache_gb) * 1024.0 * 1024.0 * 1024.0
+        );
+        return RpcResult::success({
+            {"totalBytes", total_bytes},
+            {"limitBytes", limit_bytes},
+            {"proxiesBytes", proxies_bytes},
+            {"thumbsBytes", thumbs_bytes},
+            {"waveformsBytes", waveforms_bytes},
+            {"storageMode", paths_.isPortable() ? "Portable" : "AppData Fallback"},
+            {"projectsDir", PortablePaths::wideToUtf8(paths_.projectsDir().wstring())},
+            {"cacheDir", PortablePaths::wideToUtf8(cache_dir.wstring())},
+            {"modelsDir", PortablePaths::wideToUtf8(paths_.modelsDir().wstring())},
+            {"logsDir", PortablePaths::wideToUtf8(paths_.logsDir().wstring())},
+            {"dataDir", PortablePaths::wideToUtf8(paths_.dataDir().wstring())}
+        });
+    });
+
+    dispatcher.registerMethod("settings.openFolder", [this](const nlohmann::json& params) {
+        const std::string kind = params.value("kind", std::string{"data"});
+        std::filesystem::path target = paths_.dataDir();
+        if (kind == "projects") {
+            target = paths_.projectsDir();
+        } else if (kind == "cache") {
+            target = paths_.cacheDir();
+        } else if (kind == "models") {
+            target = paths_.modelsDir();
+        } else if (kind == "logs") {
+            target = paths_.logsDir();
+        }
+        std::error_code ec;
+        std::filesystem::create_directories(target, ec);
+        ShellExecuteW(nullptr, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        return RpcResult::success({
+            {"opened", true},
+            {"path", PortablePaths::wideToUtf8(target.wstring())}
+        });
+    });
+
+    dispatcher.registerMethod("settings.resetGuidedTour", [this](const nlohmann::json&) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        StudioSettings& s = settings_mgr_.mutableSettings();
+        s.guided_tour = GuidedTourSettings{};
+        s.guided_tour.visible = true;
+        s.guided_tour.collapsed = false;
+        s.guided_tour.dismissed = false;
+        (void)settings_mgr_.save(paths_.settingsPath());
+        return RpcResult::success(settingsToJson());
+    });
+
     dispatcher.registerMethod("settings.clearCache", [this](const nlohmann::json&) {
         std::lock_guard<std::mutex> lock(mutex_);
-        const uint64_t freed = PortablePaths::clearCacheDirectory(paths_.cacheDir());
+        std::filesystem::path protected_media;
+        if (active_project_ && !active_project_->media_path.empty()) {
+            protected_media = PortablePaths::utf8ToWide(active_project_->media_path);
+        }
+        const uint64_t freed = PortablePaths::clearCacheDirectory(paths_.cacheDir(), protected_media);
         return RpcResult::success({{"freedBytes", freed}});
     });
 
@@ -2860,13 +3088,33 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
         const TimecodeMs t_ms = params.contains("timeMs")
             ? params.value("timeMs", TimecodeMs{0})
             : (host_cb_.get_playhead_ms ? host_cb_.get_playhead_ms() : 0);
-        const TimecodeMs dur_ms = std::clamp<TimecodeMs>(params.value("durationMs", TimecodeMs{2000}), 500, 10000);
+        const TimecodeMs dur_ms = timeline::TimeRemapper::clampHoldDurationMs(
+            params.value("durationMs", TimecodeMs{2000})
+        );
         std::string video_id;
         for (const auto* st : sequence_model_.stripsOnTrack(timeline::kTrackVideo)) {
             if (st && st->containsTimelineMs(t_ms)) {
                 video_id = st->id;
                 break;
             }
+        }
+        if (video_id.empty() && sequence_model_.stripsOnTrack(timeline::kTrackVideo).empty()) {
+            // Ensure a base video strip exists so Stop-Frame always works immediately on loaded media or headless tests.
+            timeline::TimelineStrip base;
+            base.id = sequence_model_.generateUniqueStripId("video");
+            base.sequence_id = sequence_model_.metadata().id;
+            base.type = timeline::StripType::Video;
+            base.track_index = timeline::kTrackVideo;
+            base.timeline_start_ms = 0;
+            const TimecodeMs media_dur = host_cb_.get_duration_ms ? host_cb_.get_duration_ms() : 0;
+            const TimecodeMs dur = std::max<TimecodeMs>(media_dur > 0 ? media_dur : 60000, t_ms + 5000);
+            base.source_in_ms = 0;
+            base.source_out_ms = dur;
+            base.timeline_duration_ms = dur;
+            base.media_duration_ms = dur;
+            base.display_label = active_project_ ? active_project_->media_name : "Main Video";
+            video_id = base.id;
+            sequence_model_.addStrip(std::move(base));
         }
         if (video_id.empty() && !sequence_model_.stripsOnTrack(timeline::kTrackVideo).empty()) {
             video_id = sequence_model_.stripsOnTrack(timeline::kTrackVideo).front()->id;
@@ -2880,7 +3128,47 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
         }
         return RpcResult::success({
             {"stopFrameId", res.value()},
+            {"durationMs", dur_ms},
             {"sequence", timelineSequenceToJsonLocked()}
+        });
+    });
+
+    dispatcher.registerMethod("timeline.updateStopFrame", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string id = params.value("id", std::string{});
+        if (id.empty() || !timeline_ops_) {
+            return RpcResult::failure("INVALID_PARAMS", "timeline.updateStopFrame requires 'id'");
+        }
+        const auto* existing = sequence_model_.findStripById(id);
+        if (!existing || existing->type != timeline::StripType::StopFrame) {
+            return RpcResult::failure("NOT_FOUND", "Stop-frame strip not found: " + id);
+        }
+        const TimecodeMs dur_ms = timeline::TimeRemapper::clampHoldDurationMs(
+            params.value("durationMs", existing->timeline_duration_ms)
+        );
+        const auto res = timeline_ops_->updateStopFrameDuration(id, dur_ms);
+        if (!res.ok()) {
+            return RpcResult::failure("STOP_FRAME_UPDATE_FAILED", res.error().message);
+        }
+        return RpcResult::success({
+            {"stopFrameId", id},
+            {"durationMs", dur_ms},
+            {"sequence", timelineSequenceToJsonLocked()}
+        });
+    });
+
+    dispatcher.registerMethod("timeline.remapTime", [this](const nlohmann::json& params) {
+        const TimecodeMs t_ms = params.value("timeMs", TimecodeMs{0});
+        const auto sample = mapTimelineToSource(t_ms);
+        return RpcResult::success({
+            {"timelineMs", t_ms},
+            {"sourceMs", sample.source_ms},
+            {"isFrozen", sample.is_frozen},
+            {"stopFrameId", sample.stop_frame_id},
+            {"freezeElapsedMs", sample.freeze_elapsed_ms},
+            {"freezeDurationMs", sample.freeze_duration_ms},
+            {"activeSpeed", sample.active_speed},
+            {"inRange", sample.in_range}
         });
     });
 
@@ -3023,7 +3311,9 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
             }
         } else if (track == timeline::kTrackStopFrame && timeline_ops_) {
             if (const auto* st = sequence_model_.findStripById(id)) {
-                const TimecodeMs new_hold = std::clamp<TimecodeMs>(new_ms - st->timeline_start_ms, 500, 10000);
+                const TimecodeMs new_hold = timeline::TimeRemapper::clampHoldDurationMs(
+                    new_ms - st->timeline_start_ms
+                );
                 (void)timeline_ops_->updateStopFrameDuration(id, new_hold);
             }
         } else if (timeline_ops_ && sequence_model_.findStripById(id)) {

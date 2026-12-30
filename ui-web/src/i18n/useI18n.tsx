@@ -13,6 +13,7 @@ export interface LocaleOption {
   label: string;
 }
 
+// eslint-disable-next-line react-refresh/only-export-components
 export const SUPPORTED_LOCALES: LocaleOption[] = [
   { code: "en", label: "English (en)" },
   { code: "id", label: "Bahasa Indonesia (id)" },
@@ -153,6 +154,7 @@ export function I18nProvider({
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
 }
 
+// eslint-disable-next-line react-refresh/only-export-components
 export function useI18n(): I18nContextValue {
   return useContext(I18nContext);
 }

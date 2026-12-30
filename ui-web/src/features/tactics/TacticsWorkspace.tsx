@@ -9,6 +9,7 @@ import {
   type Board2dPoint,
   type Board2dStatePayload,
 } from "../../bridge/rpc";
+import { useI18n } from "../../i18n/useI18n";
 import type { ToastKind } from "../../stores/appStore";
 import { BoardInspector } from "./BoardInspector";
 import { BoardSidebar } from "./BoardSidebar";
@@ -25,6 +26,7 @@ export function TacticsWorkspace({
   projectId,
   onPushToast,
 }: TacticsWorkspaceProps) {
+  const { t } = useI18n();
   const [state, setState] = useState<Board2dStatePayload | null>(null);
   const [activeTool, setActiveTool] = useState<BoardToolId>("select");
   const [addPlayerTeam, setAddPlayerTeam] = useState<"home" | "away">("home");
@@ -42,11 +44,11 @@ export function TacticsWorkspace({
       }
     } catch (err) {
       onPushToast(
-        err instanceof Error ? err.message : "Failed to load 2D tactical board",
+        err instanceof Error ? err.message : t("board2d_v2.load_failed"),
         "error"
       );
     }
-  }, [onPushToast]);
+  }, [onPushToast, t]);
 
   useEffect(() => {
     void loadState();
@@ -67,12 +69,12 @@ export function TacticsWorkspace({
         if (ev.ok) {
           onPushToast(
             ev.kind === "mp4"
-              ? "2D Tactical Board MP4 exported"
-              : "2D Tactical Board PNG saved",
+              ? t("board2d_v2.mp4_exported_toast")
+              : t("board2d_v2.png_saved_toast"),
             "success"
           );
         } else {
-          onPushToast(ev.error || "2D board export failed", "error");
+          onPushToast(ev.error || t("board2d_v2.export_failed"), "error");
         }
       }
     );
@@ -80,7 +82,7 @@ export function TacticsWorkspace({
       unsubProg();
       unsubDone();
     };
-  }, [onPushToast]);
+  }, [onPushToast, t]);
 
   const invokeBoard = useCallback(
     async (
@@ -138,7 +140,7 @@ export function TacticsWorkspace({
   if (!state || !state.activeBoard) {
     return (
       <main className="flex flex-1 items-center justify-center bg-(--rl-bg-canvas) text-xs text-(--rl-text-secondary)">
-        Loading 2D Tactical Board...
+        {t("board2d_v2.loading")}
       </main>
     );
   }
@@ -162,13 +164,13 @@ export function TacticsWorkspace({
       }>("board2d.insertIntoTimeline", {});
       if (res?.ok) {
         onPushToast(
-          `Inserted "${res.boardTitle || state.activeBoard.title}" onto Track 2`,
+          `${t("board2d_v2.inserted_timeline_toast")}: ${res.boardTitle || state.activeBoard.title}`,
           "success"
         );
       }
     } catch (err) {
       onPushToast(
-        err instanceof Error ? err.message : "Failed to insert into timeline",
+        err instanceof Error ? err.message : t("board2d_v2.insert_failed"),
         "error"
       );
     }
@@ -182,13 +184,13 @@ export function TacticsWorkspace({
       }>("board2d.captureForReport", {});
       if (res?.ok) {
         onPushToast(
-          `Added snapshot to PDF Report (${res.queueCount ?? 1} queued)`,
+          `${t("board2d_v2.captured_report_toast")} (${res.queueCount ?? 1})`,
           "success"
         );
       }
     } catch (err) {
       onPushToast(
-        err instanceof Error ? err.message : "Failed to capture snapshot",
+        err instanceof Error ? err.message : t("board2d_v2.capture_failed"),
         "error"
       );
     }
@@ -199,7 +201,7 @@ export function TacticsWorkspace({
       await rpcBridge.invoke("board2d.exportMp4Dialog", {}, 120000);
     } catch (err) {
       onPushToast(
-        err instanceof Error ? err.message : "MP4 export failed",
+        err instanceof Error ? err.message : t("board2d_v2.export_failed"),
         "error"
       );
     }
@@ -210,7 +212,7 @@ export function TacticsWorkspace({
       await rpcBridge.invoke("board2d.exportPngDialog", {}, 120000);
     } catch (err) {
       onPushToast(
-        err instanceof Error ? err.message : "PNG export failed",
+        err instanceof Error ? err.message : t("board2d_v2.export_failed"),
         "error"
       );
     }

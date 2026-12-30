@@ -21,6 +21,7 @@
 #include "telestration/SceneGraph.hpp"
 #include "telestration/objects/MagnifierObject.hpp"
 #include "timeline/SequenceModel.hpp"
+#include "timeline/TimeRemapper.hpp"
 #include "timeline/TimelineOperations.hpp"
 #include "vision/HomographySolver.hpp"
 #include "vision/PitchModel.hpp"
@@ -140,6 +141,10 @@ public:
     // Accessors for headless tests or host inspection.
     const StudioSettings& settings() const noexcept { return settings_mgr_.settings(); }
     nlohmann::json settingsToJson() const;
+
+    // Maps active playback timeline_ms -> source_ms + Stop-Frame freeze state via TimeRemapper.
+    timeline::RemapSample mapTimelineToSource(TimecodeMs timeline_ms) const;
+    TimecodeMs sequenceDurationMs() const;
 
     // Renders the active telestration SceneGraph (dimming, turf key, magnifiers, 9 tools)
     // directly through FrameCompositor on the OpenGL render thread.

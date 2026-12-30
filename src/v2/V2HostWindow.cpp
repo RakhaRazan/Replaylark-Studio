@@ -1,4 +1,5 @@
 #include "v2/V2HostWindow.hpp"
+#include "core/Logger.hpp"
 
 #include <glad/glad.h>
 #include <dwmapi.h>
@@ -145,13 +146,19 @@ void main() {
 )GLSL";
 
 // Minimal WRL COM implementation of ICoreWebView2EnvironmentOptions to pass V8 heap limit cleanly.
+// Note: WebView2LoaderStatic.lib requires a valid non-null TargetCompatibleBrowserVersion
+// that is <= the installed Evergreen WebView2 Runtime version (e.g. "100.0.0.0").
 class WebView2EnvOptions final
     : public Microsoft::WRL::RuntimeClass<
           Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,
           ICoreWebView2EnvironmentOptions> {
 public:
-    explicit WebView2EnvOptions(std::wstring browser_args)
-        : browser_args_(std::move(browser_args)) {}
+    explicit WebView2EnvOptions(
+        std::wstring browser_args,
+        std::wstring target_version = L"100.0.0.0"
+    )
+        : browser_args_(std::move(browser_args)),
+          target_version_(std::move(target_version)) {}
 
     HRESULT STDMETHODCALLTYPE get_AdditionalBrowserArguments(LPWSTR* out_value) override {
         if (!out_value) return E_POINTER;
@@ -177,11 +184,17 @@ public:
 
     HRESULT STDMETHODCALLTYPE get_TargetCompatibleBrowserVersion(LPWSTR* out_value) override {
         if (!out_value) return E_POINTER;
-        *out_value = nullptr;
+        const size_t bytes = (target_version_.size() + 1) * sizeof(wchar_t);
+        *out_value = static_cast<LPWSTR>(CoTaskMemAlloc(bytes));
+        if (!*out_value) return E_OUTOFMEMORY;
+        std::memcpy(*out_value, target_version_.c_str(), bytes);
         return S_OK;
     }
 
-    HRESULT STDMETHODCALLTYPE put_TargetCompatibleBrowserVersion(LPCWSTR) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE put_TargetCompatibleBrowserVersion(LPCWSTR in_value) override {
+        target_version_ = in_value ? in_value : L"100.0.0.0";
+        return S_OK;
+    }
 
     HRESULT STDMETHODCALLTYPE get_AllowSingleSignOnUsingOSPrimaryAccount(BOOL* allow) override {
         if (!allow) return E_POINTER;
@@ -193,7 +206,20 @@ public:
 
 private:
     std::wstring browser_args_;
+    std::wstring target_version_;
 };
+
+std::string formatHresultHex(HRESULT hr) {
+    char buf[32] = {};
+    std::snprintf(buf, sizeof(buf), "0x%08lX", static_cast<unsigned long>(hr));
+    return std::string(buf);
+}
+
+std::wstring formatHresultHexWide(HRESULT hr) {
+    wchar_t buf[32] = {};
+    ::swprintf_s(buf, L"0x%08lX", static_cast<unsigned long>(hr));
+    return std::wstring(buf);
+}
 
 unsigned int compileShader(GLenum type, const char* src) {
     const GLuint sh = glCreateShader(type);
@@ -564,32 +590,92 @@ bool V2HostWindow::togglePresenterWindow() {
 }
 
 std::filesystem::path V2HostWindow::resolveUiDistDir() const {
+    std::error_code ec;
+
+    // Priority 1: <exe_dir>/web_ui (e.g. runtime/web_ui in portable layout)
+    const auto exe_dir = paths_.executablePath().parent_path();
+    if (!exe_dir.empty()) {
+        const auto exe_web_ui = exe_dir / L"web_ui";
+        if (std::filesystem::exists(exe_web_ui / L"index.html", ec)) {
+            return exe_web_ui;
+        }
+    }
+
+    // Priority 2: <app_root>/runtime/web_ui
+    const auto runtime_web_ui = paths_.runtimeDir() / L"web_ui";
+    if (std::filesystem::exists(runtime_web_ui / L"index.html", ec)) {
+        return runtime_web_ui;
+    }
+
+    // Priority 3: <app_root>/ui-web/dist (dev tree fallback)
     const auto dev_dist = paths_.masterRoot() / L"ui-web" / L"dist";
-    if (std::filesystem::exists(dev_dist / L"index.html")) {
+    if (std::filesystem::exists(dev_dist / L"index.html", ec)) {
         return dev_dist;
     }
-    const auto portable_dist = paths_.runtimeDir() / L"ui-web";
-    if (std::filesystem::exists(portable_dist / L"index.html")) {
-        return portable_dist;
+
+    return runtime_web_ui;
+}
+
+void V2HostWindow::showFatalStartupDialog(
+    const std::wstring& title,
+    const std::wstring& detail,
+    HRESULT hr
+) const {
+    if (auto lg = Logger::get()) {
+        lg->flush();
     }
-    return dev_dist;
+    std::wstring body = detail;
+    if (FAILED(hr)) {
+        body += L"\n\nHRESULT: " + formatHresultHexWide(hr);
+    }
+    const auto log_path = paths_.logsDir() / L"replaylark.log";
+    body += L"\n\nLog folder: " + paths_.logsDir().wstring();
+    body += L"\nLog file: " + log_path.wstring();
+    ::MessageBoxW(host_hwnd_, body.c_str(), title.c_str(), MB_OK | MB_ICONERROR);
 }
 
 bool V2HostWindow::create(HINSTANCE instance) {
     instance_ = instance;
 
+    Logger::info(
+        "[Startup] V2HostWindow::create begin (webview2_version='{}' mode='{}' force_cpu={} force_child_hwnd={})",
+        webview2_version_.empty() ? "MISSING" : webview2_version_,
+        compositionModeToString(composition_mode_),
+        config_.force_cpu ? "true" : "false",
+        config_.force_child_hwnd ? "true" : "false"
+    );
+
     if (webview2_version_.empty()) {
-        MessageBoxW(
-            nullptr,
-            L"Replaylark v2.0 requires the Microsoft Edge WebView2 Evergreen Runtime.\n\n"
-            L"Please install the official Evergreen Standalone Installer from Microsoft:\n"
-            L"https://go.microsoft.com/fwlink/p/?LinkId=2124703\n\n"
-            L"On air-gapped Windows 10 LTSC systems, run the x64 Evergreen Standalone Installer once and relaunch ReplaylarkV2.",
-            L"Replaylark v2.0 - WebView2 Runtime Required",
-            MB_OK | MB_ICONWARNING
+        Logger::error("[Startup] Microsoft Edge WebView2 Evergreen Runtime not detected.");
+        showFatalStartupDialog(
+            L"Replaylark v2.0.0 - WebView2 Runtime Required",
+            L"Replaylark v2.0.0 requires the Microsoft Edge WebView2 Evergreen Runtime.\n\n"
+            L"Please download and install the Evergreen Standalone Installer from Microsoft:\n"
+            L"https://developer.microsoft.com/microsoft-edge/webview2/\n\n"
+            L"On air-gapped Windows 10 LTSC systems, run the x64 Evergreen Standalone Installer once and relaunch Replaylark.exe."
         );
         return false;
     }
+
+    const auto ui_dist = resolveUiDistDir();
+    std::error_code ui_ec;
+    if (!std::filesystem::exists(ui_dist / L"index.html", ui_ec)) {
+        Logger::error(
+            "[Startup] Missing UI bundle index.html at '{}'",
+            PortablePaths::wideToUtf8((ui_dist / L"index.html").wstring())
+        );
+        showFatalStartupDialog(
+            L"Replaylark v2.0.0 - UI Bundle Missing",
+            L"Replaylark could not locate its web UI bundle (runtime\\web_ui\\index.html).\n\n"
+            L"Expected path:\n" + (ui_dist / L"index.html").wstring() + L"\n\n"
+            L"Please re-extract the portable ZIP archive or rebuild with packaging\\build_release.ps1."
+        );
+        return false;
+    }
+    Logger::info(
+        "[Startup] Stage 4: CreateWindow (web_ui='{}')",
+        PortablePaths::wideToUtf8(ui_dist.wstring())
+    );
 
     WNDCLASSEXW host_wc{};
     host_wc.cbSize = sizeof(WNDCLASSEXW);
@@ -626,6 +712,13 @@ bool V2HostWindow::create(HINSTANCE instance) {
     );
 
     if (!host_hwnd_) {
+        const HRESULT hr = HRESULT_FROM_WIN32(::GetLastError());
+        Logger::error("[Startup] CreateWindowExW failed (hr={})", formatHresultHex(hr));
+        showFatalStartupDialog(
+            L"Replaylark v2.0.0 - Window Creation Failed",
+            L"Failed to create the main Win32 application window.",
+            hr
+        );
         return false;
     }
 
@@ -638,21 +731,51 @@ bool V2HostWindow::create(HINSTANCE instance) {
 
     if (composition_mode_ == CompositionMode::DirectComposition) {
         if (!initDirectComposition()) {
+            Logger::warn("[Startup] DirectComposition unavailable; falling back to child_hwnd_fallback.");
             composition_mode_ = CompositionMode::ChildHwndFallback;
         }
     }
 
+    Logger::info("[Startup] Stage 5: InitGL (mode='{}')", compositionModeToString(composition_mode_));
     if (!initOpenGlSurface()) {
+        Logger::error("[Startup] OpenGL 3.3 surface initialization failed.");
+        showFatalStartupDialog(
+            L"Replaylark v2.0.0 - OpenGL 3.3 Initialization Failed",
+            L"Failed to initialize the OpenGL 3.3 Core rendering surface.\n"
+            L"Please update your graphics driver or launch with --force-cpu."
+        );
         return false;
     }
 
+    Logger::info("[Startup] Stage 6: CreateWebView2Env");
     if (!initWebView2()) {
+        Logger::error("[Startup] WebView2 environment creation failed.");
         return false;
     }
 
     ShowWindow(host_hwnd_, SW_SHOW);
     UpdateWindow(host_hwnd_);
     SetTimer(host_hwnd_, kRenderTimerId, kRenderIntervalMs, nullptr);
+    Logger::info("[Startup] Host window visible; entering Win32 message loop.");
+    return true;
+}
+
+bool V2HostWindow::fallbackToChildHwndSurface() {
+    if (composition_mode_ == CompositionMode::ChildHwndFallback && gl_hwnd_ != nullptr) {
+        return true;
+    }
+    Logger::warn("[Startup] Switching composition mode to child_hwnd_fallback.");
+    dcomp_root_visual_.Reset();
+    dcomp_target_.Reset();
+    dcomp_device_.Reset();
+    d3d11_device_.Reset();
+    shutdownOpenGlSurface();
+    composition_mode_ = CompositionMode::ChildHwndFallback;
+    if (!initOpenGlSurface()) {
+        Logger::error("[Startup] Fallback child_hwnd OpenGL surface init failed.");
+        return false;
+    }
+    syncGlViewportBounds();
     return true;
 }
 
@@ -671,32 +794,38 @@ bool V2HostWindow::initDirectComposition() {
         nullptr
     );
     if (FAILED(hr) || !d3d11_device_) {
+        Logger::warn("[Startup] D3D11CreateDevice failed (hr={})", formatHresultHex(hr));
         return false;
     }
 
     Microsoft::WRL::ComPtr<IDXGIDevice> dxgi_device;
     hr = d3d11_device_.As(&dxgi_device);
     if (FAILED(hr) || !dxgi_device) {
+        Logger::warn("[Startup] QueryInterface(IDXGIDevice) failed (hr={})", formatHresultHex(hr));
         return false;
     }
 
     hr = DCompositionCreateDevice(dxgi_device.Get(), IID_PPV_ARGS(&dcomp_device_));
     if (FAILED(hr) || !dcomp_device_) {
+        Logger::warn("[Startup] DCompositionCreateDevice failed (hr={})", formatHresultHex(hr));
         return false;
     }
 
     hr = dcomp_device_->CreateTargetForHwnd(host_hwnd_, TRUE, &dcomp_target_);
     if (FAILED(hr) || !dcomp_target_) {
+        Logger::warn("[Startup] CreateTargetForHwnd failed (hr={})", formatHresultHex(hr));
         return false;
     }
 
     hr = dcomp_device_->CreateVisual(&dcomp_root_visual_);
     if (FAILED(hr) || !dcomp_root_visual_) {
+        Logger::warn("[Startup] CreateVisual failed (hr={})", formatHresultHex(hr));
         return false;
     }
 
     hr = dcomp_target_->SetRoot(dcomp_root_visual_.Get());
     if (FAILED(hr)) {
+        Logger::warn("[Startup] IDCompositionTarget::SetRoot failed (hr={})", formatHresultHex(hr));
         return false;
     }
 
@@ -962,7 +1091,13 @@ void V2HostWindow::loadVideoForPlayback(const std::filesystem::path& media_path)
         const double fps = video_decoder_.mediaInfo().fps();
         media_fps_ = (fps > 1.0 && fps <= 240.0) ? fps : 30.0;
         playhead_ms_ = 0;
+        playhead_precise_ms_ = 0.0;
         current_frame_index_ = 0;
+        last_decoded_source_ms_ = -1;
+        in_stop_frame_ = false;
+        stop_frame_remaining_ms_ = 0;
+        stop_frame_duration_ms_ = 0;
+        audio_paused_for_hold_ = false;
         loop_enabled_ = false;
         loop_in_ms_ = 0;
         loop_out_ms_ = duration_ms_;
@@ -970,6 +1105,8 @@ void V2HostWindow::loadVideoForPlayback(const std::filesystem::path& media_path)
             current_frame_ = first_frame_res.value();
             current_frame_index_ = current_frame_->frame_index;
             playhead_ms_ = current_frame_->time_ms;
+            playhead_precise_ms_ = static_cast<double>(playhead_ms_);
+            last_decoded_source_ms_ = current_frame_->time_ms;
         } else {
             current_frame_.reset();
         }
@@ -998,8 +1135,14 @@ void V2HostWindow::unloadVideoForPlayback() {
         loaded_media_path_.clear();
         current_frame_.reset();
         playhead_ms_ = 0;
+        playhead_precise_ms_ = 0.0;
         duration_ms_ = 0;
         current_frame_index_ = 0;
+        last_decoded_source_ms_ = -1;
+        in_stop_frame_ = false;
+        stop_frame_remaining_ms_ = 0;
+        stop_frame_duration_ms_ = 0;
+        audio_paused_for_hold_ = false;
         loop_enabled_ = false;
         loop_in_ms_ = 0;
         loop_out_ms_ = 0;
@@ -1011,17 +1154,36 @@ void V2HostWindow::unloadVideoForPlayback() {
 void V2HostWindow::setPlaying(bool play) {
     {
         std::lock_guard<std::mutex> lock(playback_mutex_);
-        if (video_loaded_ && play && duration_ms_ > 0 && playhead_ms_ >= duration_ms_ - 20) {
+        const int64_t eff_dur = std::max(
+            duration_ms_,
+            session_bridge_ ? static_cast<int64_t>(session_bridge_->sequenceDurationMs()) : int64_t{0}
+        );
+        if (video_loaded_ && play && eff_dur > 0 && playhead_ms_ >= eff_dur - 20) {
             playhead_ms_ = (loop_enabled_ && loop_out_ms_ > loop_in_ms_) ? loop_in_ms_ : 0;
-            audio_engine_.seekToTimeMs(playhead_ms_);
+            playhead_precise_ms_ = static_cast<double>(playhead_ms_);
         }
         playing_.store(play);
         if (video_loaded_) {
+            const auto remap = session_bridge_
+                ? session_bridge_->mapTimelineToSource(playhead_ms_)
+                : timeline::RemapSample{playhead_ms_, false, {}, 0, 0, 1.0f, true};
+            in_stop_frame_ = remap.is_frozen;
+            stop_frame_duration_ms_ = remap.is_frozen ? remap.freeze_duration_ms : 0;
+            stop_frame_remaining_ms_ = remap.is_frozen
+                ? std::max<int64_t>(0, remap.freeze_duration_ms - remap.freeze_elapsed_ms)
+                : 0;
             if (play) {
-                audio_engine_.seekToTimeMs(playhead_ms_);
-                audio_engine_.play();
+                if (remap.is_frozen) {
+                    audio_engine_.pause();
+                    audio_paused_for_hold_ = true;
+                } else {
+                    audio_engine_.seekToTimeMs(remap.source_ms);
+                    audio_engine_.play();
+                    audio_paused_for_hold_ = false;
+                }
             } else {
                 audio_engine_.pause();
+                audio_paused_for_hold_ = false;
             }
         }
         telemetry_dirty_ = true;
@@ -1036,17 +1198,46 @@ void V2HostWindow::togglePlayback() {
 void V2HostWindow::seekPlaybackToMs(int64_t time_ms) {
     {
         std::lock_guard<std::mutex> lock(playback_mutex_);
-        const int64_t clamped = (duration_ms_ > 0)
-            ? std::clamp<int64_t>(time_ms, 0, duration_ms_)
+        const int64_t eff_dur = std::max(
+            duration_ms_,
+            session_bridge_ ? static_cast<int64_t>(session_bridge_->sequenceDurationMs()) : int64_t{0}
+        );
+        const int64_t clamped = (eff_dur > 0)
+            ? std::clamp<int64_t>(time_ms, 0, eff_dur)
             : std::max<int64_t>(0, time_ms);
         playhead_ms_ = clamped;
+        playhead_precise_ms_ = static_cast<double>(clamped);
+
+        const auto remap = session_bridge_
+            ? session_bridge_->mapTimelineToSource(clamped)
+            : timeline::RemapSample{clamped, false, {}, 0, 0, 1.0f, true};
+        in_stop_frame_ = remap.is_frozen;
+        stop_frame_duration_ms_ = remap.is_frozen ? remap.freeze_duration_ms : 0;
+        stop_frame_remaining_ms_ = remap.is_frozen
+            ? std::max<int64_t>(0, remap.freeze_duration_ms - remap.freeze_elapsed_ms)
+            : 0;
+
         if (video_loaded_ && video_decoder_.isOpen()) {
-            audio_engine_.seekToTimeMs(clamped);
-            const auto res = video_decoder_.seekToTimeMs(clamped);
+            const int64_t src_ms = std::clamp<int64_t>(
+                remap.source_ms,
+                0,
+                duration_ms_ > 0 ? duration_ms_ : remap.source_ms
+            );
+            if (remap.is_frozen && playing_.load()) {
+                audio_engine_.pause();
+                audio_paused_for_hold_ = true;
+            } else {
+                audio_engine_.seekToTimeMs(src_ms);
+                if (playing_.load() && audio_paused_for_hold_) {
+                    audio_engine_.play();
+                    audio_paused_for_hold_ = false;
+                }
+            }
+            const auto res = video_decoder_.seekToTimeMs(src_ms);
             if (res.ok() && res.value()) {
                 current_frame_ = res.value();
                 current_frame_index_ = current_frame_->frame_index;
-                playhead_ms_ = current_frame_->time_ms;
+                last_decoded_source_ms_ = src_ms;
                 video_decoder_.requestPrefetchFrom(current_frame_index_ + 1);
             }
         }
@@ -1074,6 +1265,7 @@ void V2HostWindow::stepPlaybackFrames(int64_t delta) {
             playhead_ms_ = std::max<int64_t>(0, playhead_ms_ + delta * step_ms);
             current_frame_index_ = std::max<int64_t>(0, current_frame_index_ + delta);
         }
+        playhead_precise_ms_ = static_cast<double>(playhead_ms_);
         telemetry_dirty_ = true;
     }
     emitPlayheadTelemetry();
@@ -1138,9 +1330,13 @@ int64_t V2HostWindow::currentDurationMs() const {
 
 nlohmann::json V2HostWindow::playbackStateJson() const {
     std::lock_guard<std::mutex> lock(playback_mutex_);
+    const int64_t eff_dur = std::max(
+        duration_ms_,
+        session_bridge_ ? static_cast<int64_t>(session_bridge_->sequenceDurationMs()) : int64_t{0}
+    );
     return {
         {"timeMs", playhead_ms_},
-        {"durationMs", duration_ms_},
+        {"durationMs", eff_dur},
         {"playing", playing_.load()},
         {"fps", smoothed_fps_},
         {"mediaFps", media_fps_},
@@ -1152,6 +1348,9 @@ nlohmann::json V2HostWindow::playbackStateJson() const {
         {"loopInMs", loop_in_ms_},
         {"loopOutMs", loop_out_ms_},
         {"videoLoaded", video_loaded_},
+        {"inStopFrame", in_stop_frame_},
+        {"stopFrameRemainingMs", stop_frame_remaining_ms_},
+        {"stopFrameDurationMs", stop_frame_duration_ms_},
         {"decoderBackend", video_loaded_ ? video_decoder_.activeDecoderLabel() : "none"}
     };
 }
@@ -1213,44 +1412,100 @@ void V2HostWindow::renderOpenGlFrame() {
         std::chrono::duration<double>(now - start_time_).count()
     );
 
-    // Advance real video playback clock & decode next frame if needed
+    // Advance real video playback clock through TimeRemapper (honoring Stop-Frame holds)
     std::shared_ptr<const media::DecodedVideoFrame> frame_to_draw;
+    int64_t active_timeline_ms = 0;
     bool use_video = false;
     bool should_push_telemetry = false;
     {
         std::lock_guard<std::mutex> lock(playback_mutex_);
         if (video_loaded_ && !force_test_pattern_) {
             use_video = true;
+            const int64_t eff_dur = std::max(
+                duration_ms_,
+                session_bridge_ ? static_cast<int64_t>(session_bridge_->sequenceDurationMs()) : int64_t{0}
+            );
             if (playing_.load() && video_decoder_.isOpen()) {
-                int64_t t_ms = audio_engine_.currentAudioTimeMs();
+                const double clamped_dt = std::clamp(dt_sec, 0.0, 0.1);
+                playhead_precise_ms_ += clamped_dt * 1000.0 * playback_rate_;
+                int64_t t_ms = static_cast<int64_t>(std::llround(playhead_precise_ms_));
+
                 if (loop_enabled_ && loop_out_ms_ > loop_in_ms_ && t_ms >= loop_out_ms_) {
                     t_ms = loop_in_ms_;
-                    audio_engine_.seekToTimeMs(t_ms);
-                } else if (duration_ms_ > 0 && t_ms >= duration_ms_) {
+                    playhead_precise_ms_ = static_cast<double>(t_ms);
+                } else if (eff_dur > 0 && t_ms >= eff_dur) {
                     if (loop_enabled_) {
                         t_ms = 0;
-                        audio_engine_.seekToTimeMs(0);
+                        playhead_precise_ms_ = 0.0;
                     } else {
-                        t_ms = duration_ms_;
+                        t_ms = eff_dur;
+                        playhead_precise_ms_ = static_cast<double>(eff_dur);
                         playing_.store(false);
                         audio_engine_.pause();
+                        audio_paused_for_hold_ = false;
                         telemetry_dirty_ = true;
                     }
                 }
                 playhead_ms_ = t_ms;
 
-                const int64_t est_frame = static_cast<int64_t>(
-                    std::floor((static_cast<double>(t_ms) * media_fps_) / 1000.0)
+                const auto remap = session_bridge_
+                    ? session_bridge_->mapTimelineToSource(t_ms)
+                    : timeline::RemapSample{t_ms, false, {}, 0, 0, 1.0f, true};
+                const int64_t target_src_ms = std::clamp<int64_t>(
+                    remap.source_ms,
+                    0,
+                    duration_ms_ > 0 ? duration_ms_ : remap.source_ms
                 );
-                if (!current_frame_ || est_frame != current_frame_index_) {
-                    const auto res = video_decoder_.seekToTimeMs(t_ms);
-                    if (res.ok() && res.value()) {
-                        current_frame_ = res.value();
-                        current_frame_index_ = current_frame_->frame_index;
-                        video_decoder_.requestPrefetchFrom(current_frame_index_ + 1);
+
+                if (remap.is_frozen) {
+                    // Stop-Frame hold: timeline_ms advances, video freezes strictly at remap.source_ms,
+                    // and source video audio pauses cleanly with zero stutter.
+                    in_stop_frame_ = true;
+                    stop_frame_duration_ms_ = remap.freeze_duration_ms;
+                    stop_frame_remaining_ms_ = std::max<int64_t>(
+                        0,
+                        remap.freeze_duration_ms - remap.freeze_elapsed_ms
+                    );
+                    if (!audio_paused_for_hold_) {
+                        audio_engine_.pause();
+                        audio_paused_for_hold_ = true;
+                        telemetry_dirty_ = true;
+                    }
+                    if (!current_frame_ || last_decoded_source_ms_ != target_src_ms) {
+                        const auto res = video_decoder_.seekToTimeMs(target_src_ms);
+                        if (res.ok() && res.value()) {
+                            current_frame_ = res.value();
+                            current_frame_index_ = current_frame_->frame_index;
+                            last_decoded_source_ms_ = target_src_ms;
+                        }
+                    }
+                } else {
+                    if (in_stop_frame_) {
+                        in_stop_frame_ = false;
+                        stop_frame_duration_ms_ = 0;
+                        stop_frame_remaining_ms_ = 0;
+                        telemetry_dirty_ = true;
+                    }
+                    if (audio_paused_for_hold_ && playing_.load()) {
+                        audio_engine_.seekToTimeMs(target_src_ms);
+                        audio_engine_.play();
+                        audio_paused_for_hold_ = false;
+                    }
+                    const int64_t est_frame = static_cast<int64_t>(
+                        std::floor((static_cast<double>(target_src_ms) * media_fps_) / 1000.0)
+                    );
+                    if (!current_frame_ || est_frame != current_frame_index_) {
+                        const auto res = video_decoder_.seekToTimeMs(target_src_ms);
+                        if (res.ok() && res.value()) {
+                            current_frame_ = res.value();
+                            current_frame_index_ = current_frame_->frame_index;
+                            last_decoded_source_ms_ = target_src_ms;
+                            video_decoder_.requestPrefetchFrom(current_frame_index_ + 1);
+                        }
                     }
                 }
             }
+            active_timeline_ms = playhead_ms_;
             frame_to_draw = current_frame_;
         }
 
@@ -1316,8 +1571,8 @@ void V2HostWindow::renderOpenGlFrame() {
         vin.stride_v = frame_to_draw->stride_v;
 
         const bool rendered = session_bridge_
-            ? session_bridge_->renderSceneWithCompositor(compositor_, vin, frame_to_draw->time_ms)
-            : compositor_.renderFrame(vin, nullptr, frame_to_draw->time_ms, telestration::EvaluationContext{}, CompositorOptions{}).ok();
+            ? session_bridge_->renderSceneWithCompositor(compositor_, vin, active_timeline_ms)
+            : compositor_.renderFrame(vin, nullptr, active_timeline_ms, telestration::EvaluationContext{}, CompositorOptions{}).ok();
 
         if (rendered) {
             renderBlitTexture(
@@ -1379,9 +1634,13 @@ void V2HostWindow::emitPlayheadTelemetry() {
             : std::chrono::duration_cast<std::chrono::milliseconds>(
                   std::chrono::steady_clock::now() - start_time_
               ).count();
+        const int64_t eff_dur = std::max(
+            duration_ms_,
+            session_bridge_ ? static_cast<int64_t>(session_bridge_->sequenceDurationMs()) : int64_t{0}
+        );
         payload = {
             {"timeMs", t_ms},
-            {"durationMs", duration_ms_},
+            {"durationMs", eff_dur},
             {"playing", playing_.load()},
             {"fps", smoothed_fps_},
             {"mediaFps", media_fps_},
@@ -1393,6 +1652,9 @@ void V2HostWindow::emitPlayheadTelemetry() {
             {"loopInMs", loop_in_ms_},
             {"loopOutMs", loop_out_ms_},
             {"videoLoaded", video_loaded_},
+            {"inStopFrame", in_stop_frame_},
+            {"stopFrameRemainingMs", stop_frame_remaining_ms_},
+            {"stopFrameDurationMs", stop_frame_duration_ms_},
             {"time_ms", t_ms},
             {"composition_mode", compositionModeToString(composition_mode_)},
             {"pattern_mode", (video_loaded_ && !force_test_pattern_)
@@ -1406,12 +1668,25 @@ void V2HostWindow::emitPlayheadTelemetry() {
 }
 
 bool V2HostWindow::initWebView2() {
-    const auto user_data_dir = paths_.cacheDir() / L"webview2";
+    const auto user_data_dir = paths_.webView2CacheDir();
     std::error_code ec;
     std::filesystem::create_directories(user_data_dir, ec);
+    if (ec) {
+        Logger::error(
+            "[Startup] Failed to create WebView2 userDataFolder '{}': {}",
+            PortablePaths::wideToUtf8(user_data_dir.wstring()),
+            ec.message()
+        );
+    }
+
+    Logger::info(
+        "[Startup] CreateCoreWebView2EnvironmentWithOptions (userDataFolder='{}')",
+        PortablePaths::wideToUtf8(user_data_dir.wstring())
+    );
 
     auto options = Microsoft::WRL::Make<WebView2EnvOptions>(
-        L"--js-flags=--max-old-space-size=1024"
+        L"--js-flags=--max-old-space-size=1024",
+        L"100.0.0.0"
     );
 
     auto env_handler = Microsoft::WRL::Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
@@ -1421,20 +1696,68 @@ bool V2HostWindow::initWebView2() {
         }
     );
 
-    const HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
+    HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
         nullptr,
         user_data_dir.c_str(),
         options.Get(),
         env_handler.Get()
     );
-    return SUCCEEDED(hr);
+    if (FAILED(hr)) {
+        Logger::warn(
+            "[Startup] CreateCoreWebView2EnvironmentWithOptions with custom options failed (hr={}); retrying with env var fallback.",
+            formatHresultHex(hr)
+        );
+        ::SetEnvironmentVariableW(
+            L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+            L"--js-flags=--max-old-space-size=1024"
+        );
+        hr = CreateCoreWebView2EnvironmentWithOptions(
+            nullptr,
+            user_data_dir.c_str(),
+            nullptr,
+            env_handler.Get()
+        );
+    }
+    if (FAILED(hr)) {
+        Logger::error(
+            "[Startup] CreateCoreWebView2EnvironmentWithOptions failed (hr={})",
+            formatHresultHex(hr)
+        );
+        showFatalStartupDialog(
+            L"Replaylark v2.0.0 - WebView2 Initialization Failed",
+            L"Failed to initialize the Microsoft Edge WebView2 environment.\n"
+            L"Please ensure Microsoft Edge WebView2 Evergreen Runtime is installed and writable cache permissions are available.",
+            hr
+        );
+        return false;
+    }
+    return true;
 }
 
 void V2HostWindow::onWebView2EnvironmentCreated(HRESULT hr, ICoreWebView2Environment* env) {
-    if (FAILED(hr) || !env || shut_down_) {
+    if (shut_down_) {
+        return;
+    }
+    if (FAILED(hr) || !env) {
+        Logger::error(
+            "[Startup] onWebView2EnvironmentCreated failed (hr={})",
+            formatHresultHex(hr)
+        );
+        showFatalStartupDialog(
+            L"Replaylark v2.0.0 - WebView2 Environment Error",
+            L"WebView2 environment creation failed asynchronously.",
+            hr
+        );
+        if (host_hwnd_) {
+            PostMessageW(host_hwnd_, WM_CLOSE, 0, 0);
+        }
         return;
     }
     webview_env_ = env;
+    Logger::info(
+        "[Startup] Stage 7: CreateController (mode='{}')",
+        compositionModeToString(composition_mode_)
+    );
 
     if (composition_mode_ == CompositionMode::DirectComposition) {
         Microsoft::WRL::ComPtr<ICoreWebView2Environment3> env3;
@@ -1446,10 +1769,18 @@ void V2HostWindow::onWebView2EnvironmentCreated(HRESULT hr, ICoreWebView2Environ
                     return S_OK;
                 }
             );
-            env3->CreateCoreWebView2CompositionController(host_hwnd_, comp_handler.Get());
-            return;
+            const HRESULT chr = env3->CreateCoreWebView2CompositionController(host_hwnd_, comp_handler.Get());
+            if (SUCCEEDED(chr)) {
+                return;
+            }
+            Logger::warn(
+                "[Startup] CreateCoreWebView2CompositionController returned hr={}; falling back to child_hwnd_fallback.",
+                formatHresultHex(chr)
+            );
+        } else {
+            Logger::warn("[Startup] ICoreWebView2Environment3 unavailable; falling back to child_hwnd_fallback.");
         }
-        composition_mode_ = CompositionMode::ChildHwndFallback;
+        (void)fallbackToChildHwndSurface();
     }
 
     auto ctrl_handler = Microsoft::WRL::Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
@@ -1458,14 +1789,42 @@ void V2HostWindow::onWebView2EnvironmentCreated(HRESULT hr, ICoreWebView2Environ
             return S_OK;
         }
     );
-    env->CreateCoreWebView2Controller(host_hwnd_, ctrl_handler.Get());
+    const HRESULT chr = env->CreateCoreWebView2Controller(host_hwnd_, ctrl_handler.Get());
+    if (FAILED(chr)) {
+        Logger::error("[Startup] CreateCoreWebView2Controller failed (hr={})", formatHresultHex(chr));
+        showFatalStartupDialog(
+            L"Replaylark v2.0.0 - WebView2 Controller Error",
+            L"Failed to create the WebView2 controller.",
+            chr
+        );
+        if (host_hwnd_) {
+            PostMessageW(host_hwnd_, WM_CLOSE, 0, 0);
+        }
+    }
 }
 
 void V2HostWindow::onWebView2CompositionControllerCreated(
     HRESULT hr,
     ICoreWebView2CompositionController* comp_controller
 ) {
-    if (FAILED(hr) || !comp_controller || shut_down_) {
+    if (shut_down_) {
+        return;
+    }
+    if (FAILED(hr) || !comp_controller) {
+        Logger::warn(
+            "[Startup] onWebView2CompositionControllerCreated failed (hr={}); automatically falling back to child_hwnd_fallback.",
+            formatHresultHex(hr)
+        );
+        (void)fallbackToChildHwndSurface();
+        if (webview_env_) {
+            auto ctrl_handler = Microsoft::WRL::Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+                [this](HRESULT chr, ICoreWebView2Controller* ctrl) -> HRESULT {
+                    onWebView2ControllerCreated(chr, ctrl);
+                    return S_OK;
+                }
+            );
+            (void)webview_env_->CreateCoreWebView2Controller(host_hwnd_, ctrl_handler.Get());
+        }
         return;
     }
     webview_comp_controller_ = comp_controller;
@@ -1480,7 +1839,22 @@ void V2HostWindow::onWebView2CompositionControllerCreated(
 }
 
 void V2HostWindow::onWebView2ControllerCreated(HRESULT hr, ICoreWebView2Controller* controller) {
-    if (FAILED(hr) || !controller || shut_down_) {
+    if (shut_down_) {
+        return;
+    }
+    if (FAILED(hr) || !controller) {
+        Logger::error(
+            "[Startup] onWebView2ControllerCreated failed (hr={})",
+            formatHresultHex(hr)
+        );
+        showFatalStartupDialog(
+            L"Replaylark v2.0.0 - WebView2 Controller Error",
+            L"WebView2 controller creation failed asynchronously.",
+            hr
+        );
+        if (host_hwnd_) {
+            PostMessageW(host_hwnd_, WM_CLOSE, 0, 0);
+        }
         return;
     }
     webview_controller_ = controller;
@@ -1571,6 +1945,7 @@ void V2HostWindow::finalizeWebView2Setup() {
     );
 
     resizeWebView2ToClient();
+    Logger::info("[Startup] Stage 8: Navigate -> https://app.replaylark.local/index.html");
     webview_->Navigate(L"https://app.replaylark.local/index.html");
 }
 
@@ -1693,6 +2068,7 @@ void V2HostWindow::shutdown() noexcept {
     proxy_generator_.cancel();
     audio_engine_.shutdown();
     video_decoder_.close();
+    session_bridge_.reset();
 
     if (presenter_hwnd_ && IsWindow(presenter_hwnd_)) {
         if (presenter_rc_) {

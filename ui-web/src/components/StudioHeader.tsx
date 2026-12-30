@@ -22,11 +22,31 @@ interface StudioHeaderProps {
   resolvedTheme: "dark" | "light";
 }
 
-const WORKSPACES: Array<{ id: WorkspaceId; i18nKey: string; fallback: string }> = [
-  { id: "tagging", i18nKey: "workspaces.tagging", fallback: "Tagging" },
-  { id: "editor", i18nKey: "workspaces.editor", fallback: "Editor" },
-  { id: "board2d", i18nKey: "workspaces.board2d", fallback: "Tactics" },
-  { id: "report", i18nKey: "workspaces.report", fallback: "Report" },
+const WORKSPACES: Array<{
+  id: WorkspaceId;
+  i18nKey: string;
+  shortI18nKey: string;
+}> = [
+  {
+    id: "tagging",
+    i18nKey: "workspaces.tagging",
+    shortI18nKey: "workspace.short_tagging",
+  },
+  {
+    id: "editor",
+    i18nKey: "workspaces.editor",
+    shortI18nKey: "workspace.short_editor",
+  },
+  {
+    id: "board2d",
+    i18nKey: "workspaces.board2d",
+    shortI18nKey: "workspace.short_tactics",
+  },
+  {
+    id: "report",
+    i18nKey: "workspaces.report",
+    shortI18nKey: "workspace.short_report",
+  },
 ];
 
 export function StudioHeader({
@@ -74,9 +94,9 @@ export function StudioHeader({
       : null;
 
   return (
-    <header className="rl-surface relative z-40 flex h-[50px] shrink-0 items-center justify-between border-b px-3">
+    <header className="rl-surface relative z-40 grid h-12.5 shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-2 border-b px-3">
       {/* Left: Brand Mark + Compact Studio Menu */}
-      <div className="flex items-center gap-2" ref={menuRef}>
+      <div className="flex min-w-0 items-center gap-2 justify-self-start" ref={menuRef}>
         <div className="flex items-center gap-2 pr-1">
           {logoSrc ? (
             <img
@@ -116,12 +136,12 @@ export function StudioHeader({
             <line x1="3" y1="12" x2="21" y2="12" />
             <line x1="3" y1="18" x2="21" y2="18" />
           </svg>
-          <span>Menu</span>
+          <span>{t("menus.menu")}</span>
         </button>
 
         {activeProject && (
           <span
-            className="hidden max-w-[180px] truncate rounded px-2 py-0.5 text-xs font-medium md:inline-block"
+            className="hidden max-w-45 truncate rounded px-2 py-0.5 text-xs font-medium lg:inline-block"
             style={{
               backgroundColor: "var(--rl-bg-elevated)",
               color: "var(--rl-text-secondary)",
@@ -133,15 +153,15 @@ export function StudioHeader({
         )}
 
         {menuOpen && (
-          <div className="rl-glass absolute left-3 top-[54px] z-50 w-64 rounded-xl p-2 text-xs">
+          <div className="rl-glass absolute left-3 top-13.5 z-50 w-68 rounded-xl p-2 text-xs">
             <div
               className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider"
               style={{ color: "var(--rl-text-muted)" }}
             >
-              File
+              {t("menus.file")}
             </div>
             <MenuRow
-              label="Import Match Video..."
+              label={t("start_screen.import_video")}
               shortcut="Ctrl+I"
               onClick={() => {
                 onCloseMenu();
@@ -149,7 +169,7 @@ export function StudioHeader({
               }}
             />
             <MenuRow
-              label="Open Project..."
+              label={t("menus.file_open_project")}
               shortcut="Ctrl+O"
               onClick={() => {
                 onCloseMenu();
@@ -157,7 +177,7 @@ export function StudioHeader({
               }}
             />
             <MenuRow
-              label="Try Interactive 3D Demo"
+              label={t("start_screen.try_demo")}
               onClick={() => {
                 onCloseMenu();
                 onOpenDemo3D();
@@ -166,7 +186,7 @@ export function StudioHeader({
             {activeProject && (
               <>
                 <MenuRow
-                  label="Save Project"
+                  label={t("menus.file_save_project")}
                   shortcut="Ctrl+S"
                   onClick={() => {
                     onCloseMenu();
@@ -174,7 +194,7 @@ export function StudioHeader({
                   }}
                 />
                 <MenuRow
-                  label="Close Project"
+                  label={t("menus.file_close_project")}
                   onClick={() => {
                     onCloseMenu();
                     onCloseProject();
@@ -191,10 +211,10 @@ export function StudioHeader({
               className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider"
               style={{ color: "var(--rl-text-muted)" }}
             >
-              View &amp; Tools
+              {t("menus.view_tools")}
             </div>
             <MenuRow
-              label="Command Palette"
+              label={t("command_palette.menu_item")}
               shortcut="Ctrl+K"
               onClick={() => {
                 onCloseMenu();
@@ -202,7 +222,7 @@ export function StudioHeader({
               }}
             />
             <MenuRow
-              label="Toggle Dual-Screen"
+              label={t("menus.view_dual_screen")}
               shortcut="F11"
               onClick={() => {
                 onCloseMenu();
@@ -210,7 +230,7 @@ export function StudioHeader({
               }}
             />
             <MenuRow
-              label="Studio Settings"
+              label={t("menus.file_settings")}
               shortcut="Ctrl+,"
               onClick={() => {
                 onCloseMenu();
@@ -218,7 +238,7 @@ export function StudioHeader({
               }}
             />
             <MenuRow
-              label="System Diagnostics"
+              label={t("menus.help_diagnostics")}
               onClick={() => {
                 onCloseMenu();
                 onOpenSettings("diagnostics");
@@ -228,14 +248,13 @@ export function StudioHeader({
         )}
       </div>
 
-      {/* Center: Animated Sliding Segmented Workspace Switcher */}
+      {/* Center: Dead-Center, Single-Line Elongated Workspace Switcher */}
       <nav
         aria-label="Workspaces"
-        className="relative grid grid-cols-4 rounded-lg p-1"
+        className="relative grid grid-cols-4 items-center gap-1 justify-self-center rounded-lg p-1"
         style={{
           backgroundColor: "var(--rl-bg-elevated)",
           border: "1px solid var(--rl-border-subtle)",
-          width: "340px",
         }}
         data-tour="workspace-switcher"
       >
@@ -243,7 +262,7 @@ export function StudioHeader({
           aria-hidden="true"
           className="pointer-events-none absolute bottom-1 left-1 top-1 rounded-md"
           style={{
-            width: "calc(25% - 2px)",
+            width: "calc((100% - 8px) / 4)",
             backgroundColor: "var(--rl-accent)",
             transform: `translateX(${activeIdx * 100}%)`,
             transition: "transform var(--rl-transition-spring)",
@@ -251,31 +270,33 @@ export function StudioHeader({
         />
         {WORKSPACES.map((ws) => {
           const isActive = ws.id === workspace;
-          const label = t(ws.i18nKey);
+          const fullLabel = t(ws.i18nKey);
+          const displayLabel = t(ws.shortI18nKey);
           return (
             <button
               key={ws.id}
               type="button"
               onClick={() => onSelectWorkspace(ws.id)}
-              className="relative z-10 cursor-pointer rounded-md py-1 text-center text-xs font-semibold transition-colors"
+              title={fullLabel}
+              className="relative z-10 shrink-0 cursor-pointer whitespace-nowrap rounded-md px-4 py-1.5 text-center text-xs leading-none font-semibold transition-colors"
               style={{
                 color: isActive ? "#ffffff" : "var(--rl-text-secondary)",
               }}
             >
-              {label || ws.fallback}
+              {displayLabel}
             </button>
           );
         })}
       </nav>
 
       {/* Right: Ctrl+K Pill, Dual-Screen F11, Settings */}
-      <div className="flex items-center gap-2">
+      <div className="flex min-w-0 items-center justify-end gap-2 justify-self-end">
         <button
           type="button"
           className="rl-btn"
           onClick={onOpenPalette}
           data-tour="command-palette"
-          title="Open Command Palette (Ctrl+K)"
+          title={`${t("command_palette.menu_item")} (Ctrl+K)`}
         >
           <svg
             width="13"
@@ -292,7 +313,7 @@ export function StudioHeader({
             className="hidden sm:inline"
             style={{ color: "var(--rl-text-secondary)" }}
           >
-            Search
+            {t("common.search")}
           </span>
           <kbd
             className="rounded px-1.5 py-0.5 font-mono text-[10px]"
@@ -309,7 +330,8 @@ export function StudioHeader({
           type="button"
           className={`rl-btn ${presenter.open ? "rl-btn-primary" : ""}`}
           onClick={onTogglePresenter}
-          title="Toggle Dual-Screen Clean Feed (F11)"
+          title={`${t("menus.view_dual_screen")} (F11)`}
+          aria-label={t("menus.view_dual_screen")}
         >
           <svg
             width="13"
@@ -331,7 +353,7 @@ export function StudioHeader({
           className="rl-btn"
           onClick={() => onOpenSettings("appearance")}
           data-tour="settings-btn"
-          title="Studio Settings"
+          title={`${t("menus.file_settings")} (Ctrl+,)`}
         >
           <svg
             width="14"

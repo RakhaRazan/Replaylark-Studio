@@ -58,11 +58,16 @@
 #include "timeline/TimeRemapper.hpp"
 #include "timeline/TimelineOperations.hpp"
 #include "timeline/TitleCardBuilder.hpp"
+#include "bridge/RpcDispatcher.hpp"
+#include "v2/V2HostWindow.hpp"
+#ifdef REPLAYLARK_BUILD_LEGACY_IMGUI
 #include "ui/AppShell.hpp"
+#endif
 
 #include <opencv2/imgproc.hpp>
 
 #include <windows.h>
+#include <objbase.h>
 #include <psapi.h>
 #include <shellapi.h>
 
@@ -2140,11 +2145,353 @@ int runSelfTestRender(const PortablePaths& paths, bool force_cpu = false) {
     return all_ok ? 0 : 1;
 }
 
+int runSelfTestV2Bridge(
+    const PortablePaths& paths,
+    const HardwareCapabilities& hw_caps,
+    const v2::V2HostConfig& config
+) {
+    HeadlessConsole console;
+    const auto t_start = std::chrono::steady_clock::now();
+
+    // Preserve any existing settings.json so the self-test leaves zero persistent side effects.
+    std::error_code ec;
+    const auto settings_file = paths.settingsPath();
+    std::optional<std::string> prev_settings_bytes;
+    if (std::filesystem::exists(settings_file, ec)) {
+        std::ifstream ifs(settings_file, std::ios::binary);
+        if (ifs.is_open()) {
+            std::ostringstream ss;
+            ss << ifs.rdbuf();
+            prev_settings_bytes = ss.str();
+        }
+        std::filesystem::remove(settings_file, ec);
+    }
+
+    v2::V2HostWindow host(paths, hw_caps, config);
+    bridge::RpcDispatcher rpc;
+    host.registerAllRpcMethods(rpc);
+
+    const std::string wv2_version = host.webView2Version();
+    const bool wv2_present = !wv2_version.empty();
+    const std::filesystem::path web_ui_dir = host.resolveUiDistDir();
+    const bool web_ui_ok = std::filesystem::exists(web_ui_dir / L"index.html", ec);
+
+    // 1. Measure system.ping RPC round-trip latency
+    const auto ping_t0 = std::chrono::steady_clock::now();
+    const std::string ping_resp_str = rpc.dispatchJson(
+        R"({"id":1,"method":"system.ping","params":{"client_ts_ms":123456}})"
+    );
+    const auto ping_t1 = std::chrono::steady_clock::now();
+    const double rpc_latency_us = std::chrono::duration<double, std::micro>(ping_t1 - ping_t0).count();
+
+    const auto ping_resp = nlohmann::json::parse(ping_resp_str);
+    const bool ping_ok = ping_resp.value("ok", false) &&
+                         ping_resp["result"].value("pong", false) &&
+                         ping_resp["result"].value("echo_client_ts_ms", int64_t{0}) == 123456;
+
+    // 2. Verify system.getBootstrap (clean cold-start default ui_language == "en" + appVersion == "2.0.0")
+    const auto boot_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":2,"method":"system.getBootstrap","params":{}})")
+    );
+    const std::string app_ver = boot_resp.value("ok", false)
+        ? boot_resp["result"].value("appVersion", std::string{})
+        : std::string{};
+    const std::string ui_lang = (boot_resp.value("ok", false) && boot_resp["result"].contains("settings"))
+        ? boot_resp["result"]["settings"].value("ui_language", std::string{})
+        : std::string{};
+    const bool boot_ok = boot_resp.value("ok", false) &&
+                         app_ver == "2.0.0" &&
+                         boot_resp["result"].contains("hardwareTier") &&
+                         ui_lang == "en" &&
+                         boot_resp["result"]["settings"].value("report_language", std::string{}) == "en";
+
+    // 3. Mutate languages to non-English, then verify settings.resetTab("language") resets BOTH to "en"
+    (void)rpc.dispatchJson(
+        R"({"id":3,"method":"settings.save","params":{"ui_language":"id","report_language":"ja"}})"
+    );
+    const auto reset_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":4,"method":"settings.resetTab","params":{"tab":"language"}})")
+    );
+    const bool reset_lang_ok = reset_resp.value("ok", false) &&
+                               reset_resp["result"].value("ui_language", std::string{}) == "en" &&
+                               reset_resp["result"].value("report_language", std::string{}) == "en";
+
+    // 4. Verify viewport.setRect & viewport.setVisible(false/true) airspace guard
+    const auto rect_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":5,"method":"viewport.setRect","params":{"x":0,"y":50,"width":1280,"height":720,"dpr":1.25}})")
+    );
+    const auto vis_false_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":6,"method":"viewport.setVisible","params":{"visible":false}})")
+    );
+    const auto vis_true_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":7,"method":"viewport.setVisible","params":{"visible":true}})")
+    );
+    const bool viewport_ok = rect_resp.value("ok", false) &&
+                             vis_false_resp.value("ok", false) &&
+                             vis_false_resp["result"].value("visible", true) == false &&
+                             vis_true_resp.value("ok", false) &&
+                             vis_true_resp["result"].value("visible", false) == true;
+
+    // 5. Verify system.getDiagnostics, system.runQuickSystemTest, settings.getModelsStatus & settings.getStorageUsage
+    const auto diag_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":8,"method":"system.getDiagnostics","params":{}})")
+    );
+    const auto qtest_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":9,"method":"system.runQuickSystemTest","params":{}})")
+    );
+    const auto models_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":36,"method":"settings.getModelsStatus","params":{}})")
+    );
+    const auto storage_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":37,"method":"settings.getStorageUsage","params":{}})")
+    );
+    const bool diag_ok = diag_resp.value("ok", false) &&
+                         diag_resp["result"].contains("gpuName") &&
+                         diag_resp["result"].contains("storageMode") &&
+                         models_resp.value("ok", false) &&
+                         models_resp["result"].contains("models") &&
+                         models_resp["result"]["models"].size() == 2 &&
+                         storage_resp.value("ok", false) &&
+                         storage_resp["result"].contains("totalBytes") &&
+                         storage_resp["result"].contains("storageMode");
+    const bool qtest_ok = qtest_resp.value("ok", false) &&
+                          qtest_resp["result"].value("passed", false) &&
+                          qtest_resp["result"].contains("checks");
+
+    // 6. Verify tagging.getState + playback.setRate / playback.setVolume RPCs
+    const auto tag_state_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":10,"method":"tagging.getState","params":{}})")
+    );
+    const bool tagging_ok = tag_state_resp.value("ok", false) &&
+                            tag_state_resp["result"].contains("board") &&
+                            tag_state_resp["result"]["board"].contains("buttons") &&
+                            tag_state_resp["result"].contains("clips") &&
+                            tag_state_resp["result"].contains("suggestions");
+
+    const auto rate_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":11,"method":"playback.setRate","params":{"rate":1.5}})")
+    );
+    const auto vol_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":12,"method":"playback.setVolume","params":{"volume":0.5,"muted":true}})")
+    );
+    const bool playback_ok = rate_resp.value("ok", false) &&
+                             std::abs(rate_resp["result"].value("rate", 0.0) - 1.5) < 0.01 &&
+                             vol_resp.value("ok", false) &&
+                             std::abs(vol_resp["result"].value("volume", 0.0) - 0.5) < 0.02 &&
+                             vol_resp["result"].value("muted", false) == true;
+
+    // 7. Verify telestration.createObject (magnifier), setSceneDimming, branding.setWatermark
+    const auto create_mag_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":13,"method":"telestration.createObject","params":{"type":"magnifier","coords":{"x":0.5,"y":0.5,"zoomFactor":2.5},"timeMs":1000}})")
+    );
+    const auto dim_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":14,"method":"telestration.setSceneDimming","params":{"enabled":true,"opacity":0.5,"featherPx":40}})")
+    );
+    const auto wm_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":15,"method":"branding.setWatermark","params":{"enabled":true,"corner":"top_right","opacity":0.7,"scalePct":12}})")
+    );
+    const bool editor_ok = create_mag_resp.value("ok", false) &&
+                           create_mag_resp["result"]["object"].value("object_type", std::string{}) == "magnifier" &&
+                           dim_resp.value("ok", false) &&
+                           dim_resp["result"]["dimming"].value("enabled", false) == true &&
+                           wm_resp.value("ok", false) &&
+                           wm_resp["result"]["watermark"].value("enabled", false) == true;
+
+    // 8. Verify timeline.getSequence, timeline.setAudioDucking, timeline.setTransition
+    const auto tl_seq_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":16,"method":"timeline.getSequence","params":{}})")
+    );
+    const auto tl_duck_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":17,"method":"timeline.setAudioDucking","params":{"enabled":true,"duckDb":-14,"attackMs":100,"releaseMs":300}})")
+    );
+    const auto tl_trans_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":18,"method":"timeline.setTransition","params":{"clipId":"demo_strip","edge":"in","type":"crossfade","durationMs":400}})")
+    );
+    // 8b. Verify custom Stop-Frame duration (3700 ms -> update to 7250 ms) + exact TimeRemapper freeze & resume
+    const auto sf_add_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":31,"method":"timeline.addStopFrame","params":{"timeMs":2000,"durationMs":3700}})")
+    );
+    const std::string sf_id = sf_add_resp.value("ok", false)
+        ? sf_add_resp["result"].value("stopFrameId", std::string{})
+        : std::string{};
+    const auto sf_upd_resp = nlohmann::json::parse(
+        rpc.dispatchJson(
+            nlohmann::json({{"id", 32}, {"method", "timeline.updateStopFrame"}, {"params", {{"id", sf_id}, {"durationMs", 7250}}}}).dump()
+        )
+    );
+    const auto sf_remap_mid = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":33,"method":"timeline.remapTime","params":{"timeMs":5500}})")
+    );
+    const auto sf_remap_end = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":34,"method":"timeline.remapTime","params":{"timeMs":9200}})")
+    );
+    const auto sf_remap_after = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":35,"method":"timeline.remapTime","params":{"timeMs":9500}})")
+    );
+    const bool stop_frame_ok =
+        sf_add_resp.value("ok", false) &&
+        !sf_id.empty() &&
+        sf_add_resp["result"].value("durationMs", int64_t{0}) == 3700 &&
+        sf_upd_resp.value("ok", false) &&
+        sf_upd_resp["result"].value("durationMs", int64_t{0}) == 7250 &&
+        sf_remap_mid.value("ok", false) &&
+        sf_remap_mid["result"].value("isFrozen", false) == true &&
+        sf_remap_mid["result"].value("sourceMs", int64_t{-1}) == 2000 &&
+        sf_remap_mid["result"].value("freezeDurationMs", int64_t{0}) == 7250 &&
+        sf_remap_end.value("ok", false) &&
+        sf_remap_end["result"].value("isFrozen", false) == true &&
+        sf_remap_end["result"].value("sourceMs", int64_t{-1}) == 2000 &&
+        sf_remap_after.value("ok", false) &&
+        sf_remap_after["result"].value("isFrozen", true) == false &&
+        sf_remap_after["result"].value("sourceMs", int64_t{-1}) == 2250;
+
+    const bool timeline_ok = tl_seq_resp.value("ok", false) &&
+                             tl_seq_resp["result"].contains("tracks") &&
+                             tl_seq_resp["result"]["tracks"].size() == 7 &&
+                             tl_duck_resp.value("ok", false) &&
+                             tl_duck_resp["result"].value("enabled", false) == true &&
+                             tl_trans_resp.value("ok", false) &&
+                             tl_trans_resp["result"]["transition"].value("type", std::string{}) == "crossfade" &&
+                             stop_frame_ok;
+
+    // 9. Verify board2d CRUD + min-1 guard + formation
+    const auto b2d_get = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":19,"method":"board2d.getState","params":{}})")
+    );
+    const auto b2d_create = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":20,"method":"board2d.createDocument","params":{"titlePrefix":"Play"}})")
+    );
+    const auto b2d_dup = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":21,"method":"board2d.duplicateDocument","params":{}})")
+    );
+    const auto b2d_del1 = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":22,"method":"board2d.deleteDocument","params":{}})")
+    );
+    const auto b2d_del2 = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":23,"method":"board2d.deleteDocument","params":{}})")
+    );
+    const auto b2d_del_refused = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":24,"method":"board2d.deleteDocument","params":{}})")
+    );
+    const auto b2d_form = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":25,"method":"board2d.applyFormation","params":{"team":"home","preset":"4-3-3"}})")
+    );
+    const bool board2d_ok =
+        b2d_get.value("ok", false) &&
+        b2d_get["result"]["boards"].size() == 1 &&
+        b2d_create.value("ok", false) &&
+        b2d_create["result"]["boards"].size() == 2 &&
+        b2d_dup.value("ok", false) &&
+        b2d_dup["result"]["boards"].size() == 3 &&
+        b2d_del1.value("ok", false) &&
+        b2d_del1["result"]["boards"].size() == 2 &&
+        b2d_del2.value("ok", false) &&
+        b2d_del2["result"]["boards"].size() == 1 &&
+        !b2d_del_refused.value("ok", true) &&
+        b2d_del_refused["error"].value("code", std::string{}) == "MIN_BOARDS_REQUIRED" &&
+        b2d_form.value("ok", false) &&
+        b2d_form["result"]["activeBoard"]["steps"][0]["tokens"].size() >= 11;
+
+    // 10. Verify report.getState ("en" default), report.updateConfig, board2d.captureForReport
+    const auto rep_get0 = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":26,"method":"report.getState","params":{}})")
+    );
+    const size_t sb_before = rep_get0["result"]["storyboard"].size();
+    const auto rep_upd = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":27,"method":"report.updateConfig","params":{"patch":{"matchTitle":"UCL Final","template":"dark_brief","outputLanguage":"id"}}})")
+    );
+    const auto b2d_cap = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":28,"method":"board2d.captureForReport","params":{}})")
+    );
+    const auto rep_get1 = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":29,"method":"report.getState","params":{}})")
+    );
+    const bool report_ok =
+        rep_get0.value("ok", false) &&
+        rep_get0["result"]["config"].value("outputLanguage", std::string{}) == "en" &&
+        rep_upd.value("ok", false) &&
+        rep_upd["result"]["config"].value("matchTitle", std::string{}) == "UCL Final" &&
+        rep_upd["result"]["config"].value("template", std::string{}) == "dark_brief" &&
+        rep_upd["result"]["config"].value("outputLanguage", std::string{}) == "id" &&
+        b2d_cap.value("ok", false) &&
+        rep_get1.value("ok", false) &&
+        rep_get1["result"]["storyboard"].size() == (sb_before + 1);
+
+    // 11. Verify METHOD_NOT_FOUND error handling
+    const auto err_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":30,"method":"nonexistent.method","params":{}})")
+    );
+    const bool err_ok = !err_resp.value("ok", true) &&
+                        err_resp["error"].value("code", std::string{}) == "METHOD_NOT_FOUND";
+
+    // 12. Verify --force-child-hwnd fallback selection logic explicitly
+    v2::V2HostConfig fallback_cfg = config;
+    fallback_cfg.force_child_hwnd = true;
+    const v2::CompositionMode fallback_mode = v2::V2HostWindow::selectCompositionMode(hw_caps, fallback_cfg);
+    const bool fallback_ok = (fallback_mode == v2::CompositionMode::ChildHwndFallback);
+
+    // Restore original settings.json state
+    if (prev_settings_bytes.has_value()) {
+        (void)PortablePaths::atomicWriteText(settings_file, *prev_settings_bytes);
+    } else {
+        std::filesystem::remove(settings_file, ec);
+    }
+
+    const bool all_ok = wv2_present && web_ui_ok && ping_ok && boot_ok && reset_lang_ok &&
+                        viewport_ok && diag_ok && qtest_ok && tagging_ok && playback_ok &&
+                        editor_ok && timeline_ok && board2d_ok && report_ok && err_ok && fallback_ok;
+    const auto total_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t_start
+    ).count();
+
+    const int effective_tier = config.force_cpu ? 0 : static_cast<int>(hw_caps.tier);
+    const nlohmann::json report = {
+        {"test", "self-test-v2-bridge"},
+        {"status", all_ok ? "pass" : "fail"},
+        {"appVersion", app_ver},
+        {"ui_language", ui_lang},
+        {"tier", effective_tier},
+        {"storage_mode", paths.isPortable() ? "portable" : "localappdata_fallback"},
+        {"web_ui_dir", PortablePaths::wideToUtf8(web_ui_dir.wstring())},
+        {"webview2_cache_dir", PortablePaths::wideToUtf8(paths.webView2CacheDir().wstring())},
+        {"duration_ms", total_ms},
+        {"details", {
+            {"webview2_runtime_present", wv2_present},
+            {"webview2_version", wv2_version},
+            {"web_ui_exists", web_ui_ok},
+            {"gpu_name", hw_caps.selected_gpu.name},
+            {"composition_mode", v2::compositionModeToString(host.compositionMode())},
+            {"child_hwnd_fallback_verified", fallback_ok},
+            {"rpc_ping_latency_us", rpc_latency_us},
+            {"checks", {
+                {"web_ui_bundle", web_ui_ok},
+                {"ping", ping_ok},
+                {"bootstrap_en_default", boot_ok},
+                {"reset_language_tab", reset_lang_ok},
+                {"viewport_rect_and_visible", viewport_ok},
+                {"diagnostics", diag_ok},
+                {"quick_system_test", qtest_ok},
+                {"tagging_get_state", tagging_ok},
+                {"playback_rate_and_volume", playback_ok},
+                {"editor_telestration_magnifier_dimming_branding", editor_ok},
+                {"timeline_sequence_ducking_transition", timeline_ok},
+                {"board2d_crud_guard_and_formation", board2d_ok},
+                {"report_default_en_config_and_storyboard", report_ok},
+                {"method_not_found", err_ok}
+            }}
+        }}
+    };
+
+    console.writeLine(report.dump());
+    return all_ok ? 0 : 1;
+}
+
 int runSmokeUi(
     const PortablePaths& paths,
     const std::chrono::steady_clock::time_point& process_start,
     bool force_cpu = false
 ) {
+#ifdef REPLAYLARK_BUILD_LEGACY_IMGUI
     HeadlessConsole console;
 
     const HardwareCapabilities hw = detectHardwareForRun(force_cpu);
@@ -2489,6 +2836,44 @@ int runSmokeUi(
     console.writeLine(summary.dump());
 
     return all_ok ? 0 : 1;
+#else
+    HeadlessConsole console;
+    const HRESULT com_hr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const bool com_owned = SUCCEEDED(com_hr);
+
+    const HardwareCapabilities hw = detectHardwareForRun(force_cpu);
+
+    // Verify 13-locale parity & clean English default.
+    LocalizationManager i18n;
+    bool i18n_ok = i18n.initialize(paths.localesDir(), "en").ok();
+    for (const char* lang : {"en", "id", "es", "fr", "de", "it", "pt", "nl", "ru", "vi", "ja", "ko", "zh"}) {
+        if (!i18n.setLanguage(lang).ok() || i18n.activeKeyCount() != i18n.fallbackKeyCount()) {
+            i18n_ok = false;
+        }
+    }
+
+    // Exercise the Hybrid v2.0.0 WebView2 + OpenGL 3.3 bridge contract.
+    v2::V2HostConfig cfg;
+    cfg.force_cpu = force_cpu;
+    const int bridge_rc = runSelfTestV2Bridge(paths, hw, cfg);
+
+    if (com_owned) {
+        ::CoUninitialize();
+    }
+
+    const bool all_ok = i18n_ok && (bridge_rc == 0);
+    const auto total_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - process_start
+    ).count();
+
+    console.writeLine(
+        std::string("[smoke-ui] hybrid_v2_bridge_and_i18n: ") + (all_ok ? "PASS" : "FAIL") +
+        " (total_ms=" + std::to_string(total_ms) +
+        " locales_13=" + (i18n_ok ? "ok" : "fail") +
+        " v2_bridge=" + (bridge_rc == 0 ? "ok" : "fail") + ")"
+    );
+    return all_ok ? 0 : 1;
+#endif
 }
 
 int runSelfTestAll(
@@ -2558,7 +2943,7 @@ int runSelfTestAll(
     console.writeLine("");
     console.writeLine("========================================================================");
     console.writeLine(
-        std::string("Replaylark v1.0.0 Unified Self-Test Scorecard (mode=") +
+        std::string("Replaylark v2.0.0 Unified Self-Test Scorecard (mode=") +
         (force_cpu ? "force-cpu" : "auto") + ")"
     );
     console.writeLine("------------------------------------------------------------------------");
@@ -2624,7 +3009,7 @@ int runSelfTestAll(
 } // namespace
 
 int WINAPI wWinMain(
-    HINSTANCE /*hInstance*/,
+    HINSTANCE hInstance,
     HINSTANCE /*hPrevInstance*/,
     PWSTR /*lpCmdLine*/,
     int /*nShowCmd*/
@@ -2643,12 +3028,17 @@ int WINAPI wWinMain(
     bool self_test_vision = false;
     bool self_test_render = false;
     bool self_test_samples = false;
+    bool self_test_v2_bridge = false;
     bool demo_analyst = false;
     bool full_breakdown = false;
     bool full_game = false;
     bool smoke_ui = false;
     bool generate_demo_asset = false;
     bool force_cpu = false;
+    bool force_child_hwnd = false;
+#ifdef REPLAYLARK_BUILD_LEGACY_IMGUI
+    bool launch_legacy_imgui = false;
+#endif
     std::filesystem::path self_test_media_path;
     SamplesSelfTestOptions samples_opts;
     AnalystShowcaseOptions demo_opts;
@@ -2712,12 +3102,20 @@ int WINAPI wWinMain(
             if (i + 1 < args.size() && args[i + 1].rfind(L"--", 0) != 0) {
                 samples_opts.keep_artifacts_dir = std::filesystem::path(args[++i]);
             }
+        } else if (arg == L"--self-test-v2-bridge") {
+            self_test_v2_bridge = true;
         } else if (arg == L"--smoke-ui") {
             smoke_ui = true;
         } else if (arg == L"--generate-demo-asset") {
             generate_demo_asset = true;
         } else if (arg == L"--force-cpu") {
             force_cpu = true;
+        } else if (arg == L"--force-child-hwnd") {
+            force_child_hwnd = true;
+#ifdef REPLAYLARK_BUILD_LEGACY_IMGUI
+        } else if (arg == L"--legacy-imgui") {
+            launch_legacy_imgui = true;
+#endif
         }
     }
     samples_opts.force_cpu = force_cpu;
@@ -2725,8 +3123,8 @@ int WINAPI wWinMain(
 
     const bool headless = self_test_all || self_test_hw || self_test_db || self_test_media ||
                           self_test_tagging || self_test_vision || self_test_render ||
-                          self_test_samples || demo_analyst || full_breakdown || full_game ||
-                          smoke_ui || generate_demo_asset;
+                          self_test_samples || self_test_v2_bridge || demo_analyst ||
+                          full_breakdown || full_game || smoke_ui || generate_demo_asset;
 
     // Single-instance guard (Audit Gate A1: RAII UniqueHandle).
     UniqueHandle instance_mutex(::CreateMutexW(
@@ -2738,20 +3136,34 @@ int WINAPI wWinMain(
         instance_mutex.valid() && (::GetLastError() == ERROR_ALREADY_EXISTS);
 
     if (already_running && !headless) {
+        HWND existing = ::FindWindowW(L"ReplaylarkV2HostWindowClass", nullptr);
+        if (existing != nullptr) {
+            if (::IsIconic(existing)) {
+                ::ShowWindow(existing, SW_RESTORE);
+            }
+            ::SetForegroundWindow(existing);
+        }
         return 0;
     }
 
     PortablePaths paths;
     const auto path_res = paths.initialize();
     if (!path_res.ok()) {
+        if (!headless) {
+            const std::wstring msg =
+                L"Replaylark failed to initialize portable or LocalAppData paths:\n" +
+                PortablePaths::utf8ToWide(path_res.error().message);
+            ::MessageBoxW(nullptr, msg.c_str(), L"Replaylark v2.0.0 - Startup Error", MB_OK | MB_ICONERROR);
+        }
         return 2;
     }
 
     (void)Logger::initialize(paths.logsDir());
     Logger::info(
-        "ReplaylarkCore starting (storage_mode={} force_cpu={})",
+        "[Startup] Stage 1-2: ResolvePaths & AcquireMutex ok (storage_mode={} force_cpu={} force_child_hwnd={})",
         paths.isPortable() ? "portable" : "localappdata_fallback",
-        force_cpu ? "true" : "false"
+        force_cpu ? "true" : "false",
+        force_child_hwnd ? "true" : "false"
     );
 
     int exit_code = 0;
@@ -2771,6 +3183,17 @@ int WINAPI wWinMain(
         exit_code = runSelfTestRender(paths, force_cpu);
     } else if (self_test_samples) {
         exit_code = runSamplesSelfTest(paths, samples_opts);
+    } else if (self_test_v2_bridge) {
+        const HRESULT com_hr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        const bool com_owned = SUCCEEDED(com_hr);
+        const HardwareCapabilities hw = detectHardwareForRun(force_cpu);
+        v2::V2HostConfig cfg;
+        cfg.force_cpu = force_cpu;
+        cfg.force_child_hwnd = force_child_hwnd;
+        exit_code = runSelfTestV2Bridge(paths, hw, cfg);
+        if (com_owned) {
+            ::CoUninitialize();
+        }
     } else if (demo_analyst) {
         exit_code = runAnalystShowcase(paths, demo_opts);
     } else if (full_breakdown) {
@@ -2807,23 +3230,59 @@ int WINAPI wWinMain(
             exit_code = (bytes <= 3670016u && probe.ok()) ? 0 : 5;
         }
     } else {
-        SettingsManager settings_mgr;
-        (void)settings_mgr.load(paths.settingsPath());
+#ifdef REPLAYLARK_BUILD_LEGACY_IMGUI
+        if (launch_legacy_imgui) {
+            SettingsManager settings_mgr;
+            (void)settings_mgr.load(paths.settingsPath());
 
-        LocalizationManager i18n;
-        (void)i18n.initialize(paths.localesDir(), settings_mgr.settings().ui_language);
+            LocalizationManager i18n;
+            (void)i18n.initialize(paths.localesDir(), settings_mgr.settings().ui_language);
 
-        const HardwareCapabilities hw = detectHardwareForRun(force_cpu);
+            const HardwareCapabilities hw = detectHardwareForRun(force_cpu);
 
-        AppShell shell;
-        auto init_res = shell.initialize(paths, hw, settings_mgr, i18n, false);
-        if (!init_res.ok()) {
-            Logger::error("AppShell initialization failed: {}", init_res.error().message);
-            exit_code = 3;
-        } else {
-            exit_code = shell.runMainLoop();
-            shell.shutdown();
-            (void)settings_mgr.save(paths.settingsPath());
+            AppShell shell;
+            auto init_res = shell.initialize(paths, hw, settings_mgr, i18n, false);
+            if (!init_res.ok()) {
+                Logger::error("AppShell initialization failed: {}", init_res.error().message);
+                exit_code = 3;
+            } else {
+                exit_code = shell.runMainLoop();
+                shell.shutdown();
+                (void)settings_mgr.save(paths.settingsPath());
+            }
+        } else
+#endif
+        {
+            const HRESULT com_hr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+            const bool com_owned = SUCCEEDED(com_hr);
+            if (com_hr == RPC_E_CHANGED_MODE) {
+                Logger::error("[Startup] Stage 3: CoInitializeEx(STA) returned RPC_E_CHANGED_MODE (0x80010106)!");
+            } else if (FAILED(com_hr)) {
+                char hr_buf[32] = {};
+                std::snprintf(hr_buf, sizeof(hr_buf), "0x%08lX", static_cast<unsigned long>(com_hr));
+                Logger::error("[Startup] Stage 3: CoInitializeEx(STA) failed (hr={})", hr_buf);
+            } else {
+                Logger::info("[Startup] Stage 3: InitCOM (COINIT_APARTMENTTHREADED) ok");
+            }
+
+            const HardwareCapabilities hw = detectHardwareForRun(force_cpu);
+            v2::V2HostConfig cfg;
+            cfg.force_cpu = force_cpu;
+            cfg.force_child_hwnd = force_child_hwnd;
+            cfg.window_title = L"Replaylark v2.0.0";
+
+            v2::V2HostWindow host(paths, hw, cfg);
+            if (!host.create(hInstance)) {
+                Logger::error("V2HostWindow creation failed (WebView2 runtime or OpenGL 3.3 unavailable).");
+                exit_code = 3;
+            } else {
+                exit_code = host.runMessageLoop();
+                host.shutdown();
+            }
+
+            if (com_owned) {
+                ::CoUninitialize();
+            }
         }
     }
 

@@ -15,6 +15,8 @@ export interface CanvasHudProps {
   calibratingManual: boolean;
   manualPoints: NormPoint[];
   reanchoringObjectId: string | null;
+  acquireAirspaceLock?: (id: string) => void;
+  releaseAirspaceLock?: (id: string) => void;
   onSelectIds: (ids: string[]) => void;
   onCreateObject: (
     type: Exclude<EditorToolId, "select">,
@@ -55,6 +57,8 @@ export function CanvasHud({
   calibratingManual,
   manualPoints,
   reanchoringObjectId,
+  acquireAirspaceLock,
+  releaseAirspaceLock,
   onSelectIds,
   onCreateObject,
   onMoveHandle,
@@ -99,6 +103,18 @@ export function CanvasHud({
       inlineInputRef.current.select();
     }
   }, [inlineText]);
+
+  // Airspace lock for inline text editor when in child_hwnd_fallback
+  useEffect(() => {
+    if (isChildHwnd && inlineText) {
+      acquireAirspaceLock?.("inlineTextModal");
+    } else {
+      releaseAirspaceLock?.("inlineTextModal");
+    }
+    return () => {
+      releaseAirspaceLock?.("inlineTextModal");
+    };
+  }, [isChildHwnd, inlineText, acquireAirspaceLock, releaseAirspaceLock]);
 
   // Cancel multi-click poly when switching tools
   useEffect(() => {
@@ -604,7 +620,8 @@ export function CanvasHud({
               }
             }}
             onBlur={() => void commitInlineText()}
-            placeholder="Type callout text..."
+            placeholder={t("telestration.callout_placeholder")}
+            aria-label={t("telestration.callout_placeholder")}
             className="rl-glass rounded-lg px-2.5 py-1 text-xs font-semibold outline-none ring-2 ring-(--rl-accent)"
             style={{ color: "var(--rl-text-primary)" }}
           />

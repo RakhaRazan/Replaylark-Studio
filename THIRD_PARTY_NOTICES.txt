@@ -17,73 +17,93 @@ authors and is governed by its own license terms.
    segmentation support.
    Website: https://opencv.org/
 
-3. Dear ImGui
-   License: MIT
-   Usage: Immediate-mode GPU-accelerated desktop UI framework.
-   Website: https://github.com/ocornut/imgui
+3. Microsoft Edge WebView2 SDK
+   License: BSD-3-Clause
+   Usage: Statically linked WebView2LoaderStatic.lib hosting the v2.0.0 studio
+   frontend over local virtual hosts with DirectComposition / Child-HWND support.
+   Website: https://developer.microsoft.com/microsoft-edge/webview2/
 
-4. GLFW
+4. React
+   License: MIT
+   Usage: Component UI framework for the Replaylark v2.0.0 studio interface.
+   Website: https://react.dev/
+
+5. Tailwind CSS
+   License: MIT
+   Usage: Utility-first CSS styling compiled at build time into runtime/web_ui/.
+   Website: https://tailwindcss.com/
+
+6. Vite
+   License: MIT
+   Usage: Frontend bundler used to build the static runtime/web_ui/ bundle.
+   Website: https://vite.dev/
+
+7. GLFW
    License: zlib
    Usage: Cross-platform windowing, input, and OpenGL 3.3 Core context creation.
    Website: https://www.glfw.org/
 
-5. GLAD
+8. GLAD
    License: MIT
    Usage: OpenGL 3.3 Core function loader.
    Website: https://github.com/Dav1dde/glad
 
-6. FreeType
+9. FreeType
    License: FTL (FreeType License)
    Usage: High-DPI font rasterization and system font fallback merging.
    Website: https://freetype.org/
 
-7. miniaudio
-   License: MIT-0
-   Usage: Lightweight audio playback and synchronization engine.
-   Website: https://miniaud.io/
+10. miniaudio
+    License: MIT-0
+    Usage: Lightweight audio playback and synchronization engine.
+    Website: https://miniaud.io/
 
-8. SQLite3
-   License: Public Domain
-   Usage: Local-first project, event tag, timeline, and settings database.
-   Website: https://www.sqlite.org/
+11. SQLite3
+    License: Public Domain
+    Usage: Local-first project, event tag, timeline, and settings database.
+    Website: https://www.sqlite.org/
 
-9. nlohmann/json
-   License: MIT
-   Usage: UTF-8 JSON parsing and serialization for templates, states, and locales.
-   Website: https://github.com/nlohmann/json
+12. nlohmann/json
+    License: MIT
+    Usage: UTF-8 JSON parsing and serialization for templates, states, and locales.
+    Website: https://github.com/nlohmann/json
 
-10. ONNX Runtime
+13. ONNX Runtime
     License: MIT
     Usage: Optional DirectML-accelerated AI inference runtime for Tier 1/2 GPUs.
     Website: https://onnxruntime.ai/
 
-11. libharu
+14. libharu
     License: zlib
     Usage: PDF generation for PDF Report Studio exports.
     Website: http://libharu.org/
 
-12. QR-Code-generator
+15. QR-Code-generator
     License: MIT
     Usage: Local QR code generation for report sharing metadata.
     Website: https://github.com/nayuki/QR-Code-generator
 
-13. spdlog
+16. spdlog
     License: MIT
     Usage: Fast structured logging to ./logs/.
     Website: https://github.com/gabime/spdlog
 
-14. GoogleTest
+17. GoogleTest
     License: BSD-3-Clause
     Usage: Unit and integration testing framework (dev/test builds only).
     Website: https://github.com/google/googletest
 
-15. Inter
+18. Inter
     License: SIL Open Font License 1.1 (OFL-1.1)
     Usage: Primary studio UI typography (assets/fonts/Inter-Regular.ttf, Inter-SemiBold.ttf).
     Website: https://rsms.me/inter/
 
-16. Lucide Icons
+19. Lucide Icons
     License: ISC
     Usage: Single 16 px stroke icon set for studio chrome and toolbars (assets/fonts/lucide.ttf).
     Website: https://lucide.dev/
 
+20. Dear ImGui (optional legacy shell, OFF by default in v2.0.0)
+    License: MIT
+    Usage: Optional legacy desktop UI framework guarded by REPLAYLARK_BUILD_LEGACY_IMGUI.
+    Website: https://github.com/ocornut/imgui

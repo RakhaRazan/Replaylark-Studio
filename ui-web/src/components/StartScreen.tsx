@@ -1,5 +1,6 @@
 import { useState, type DragEvent } from "react";
 import { rpcBridge, type RecentProjectItem } from "../bridge/rpc";
+import { useI18n } from "../i18n/useI18n";
 
 interface StartScreenProps {
   hardwareTier: 0 | 1 | 2;
@@ -24,6 +25,7 @@ export function StartScreen({
   onOpenRecent,
   onRemoveRecent,
 }: StartScreenProps) {
+  const { t } = useI18n();
   const [dragging, setDragging] = useState(false);
 
   const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
@@ -51,22 +53,25 @@ export function StartScreen({
         {/* Hero Title */}
         <div className="text-center">
           <span
-            className="inline-flex items-center gap-2 rounded-full px-3 py-1 text-[11px] font-semibold"
+            className="inline-flex items-center gap-2 rounded-full px-3 py-1 text-[11px] font-semibold text-(--rl-accent-text)"
             style={{
               backgroundColor: "var(--rl-accent-soft)",
-              color: "var(--rl-accent-highlight)",
             }}
           >
-            Replaylark v2.0 Studio - Tier {hardwareTier} ({gpuName})
+            Replaylark v2.0 Studio - {t("start_screen.tier_label")} {hardwareTier} ({gpuName})
           </span>
           <h1 className="mt-3 text-2xl font-bold tracking-tight">
-            Football Tactical Analysis &amp; 3D Telestration
+            {t("start_screen.headline")}
           </h1>
           <p
             className="mt-1 text-sm"
             style={{ color: "var(--rl-text-secondary)" }}
           >
-            Offline-first Win32 + OpenGL 3.3 Core zero-copy engine ({viewportMode === "child_hwnd_fallback" ? "2015 Child-HWND Mode" : "DirectComposition Mode"})
+            {t("start_screen.subtitle")} (
+            {viewportMode === "child_hwnd_fallback"
+              ? t("start_screen.mode_child_hwnd")
+              : t("start_screen.mode_dcomp")}
+            )
           </p>
         </div>
 
@@ -105,14 +110,12 @@ export function StartScreen({
               <line x1="12" y1="3" x2="12" y2="15" />
             </svg>
           </div>
-          <p className="text-sm font-semibold">
-            Drop a match video (.mp4, .mkv, .mov) or project (.db) here
-          </p>
+          <p className="text-sm font-semibold">{t("start_screen.drop_title")}</p>
           <p
             className="mt-1 text-xs"
             style={{ color: "var(--rl-text-muted)" }}
           >
-            Files stay 100% local on your machine - zero cloud upload required.
+            {t("start_screen.drop_hint")}
           </p>
 
           <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
@@ -122,21 +125,21 @@ export function StartScreen({
               onClick={onOpenDemo3D}
               data-tour="demo-cta"
             >
-              Try Interactive 3D Demo
+              {t("start_screen.try_demo")}
             </button>
             <button
               type="button"
               className="rl-btn px-4 py-2 text-xs"
               onClick={onImportVideo}
             >
-              Import Match Video...
+              {t("start_screen.import_video")}
             </button>
             <button
               type="button"
               className="rl-btn px-4 py-2 text-xs"
               onClick={onOpenProjectDialog}
             >
-              Open Project...
+              {t("start_screen.open_project")}
             </button>
           </div>
         </div>
@@ -148,7 +151,7 @@ export function StartScreen({
               className="text-xs font-semibold uppercase tracking-wider"
               style={{ color: "var(--rl-text-muted)" }}
             >
-              Recent Projects
+              {t("start_screen.recent_projects")}
             </h2>
             <span
               className="text-[11px]"
@@ -163,7 +166,7 @@ export function StartScreen({
               className="rl-surface rounded-xl border p-4 text-center text-xs"
               style={{ color: "var(--rl-text-muted)" }}
             >
-              No recent projects yet. Launch the Interactive 3D Demo or import a match video to begin.
+              {t("start_screen.no_recent")}
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 md:grid-cols-3">
@@ -184,7 +187,7 @@ export function StartScreen({
                       className="mt-0.5 truncate font-mono text-[10px]"
                       style={{ color: "var(--rl-text-muted)" }}
                     >
-                      {item.dbExists ? item.path : "Missing project.db"}
+                      {item.dbExists ? item.path : t("start_screen.missing_db")}
                     </div>
                   </button>
                   <button
@@ -192,7 +195,8 @@ export function StartScreen({
                     onClick={() => onRemoveRecent(item.path)}
                     className="ml-2 cursor-pointer rounded p-1 text-xs opacity-60 hover:opacity-100"
                     style={{ color: "var(--rl-text-muted)" }}
-                    title="Remove from recents"
+                    title={t("start_screen.remove_recent")}
+                    aria-label={t("start_screen.remove_recent")}
                   >
                     x
                   </button>

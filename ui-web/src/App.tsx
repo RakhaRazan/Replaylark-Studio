@@ -21,13 +21,33 @@ export function App() {
 
   const isVideoWorkspace =
     store.workspace === "tagging" || store.workspace === "editor";
-  const anyOverlayOpen =
-    store.menuOpen || store.paletteOpen || store.settingsOpen;
   const shouldShowGlViewport =
-    Boolean(store.activeProject) && isVideoWorkspace && !anyOverlayOpen;
+    Boolean(store.activeProject) &&
+    isVideoWorkspace &&
+    store.activeAirspaceLocks.length === 0;
 
-  // Critical 2015 Child-HWND Airspace Guard: hide native GL child window when
-  // StartScreen, Tactics, Report, or any modal/popover overlay is visible.
+  const { acquireAirspaceLock, releaseAirspaceLock } = store;
+
+  // Register global shell overlays with the centralized ref-counted airspace lock
+  useEffect(() => {
+    if (store.menuOpen) acquireAirspaceLock("menu");
+    else releaseAirspaceLock("menu");
+    return () => releaseAirspaceLock("menu");
+  }, [store.menuOpen, acquireAirspaceLock, releaseAirspaceLock]);
+
+  useEffect(() => {
+    if (store.paletteOpen) acquireAirspaceLock("palette");
+    else releaseAirspaceLock("palette");
+    return () => releaseAirspaceLock("palette");
+  }, [store.paletteOpen, acquireAirspaceLock, releaseAirspaceLock]);
+
+  useEffect(() => {
+    if (store.settingsOpen) acquireAirspaceLock("settings");
+    else releaseAirspaceLock("settings");
+    return () => releaseAirspaceLock("settings");
+  }, [store.settingsOpen, acquireAirspaceLock, releaseAirspaceLock]);
+
+  // Sole caller of viewport.setVisible across the entire UI (QW-1)
   useEffect(() => {
     void rpcBridge
       .invoke("viewport.setVisible", { visible: shouldShowGlViewport })
@@ -64,21 +84,57 @@ export function App() {
     };
   }, [shouldShowGlViewport, store.workspace]);
 
-  // Global keyboard shortcuts (Ctrl+K, F11, Esc) + native host drag-drop/shortcut events
+  // Global keyboard shortcuts (Ctrl+K, Ctrl+I, Ctrl+O, Ctrl+S, Ctrl+,, F11, Esc) + native host drag-drop/shortcut events
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inEditable = Boolean(
+        target &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.tagName === "SELECT" ||
+            target.isContentEditable)
+      );
+
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         store.setMenuOpen(false);
         store.setSettingsOpen(false);
         store.setPaletteOpen((prev) => !prev);
-      } else if (e.key === "F11") {
-        e.preventDefault();
-        void store.togglePresenter();
-      } else if (e.key === "Escape") {
+        return;
+      }
+
+      if (e.key === "Escape") {
         if (store.paletteOpen) store.setPaletteOpen(false);
         else if (store.settingsOpen) store.setSettingsOpen(false);
         else if (store.menuOpen) store.setMenuOpen(false);
+        return;
+      }
+
+      if (inEditable) return;
+
+      if (e.key === "F11") {
+        e.preventDefault();
+        void store.togglePresenter();
+      } else if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        const lower = e.key.toLowerCase();
+        if (lower === "i") {
+          e.preventDefault();
+          void store.importVideoDialog();
+        } else if (lower === "o") {
+          e.preventDefault();
+          void store.openProjectDialog();
+        } else if (lower === "s" && store.activeProject) {
+          e.preventDefault();
+          void store.saveProject();
+        } else if (e.key === ",") {
+          e.preventDefault();
+          if (store.settingsOpen) {
+            store.setSettingsOpen(false);
+          } else {
+            store.openSettingsAt("appearance");
+          }
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -103,7 +159,7 @@ export function App() {
         } else if (ev.kind === "video") {
           void store.importVideoByPath(ev.primaryPath);
         } else {
-          store.pushToast("Unsupported file type dropped", "warning");
+          store.pushI18nToast("toasts.unsupported_file", "warning");
         }
       }
     );
@@ -114,9 +170,6 @@ export function App() {
       unsubDrop();
     };
   }, [store]);
-
-  const resolvedTheme: "dark" | "light" =
-    store.settings.theme === "light" ? "light" : "dark";
 
   return (
     <I18nProvider
@@ -143,13 +196,9 @@ export function App() {
           onOpenDemo3D={() => void store.openDemo3D()}
           onImportVideo={() => void store.importVideoDialog()}
           onOpenProject={() => void store.openProjectDialog()}
-          onSaveProject={() =>
-            void rpcBridge
-              .invoke("project.save")
-              .then(() => store.pushToast("Project saved", "success"))
-          }
+          onSaveProject={() => void store.saveProject()}
           onCloseProject={() => void store.closeProject()}
-          resolvedTheme={resolvedTheme}
+          resolvedTheme={store.resolvedTheme}
         />
 
         {/* Body: StartScreen OR Workspace Stage */}
@@ -180,6 +229,11 @@ export function App() {
               projectId={store.activeProject.id}
               viewportMode={store.viewportMode}
               hardwareTier={store.hardwareTier}
+              resolvedTheme={store.resolvedTheme}
+              lastEditDomain={store.lastEditDomain}
+              onSetEditDomain={store.setLastEditDomain}
+              acquireAirspaceLock={store.acquireAirspaceLock}
+              releaseAirspaceLock={store.releaseAirspaceLock}
               stageRef={stageRef}
               onPushToast={store.pushToast}
             />
@@ -236,6 +290,7 @@ export function App() {
 
         <GuidedTour
           tour={store.settings.guided_tour}
+          viewportMode={store.viewportMode}
           spotlightSelector={store.spotlightSelector}
           onUpdateTour={(nextTour) =>
             void store.saveSettingsPatch({ guided_tour: nextTour })
@@ -243,7 +298,11 @@ export function App() {
           onSpotlight={store.setSpotlightSelector}
         />
 
-        <ToastStack toasts={store.toasts} onDismiss={store.dismissToast} />
+        <ToastStack
+          toasts={store.toasts}
+          viewportMode={store.viewportMode}
+          onDismiss={store.dismissToast}
+        />
       </div>
     </I18nProvider>
   );

@@ -150,7 +150,7 @@ export function TransportBar({
     };
   }, [scheduleAutoHide, stageContainerRef, isChildHwnd]);
 
-  // Global Space / Left / Right shortcuts when focus is outside text inputs
+  // Global Space / Left / Right / J / L shortcuts when focus is outside text inputs
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -165,6 +165,7 @@ export function TransportBar({
       }
       if (e.ctrlKey || e.altKey || e.metaKey) return;
 
+      const lower = e.key.toLowerCase();
       if (e.code === "Space") {
         e.preventDefault();
         void rpcBridge.invoke("playback.toggle").catch(() => {});
@@ -174,6 +175,12 @@ export function TransportBar({
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
         void rpcBridge.invoke("playback.stepFrame", { delta: 1 }).catch(() => {});
+      } else if (lower === "j") {
+        e.preventDefault();
+        void rpcBridge.invoke("playback.jump", { deltaMs: -5000 }).catch(() => {});
+      } else if (lower === "l") {
+        e.preventDefault();
+        void rpcBridge.invoke("playback.jump", { deltaMs: 5000 }).catch(() => {});
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -402,7 +409,7 @@ export function TransportBar({
             type="button"
             className="rl-btn px-2 py-0.5 font-mono text-[11px] tabular-nums"
             onClick={handleCycleRate}
-            title="Playback Speed"
+            title={t("transport.speed")}
           >
             {rate}x
           </button>
@@ -462,7 +469,7 @@ export function TransportBar({
   }
 
   return (
-    <div className="pointer-events-none absolute inset-x-0 bottom-[14px] z-20 flex justify-center px-4">
+    <div className="pointer-events-none absolute inset-x-0 bottom-3.5 z-20 flex justify-center px-4">
       {barContent}
     </div>
   );
