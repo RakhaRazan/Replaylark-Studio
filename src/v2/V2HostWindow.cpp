@@ -134,14 +134,51 @@ void main() {
 }
 )GLSL";
 
-// Blit shader for FrameCompositor RGBA output texture (FBO row 0 = video top row -> flip Y for screen).
+// Blit shader for FrameCompositor RGBA output texture (FBO row 0 = video top row -> flip Y for screen)
+// with optional GLSL 3.30 Core broadcast Safe-Area (90% Action / 80% Title) and Rule-of-Thirds overlays.
 const char* kBlitFragmentShader = R"GLSL(
 #version 330 core
 in vec2 vUv;
 out vec4 FragColor;
 uniform sampler2D uTex;
+uniform vec2 uDrawSize;
+uniform int uSafeArea;
+uniform int uRuleOfThirds;
+
 void main() {
-    FragColor = texture(uTex, vec2(vUv.x, 1.0 - vUv.y));
+    vec2 uv = vec2(vUv.x, 1.0 - vUv.y);
+    vec4 col = texture(uTex, uv);
+
+    vec2 px = max(vec2(1.0), uDrawSize);
+    vec2 lineW = vec2(1.25) / px;
+
+    if (uRuleOfThirds != 0) {
+        float gx = min(abs(uv.x - 0.333333), abs(uv.x - 0.666667));
+        float gy = min(abs(uv.y - 0.333333), abs(uv.y - 0.666667));
+        if (gx < lineW.x || gy < lineW.y) {
+            col.rgb = mix(col.rgb, vec3(1.0, 1.0, 1.0), 0.32);
+        }
+    }
+
+    if (uSafeArea != 0) {
+        // 90% Action Safe (5% inset)
+        bool inAction = (uv.x >= 0.05 && uv.x <= 0.95 && uv.y >= 0.05 && uv.y <= 0.95);
+        bool onActionX = (abs(uv.x - 0.05) < lineW.x || abs(uv.x - 0.95) < lineW.x) && (uv.y >= 0.05 && uv.y <= 0.95);
+        bool onActionY = (abs(uv.y - 0.05) < lineW.y || abs(uv.y - 0.95) < lineW.y) && (uv.x >= 0.05 && uv.x <= 0.95);
+        if (inAction && (onActionX || onActionY)) {
+            col.rgb = mix(col.rgb, vec3(0.38, 0.85, 0.98), 0.55);
+        }
+
+        // 80% Title Safe (10% inset)
+        bool inTitle = (uv.x >= 0.10 && uv.x <= 0.90 && uv.y >= 0.10 && uv.y <= 0.90);
+        bool onTitleX = (abs(uv.x - 0.10) < lineW.x || abs(uv.x - 0.90) < lineW.x) && (uv.y >= 0.10 && uv.y <= 0.90);
+        bool onTitleY = (abs(uv.y - 0.10) < lineW.y || abs(uv.y - 0.90) < lineW.y) && (uv.x >= 0.10 && uv.x <= 0.90);
+        if (inTitle && (onTitleX || onTitleY)) {
+            col.rgb = mix(col.rgb, vec3(0.98, 0.75, 0.14), 0.55);
+        }
+    }
+
+    FragColor = col;
 }
 )GLSL";
 
@@ -463,6 +500,46 @@ void V2HostWindow::registerPhase0RpcMethods(bridge::RpcDispatcher& dispatcher) {
         }
         setPlaybackVolume(vol, muted);
         return bridge::RpcResult::success(playbackStateJson());
+    });
+
+    // Phase E1 Pro Playback Engine RPCs
+    dispatcher.registerMethod("playback.scrubStart", [this](const nlohmann::json&) {
+        scrubStartPlayback();
+        return bridge::RpcResult::success(playbackStateJson());
+    });
+    dispatcher.registerMethod("playback.scrubTo", [this](const nlohmann::json& params) {
+        const int64_t t_ms = params.contains("timeMs")
+            ? params.value("timeMs", int64_t{0})
+            : params.value("time_ms", int64_t{0});
+        const bool audio_probe = params.value("audioProbe", true);
+        scrubPlaybackToMs(t_ms, audio_probe);
+        return bridge::RpcResult::success(playbackStateJson());
+    });
+    dispatcher.registerMethod("playback.scrubEnd", [this](const nlohmann::json&) {
+        scrubEndPlayback();
+        return bridge::RpcResult::success(playbackStateJson());
+    });
+    dispatcher.registerMethod("playback.setShuttle", [this](const nlohmann::json& params) {
+        if (!params.contains("rate") || !params["rate"].is_number()) {
+            return bridge::RpcResult::failure("INVALID_PARAMS", "playback.setShuttle requires numeric 'rate'");
+        }
+        setShuttleRate(params["rate"].get<double>());
+        return bridge::RpcResult::success(playbackStateJson());
+    });
+    dispatcher.registerMethod("playback.resetAudioClipLatch", [this](const nlohmann::json&) {
+        audio_engine_.resetClipLatch();
+        return bridge::RpcResult::success({{"ok", true}});
+    });
+    dispatcher.registerMethod("viewport.setMonitorView", [this](const nlohmann::json& params) {
+        const std::string zoom = params.value("zoomMode", std::string("fit"));
+        const bool safe_area = params.value("safeArea", false);
+        const bool rule_of_thirds = params.value("ruleOfThirds", false);
+        setMonitorView(zoom, safe_area, rule_of_thirds);
+        return bridge::RpcResult::success({
+            {"zoomMode", zoom},
+            {"safeArea", safe_area},
+            {"ruleOfThirds", rule_of_thirds}
+        });
     });
 }
 
@@ -1115,6 +1192,11 @@ void V2HostWindow::loadVideoForPlayback(const std::filesystem::path& media_path)
         audio_engine_.setRate(playback_rate_);
         audio_engine_.setVolume(volume_);
         audio_engine_.setMuted(muted_);
+        playback_clock_.pause();
+        playback_clock_.seek(playhead_ms_);
+        playback_clock_.setRate(playback_rate_);
+        playback_clock_.setInStopFrame(false);
+        shuttle_rate_ = 0.0;
         playing_.store(false);
         telemetry_dirty_ = true;
     }
@@ -1173,15 +1255,26 @@ void V2HostWindow::setPlaying(bool play) {
                 ? std::max<int64_t>(0, remap.freeze_duration_ms - remap.freeze_elapsed_ms)
                 : 0;
             if (play) {
+                if (playback_rate_ <= 0.0) {
+                    playback_rate_ = 1.0;
+                }
+                playback_clock_.seek(playhead_ms_);
+                playback_clock_.setRate(playback_rate_);
+                playback_clock_.setInStopFrame(remap.is_frozen);
+                playback_clock_.play();
+                shuttle_rate_ = playback_rate_;
                 if (remap.is_frozen) {
                     audio_engine_.pause();
                     audio_paused_for_hold_ = true;
                 } else {
+                    audio_engine_.setRate(playback_rate_);
                     audio_engine_.seekToTimeMs(remap.source_ms);
                     audio_engine_.play();
                     audio_paused_for_hold_ = false;
                 }
             } else {
+                playback_clock_.pause();
+                shuttle_rate_ = 0.0;
                 audio_engine_.pause();
                 audio_paused_for_hold_ = false;
             }
@@ -1223,6 +1316,8 @@ void V2HostWindow::seekPlaybackToMs(int64_t time_ms) {
                 0,
                 duration_ms_ > 0 ? duration_ms_ : remap.source_ms
             );
+            playback_clock_.seek(clamped);
+            playback_clock_.setInStopFrame(remap.is_frozen);
             if (remap.is_frozen && playing_.load()) {
                 audio_engine_.pause();
                 audio_paused_for_hold_ = true;
@@ -1233,17 +1328,143 @@ void V2HostWindow::seekPlaybackToMs(int64_t time_ms) {
                     audio_paused_for_hold_ = false;
                 }
             }
-            const auto res = video_decoder_.seekToTimeMs(src_ms);
-            if (res.ok() && res.value()) {
-                current_frame_ = res.value();
+            if (active_decode_task_) {
+                (void)active_decode_task_->tryDrop();
+            }
+            active_decode_task_ = std::make_shared<media::DecodeTaskState>();
+            video_decoder_.requestAsyncSeekToTimeMs(src_ms, active_decode_task_);
+            if (auto cached = video_decoder_.getFrameForScrub(src_ms)) {
+                current_frame_ = std::move(cached);
                 current_frame_index_ = current_frame_->frame_index;
                 last_decoded_source_ms_ = src_ms;
-                video_decoder_.requestPrefetchFrom(current_frame_index_ + 1);
             }
         }
         telemetry_dirty_ = true;
     }
     emitPlayheadTelemetry();
+}
+
+void V2HostWindow::scrubStartPlayback() {
+    {
+        std::lock_guard<std::mutex> lock(playback_mutex_);
+        was_playing_before_scrub_ = playing_.load();
+        scrubbing_ = true;
+        playing_.store(false);
+        shuttle_rate_ = 0.0;
+        playback_clock_.pause();
+        playback_clock_.beginScrub(playhead_ms_);
+        audio_engine_.pause();
+        audio_engine_.setScrubbing(true);
+        telemetry_dirty_ = true;
+    }
+    emitPlayheadTelemetry();
+}
+
+void V2HostWindow::scrubPlaybackToMs(int64_t time_ms, bool audio_probe) {
+    {
+        std::lock_guard<std::mutex> lock(playback_mutex_);
+        const int64_t eff_dur = std::max(
+            duration_ms_,
+            session_bridge_ ? static_cast<int64_t>(session_bridge_->sequenceDurationMs()) : int64_t{0}
+        );
+        const int64_t clamped = (eff_dur > 0)
+            ? std::clamp<int64_t>(time_ms, 0, eff_dur)
+            : std::max<int64_t>(0, time_ms);
+        playhead_ms_ = clamped;
+        playhead_precise_ms_ = static_cast<double>(clamped);
+        playback_clock_.updateScrubTarget(clamped);
+
+        const auto remap = session_bridge_
+            ? session_bridge_->mapTimelineToSource(clamped)
+            : timeline::RemapSample{clamped, false, {}, 0, 0, 1.0f, true};
+        in_stop_frame_ = remap.is_frozen;
+        stop_frame_duration_ms_ = remap.is_frozen ? remap.freeze_duration_ms : 0;
+        stop_frame_remaining_ms_ = remap.is_frozen
+            ? std::max<int64_t>(0, remap.freeze_duration_ms - remap.freeze_elapsed_ms)
+            : 0;
+
+        if (video_loaded_ && video_decoder_.isOpen()) {
+            const int64_t src_ms = std::clamp<int64_t>(
+                remap.source_ms,
+                0,
+                duration_ms_ > 0 ? duration_ms_ : remap.source_ms
+            );
+            if (active_decode_task_) {
+                (void)active_decode_task_->tryDrop();
+            }
+            active_decode_task_ = std::make_shared<media::DecodeTaskState>();
+            video_decoder_.requestAsyncSeekToTimeMs(src_ms, active_decode_task_);
+            if (auto scrub_frame = video_decoder_.getFrameForScrub(src_ms)) {
+                current_frame_ = std::move(scrub_frame);
+                current_frame_index_ = current_frame_->frame_index;
+            }
+            if (audio_probe && !remap.is_frozen) {
+                audio_engine_.scrubProbeTo(src_ms);
+            }
+        }
+        telemetry_dirty_ = true;
+    }
+    emitPlayheadTelemetry();
+}
+
+void V2HostWindow::scrubEndPlayback() {
+    {
+        std::lock_guard<std::mutex> lock(playback_mutex_);
+        scrubbing_ = false;
+        playback_clock_.endScrub();
+        audio_engine_.setScrubbing(false);
+        if (was_playing_before_scrub_) {
+            playing_.store(true);
+            playback_clock_.play();
+            if (!in_stop_frame_) {
+                audio_engine_.seekToTimeMs(playhead_ms_);
+                audio_engine_.play();
+            }
+        }
+        telemetry_dirty_ = true;
+    }
+    emitPlayheadTelemetry();
+}
+
+void V2HostWindow::setShuttleRate(double rate) {
+    const double clamped = std::clamp(rate, media::PlaybackClock::kMinShuttleRate, media::PlaybackClock::kMaxShuttleRate);
+    {
+        std::lock_guard<std::mutex> lock(playback_mutex_);
+        shuttle_rate_ = clamped;
+        if (std::abs(clamped) < 0.01) {
+            playing_.store(false);
+            playback_clock_.pause();
+            audio_engine_.pause();
+            audio_paused_for_hold_ = false;
+        } else {
+            playback_rate_ = clamped;
+            playback_clock_.seek(playhead_ms_);
+            playback_clock_.setRate(clamped);
+            playback_clock_.play();
+            playing_.store(true);
+            if (clamped > 0.0 && clamped <= 2.0 && !in_stop_frame_) {
+                audio_engine_.setRate(clamped);
+                audio_engine_.seekToTimeMs(playhead_ms_);
+                audio_engine_.play();
+                audio_paused_for_hold_ = false;
+            } else {
+                audio_engine_.pause();
+            }
+        }
+        telemetry_dirty_ = true;
+    }
+    emitPlayheadTelemetry();
+}
+
+void V2HostWindow::setMonitorView(const std::string& zoom_mode, bool safe_area, bool rule_of_thirds) {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    if (zoom_mode == "fit" || zoom_mode == "50" || zoom_mode == "100" || zoom_mode == "200") {
+        monitor_zoom_mode_ = zoom_mode;
+    } else {
+        monitor_zoom_mode_ = "fit";
+    }
+    monitor_safe_area_ = safe_area;
+    monitor_rule_of_thirds_ = rule_of_thirds;
 }
 
 void V2HostWindow::stepPlaybackFrames(int64_t delta) {
@@ -1281,6 +1502,7 @@ void V2HostWindow::setPlaybackRate(double rate) {
     {
         std::lock_guard<std::mutex> lock(playback_mutex_);
         playback_rate_ = clamped;
+        playback_clock_.setRate(clamped);
         audio_engine_.setRate(clamped);
         telemetry_dirty_ = true;
     }
@@ -1362,26 +1584,50 @@ void V2HostWindow::renderBlitTexture(
     int vx,
     int vy,
     int vw,
-    int vh
+    int vh,
+    bool draw_monitor_overlays
 ) {
     if (tex_id == 0 || gl_blit_program_ == 0 || video_w <= 0 || video_h <= 0 || vw <= 0 || vh <= 0) {
         return;
     }
 
-    // Aspect-fit letterbox inside (vx, vy, vw, vh)
+    std::string zoom_mode = "fit";
+    bool safe_area = false;
+    bool rule_of_thirds = false;
+    if (draw_monitor_overlays) {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        zoom_mode = monitor_zoom_mode_;
+        safe_area = monitor_safe_area_;
+        rule_of_thirds = monitor_rule_of_thirds_;
+    }
+
+    // Aspect-fit letterbox or explicit monitor zoom ("50" | "100" | "200") inside (vx, vy, vw, vh)
     const double video_aspect = static_cast<double>(video_w) / static_cast<double>(video_h);
     const double view_aspect = static_cast<double>(vw) / static_cast<double>(vh);
     int draw_w = vw;
     int draw_h = vh;
-    if (view_aspect > video_aspect) {
-        draw_w = std::max(1, static_cast<int>(std::lround(vh * video_aspect)));
+    if (zoom_mode == "50") {
+        draw_w = std::max(1, video_w / 2);
+        draw_h = std::max(1, video_h / 2);
+    } else if (zoom_mode == "100") {
+        draw_w = video_w;
+        draw_h = video_h;
+    } else if (zoom_mode == "200") {
+        draw_w = video_w * 2;
+        draw_h = video_h * 2;
     } else {
-        draw_h = std::max(1, static_cast<int>(std::lround(vw / video_aspect)));
+        if (view_aspect > video_aspect) {
+            draw_w = std::max(1, static_cast<int>(std::lround(vh * video_aspect)));
+        } else {
+            draw_h = std::max(1, static_cast<int>(std::lround(vw / video_aspect)));
+        }
     }
     const int draw_x = vx + (vw - draw_w) / 2;
     const int draw_y = vy + (vh - draw_h) / 2;
 
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(vx, vy, vw, vh);
     glViewport(draw_x, draw_y, draw_w, draw_h);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
@@ -1390,12 +1636,16 @@ void V2HostWindow::renderBlitTexture(
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, tex_id);
     glUniform1i(glGetUniformLocation(gl_blit_program_, "uTex"), 0);
+    glUniform2f(glGetUniformLocation(gl_blit_program_, "uDrawSize"), static_cast<float>(draw_w), static_cast<float>(draw_h));
+    glUniform1i(glGetUniformLocation(gl_blit_program_, "uSafeArea"), safe_area ? 1 : 0);
+    glUniform1i(glGetUniformLocation(gl_blit_program_, "uRuleOfThirds"), rule_of_thirds ? 1 : 0);
 
     glBindVertexArray(gl_vao_);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glBindVertexArray(0);
     glBindTexture(GL_TEXTURE_2D, 0);
     glUseProgram(0);
+    glDisable(GL_SCISSOR_TEST);
 }
 
 void V2HostWindow::renderOpenGlFrame() {
@@ -1412,11 +1662,12 @@ void V2HostWindow::renderOpenGlFrame() {
         std::chrono::duration<double>(now - start_time_).count()
     );
 
-    // Advance real video playback clock through TimeRemapper (honoring Stop-Frame holds)
+    // Advance real video playback clock through PlaybackClock + TimeRemapper (honoring Stop-Frame holds & J-K-L shuttle)
     std::shared_ptr<const media::DecodedVideoFrame> frame_to_draw;
     int64_t active_timeline_ms = 0;
     bool use_video = false;
     bool should_push_telemetry = false;
+    bool should_push_audio_levels = false;
     {
         std::lock_guard<std::mutex> lock(playback_mutex_);
         if (video_loaded_ && !force_test_pattern_) {
@@ -1425,28 +1676,51 @@ void V2HostWindow::renderOpenGlFrame() {
                 duration_ms_,
                 session_bridge_ ? static_cast<int64_t>(session_bridge_->sequenceDurationMs()) : int64_t{0}
             );
-            if (playing_.load() && video_decoder_.isOpen()) {
-                const double clamped_dt = std::clamp(dt_sec, 0.0, 0.1);
-                playhead_precise_ms_ += clamped_dt * 1000.0 * playback_rate_;
-                int64_t t_ms = static_cast<int64_t>(std::llround(playhead_precise_ms_));
 
-                if (loop_enabled_ && loop_out_ms_ > loop_in_ms_ && t_ms >= loop_out_ms_) {
+            // Feed monotonic hardware sample counter to Audio-Master PlaybackClock.
+            playback_clock_.syncFromAudioHardware(
+                audio_engine_.hardwareFramesPlayed(),
+                audio_engine_.outputSampleRate(),
+                audio_engine_.outputBufferLatencyMs(),
+                audio_engine_.isAudioClockActive() && !muted_ && !in_stop_frame_
+            );
+
+            if (playing_.load() && video_decoder_.isOpen()) {
+                if (!playback_clock_.isPlaying()) {
+                    playback_clock_.seek(playhead_ms_);
+                    playback_clock_.setRate(playback_rate_);
+                    playback_clock_.play();
+                }
+                int64_t t_ms = playback_clock_.currentTimelineMs();
+
+                if (playback_rate_ < 0.0 && t_ms <= 0) {
+                    t_ms = 0;
+                    playing_.store(false);
+                    shuttle_rate_ = 0.0;
+                    playback_clock_.pause();
+                    playback_clock_.seek(0);
+                    audio_engine_.pause();
+                    telemetry_dirty_ = true;
+                } else if (loop_enabled_ && loop_out_ms_ > loop_in_ms_ && t_ms >= loop_out_ms_) {
                     t_ms = loop_in_ms_;
-                    playhead_precise_ms_ = static_cast<double>(t_ms);
+                    playback_clock_.seek(t_ms);
                 } else if (eff_dur > 0 && t_ms >= eff_dur) {
                     if (loop_enabled_) {
                         t_ms = 0;
-                        playhead_precise_ms_ = 0.0;
+                        playback_clock_.seek(0);
                     } else {
                         t_ms = eff_dur;
-                        playhead_precise_ms_ = static_cast<double>(eff_dur);
                         playing_.store(false);
+                        shuttle_rate_ = 0.0;
+                        playback_clock_.pause();
+                        playback_clock_.seek(eff_dur);
                         audio_engine_.pause();
                         audio_paused_for_hold_ = false;
                         telemetry_dirty_ = true;
                     }
                 }
                 playhead_ms_ = t_ms;
+                playhead_precise_ms_ = static_cast<double>(t_ms);
 
                 const auto remap = session_bridge_
                     ? session_bridge_->mapTimelineToSource(t_ms)
@@ -1456,10 +1730,9 @@ void V2HostWindow::renderOpenGlFrame() {
                     0,
                     duration_ms_ > 0 ? duration_ms_ : remap.source_ms
                 );
+                playback_clock_.setInStopFrame(remap.is_frozen);
 
                 if (remap.is_frozen) {
-                    // Stop-Frame hold: timeline_ms advances, video freezes strictly at remap.source_ms,
-                    // and source video audio pauses cleanly with zero stutter.
                     in_stop_frame_ = true;
                     stop_frame_duration_ms_ = remap.freeze_duration_ms;
                     stop_frame_remaining_ms_ = std::max<int64_t>(
@@ -1472,9 +1745,9 @@ void V2HostWindow::renderOpenGlFrame() {
                         telemetry_dirty_ = true;
                     }
                     if (!current_frame_ || last_decoded_source_ms_ != target_src_ms) {
-                        const auto res = video_decoder_.seekToTimeMs(target_src_ms);
-                        if (res.ok() && res.value()) {
-                            current_frame_ = res.value();
+                        video_decoder_.requestAsyncSeekToTimeMs(target_src_ms);
+                        if (auto f = video_decoder_.getFrameForScrub(target_src_ms)) {
+                            current_frame_ = std::move(f);
                             current_frame_index_ = current_frame_->frame_index;
                             last_decoded_source_ms_ = target_src_ms;
                         }
@@ -1486,23 +1759,36 @@ void V2HostWindow::renderOpenGlFrame() {
                         stop_frame_remaining_ms_ = 0;
                         telemetry_dirty_ = true;
                     }
-                    if (audio_paused_for_hold_ && playing_.load()) {
+                    if (audio_paused_for_hold_ && playing_.load() && playback_rate_ > 0.0 && playback_rate_ <= 2.0) {
                         audio_engine_.seekToTimeMs(target_src_ms);
                         audio_engine_.play();
                         audio_paused_for_hold_ = false;
                     }
-                    const int64_t est_frame = static_cast<int64_t>(
-                        std::floor((static_cast<double>(target_src_ms) * media_fps_) / 1000.0)
-                    );
-                    if (!current_frame_ || est_frame != current_frame_index_) {
-                        const auto res = video_decoder_.seekToTimeMs(target_src_ms);
-                        if (res.ok() && res.value()) {
-                            current_frame_ = res.value();
-                            current_frame_index_ = current_frame_->frame_index;
-                            last_decoded_source_ms_ = target_src_ms;
-                            video_decoder_.requestPrefetchFrom(current_frame_index_ + 1);
+
+                    // For negative shuttle on long-GOP H.264, throttle decode requests cleanly
+                    // (>= 100 ms steps at <= -2x) so 2015 CPUs never stall.
+                    const int64_t min_step_ms = (playback_rate_ <= -2.0) ? 100 : 1;
+                    const bool should_request =
+                        !current_frame_ ||
+                        std::abs(target_src_ms - last_decoded_source_ms_) >= min_step_ms;
+
+                    if (should_request) {
+                        if (active_decode_task_) {
+                            (void)active_decode_task_->tryDrop();
                         }
+                        active_decode_task_ = std::make_shared<media::DecodeTaskState>();
+                        video_decoder_.requestAsyncSeekToTimeMs(target_src_ms, active_decode_task_);
+                        last_decoded_source_ms_ = target_src_ms;
                     }
+                    if (auto f = video_decoder_.getFrameForScrub(target_src_ms)) {
+                        current_frame_ = std::move(f);
+                        current_frame_index_ = current_frame_->frame_index;
+                    }
+                }
+            } else if (scrubbing_ && video_decoder_.isOpen()) {
+                if (auto f = video_decoder_.getFrameForScrub(playhead_ms_)) {
+                    current_frame_ = std::move(f);
+                    current_frame_index_ = current_frame_->frame_index;
                 }
             }
             active_timeline_ms = playhead_ms_;
@@ -1516,6 +1802,14 @@ void V2HostWindow::renderOpenGlFrame() {
             should_push_telemetry = true;
             telemetry_dirty_ = false;
             last_telemetry_time_ = now;
+        }
+
+        const auto since_vu_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            now - last_audio_levels_time_
+        ).count();
+        if (since_vu_ms >= 33) {
+            should_push_audio_levels = true;
+            last_audio_levels_time_ = now;
         }
     }
 
@@ -1595,7 +1889,7 @@ void V2HostWindow::renderOpenGlFrame() {
                     glViewport(0, 0, pw, ph);
                     glClearColor(0.03f, 0.04f, 0.05f, 1.0f);
                     glClear(GL_COLOR_BUFFER_BIT);
-                    renderBlitTexture(compositor_.outputTextureId(), vin.width, vin.height, 0, 0, pw, ph);
+                    renderBlitTexture(compositor_.outputTextureId(), vin.width, vin.height, 0, 0, pw, ph, false);
                     SwapBuffers(presenter_dc_);
                     wglMakeCurrent(gl_dc_, gl_rc_);
                 }
@@ -1621,6 +1915,24 @@ void V2HostWindow::renderOpenGlFrame() {
     if (webview_ && should_push_telemetry) {
         emitPlayheadTelemetry();
     }
+    if (webview_ && should_push_audio_levels) {
+        emitAudioLevelsTelemetry();
+    }
+}
+
+void V2HostWindow::emitAudioLevelsTelemetry() {
+    if (!webview_ || shut_down_) return;
+    const auto lv = audio_engine_.stereoLevels();
+    const nlohmann::json payload = {
+        {"leftRmsDb", lv.left_rms_db},
+        {"rightRmsDb", lv.right_rms_db},
+        {"leftPeakDb", lv.left_peak_db},
+        {"rightPeakDb", lv.right_peak_db},
+        {"clipLeft", lv.clip_left},
+        {"clipRight", lv.clip_right}
+    };
+    const std::string json = bridge::RpcDispatcher::makePushEventJson("telemetry.audioLevels", payload);
+    enqueueJsonToUiThreadSafe(json);
 }
 
 void V2HostWindow::emitPlayheadTelemetry() {
@@ -1638,6 +1950,14 @@ void V2HostWindow::emitPlayheadTelemetry() {
             duration_ms_,
             session_bridge_ ? static_cast<int64_t>(session_bridge_->sequenceDurationMs()) : int64_t{0}
         );
+        const auto pool_stats = decoder_pool_.stats();
+        const size_t active_decoders =
+            (video_loaded_ && video_decoder_.isOpen() ? size_t{1} : size_t{0}) +
+            pool_stats.active_video_decoders +
+            pool_stats.active_audio_decoders;
+        const uint64_t dropped =
+            video_decoder_.droppedFrameCount() + pool_stats.dropped_frames;
+
         payload = {
             {"timeMs", t_ms},
             {"durationMs", eff_dur},
@@ -1645,6 +1965,10 @@ void V2HostWindow::emitPlayheadTelemetry() {
             {"fps", smoothed_fps_},
             {"mediaFps", media_fps_},
             {"rate", playback_rate_},
+            {"shuttleRate", playing_.load() ? playback_rate_ : 0.0},
+            {"clockSource", media::clockSourceToString(playback_clock_.clockSource())},
+            {"activeDecoders", active_decoders},
+            {"droppedFrames", dropped},
             {"frameIndex", current_frame_index_},
             {"volume", volume_},
             {"muted", muted_},

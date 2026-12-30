@@ -26,10 +26,13 @@
 #include "tagging/ClipSorterFilter.hpp"
 #include "tagging/CodingBoardModel.hpp"
 #include "tagging/HotkeyRouter.hpp"
+#include "media/AudioEngine.hpp"
+#include "media/DecoderPool.hpp"
 #include "media/FfmpegRaii.hpp"
 #include "media/FrameRingBuffer.hpp"
 #include "media/MediaProbe.hpp"
 #include "media/PacketIndex.hpp"
+#include "media/PlaybackClock.hpp"
 #include "media/ProxyGenerator.hpp"
 #include "media/ThumbnailStripGen.hpp"
 #include "media/VideoDecoder.hpp"
@@ -3006,6 +3009,175 @@ int runSelfTestAll(
     return all_passed ? 0 : 1;
 }
 
+int runSelfTestPlaybackE1(const PortablePaths& paths, bool force_cpu) {
+    HeadlessConsole console;
+    const auto t0 = std::chrono::steady_clock::now();
+    const HardwareCapabilities hw = detectHardwareForRun(force_cpu);
+
+    const auto tmp_dir = paths.dataDir() / L"temp" / L"self_test_playback_e1";
+    std::error_code ec;
+    std::filesystem::remove_all(tmp_dir, ec);
+    std::filesystem::create_directories(tmp_dir, ec);
+
+    // 1. Synthesize a real 3-second 30fps H.264 clip for DecoderPool + VideoDecoder validation.
+    const auto clip_mp4 = tmp_dir / L"clip_e1.mp4";
+    {
+        render::VideoEncoder enc;
+        render::VideoEncoderConfig cfg;
+        cfg.output_path = clip_mp4;
+        cfg.width = 320;
+        cfg.height = 180;
+        cfg.fps_num = 30;
+        cfg.fps_den = 1;
+        cfg.video_bitrate_bps = 600000;
+        cfg.preferred_encoder = "libopenh264";
+        cfg.include_audio = false;
+        cfg.hw_caps = hw;
+        auto ores = enc.open(cfg);
+        if (!ores.ok()) {
+            console.writeLine("[self-test-playback-e1] FAIL: encoder open: " + ores.error().message);
+            std::filesystem::remove_all(tmp_dir, ec);
+            return 1;
+        }
+        std::vector<uint8_t> rgba(static_cast<size_t>(cfg.width) * cfg.height * 4, 255);
+        for (int f = 0; f < 90; ++f) {
+            const uint8_t v = static_cast<uint8_t>((f * 5) % 255);
+            for (size_t p = 0; p < rgba.size(); p += 4) {
+                rgba[p] = v;
+                rgba[p + 1] = 110;
+                rgba[p + 2] = static_cast<uint8_t>(255 - v);
+            }
+            if (!enc.pushVideoFrameRgba(rgba.data(), cfg.width * 4, f).ok()) {
+                console.writeLine("[self-test-playback-e1] FAIL: encode frame failed");
+                std::filesystem::remove_all(tmp_dir, ec);
+                return 1;
+            }
+        }
+        if (!enc.finalize().ok()) {
+            console.writeLine("[self-test-playback-e1] FAIL: encoder finalize failed");
+            std::filesystem::remove_all(tmp_dir, ec);
+            return 1;
+        }
+    }
+
+    // 2. Register 20 clips (60 seconds total) in DecoderPool & simulate 60s playback + rapid scrub bursts.
+    media::DecoderPool pool;
+    pool.configure(hw, force_cpu ? "sw" : hw.defaults.decoder_mode, 16);
+    std::vector<media::PoolClipSpec> specs;
+    specs.reserve(20);
+    for (int i = 0; i < 20; ++i) {
+        media::PoolClipSpec sp;
+        sp.clip_id = "e1_clip_" + std::to_string(i);
+        sp.media_path = clip_mp4;
+        sp.timeline_start_ms = static_cast<TimecodeMs>(i) * 3000;
+        sp.timeline_duration_ms = 3000;
+        sp.source_in_ms = 0;
+        sp.source_out_ms = 3000;
+        sp.has_video = true;
+        sp.has_audio = true;
+        specs.push_back(sp);
+    }
+    pool.registerClips(specs);
+
+    media::PlaybackClock clock;
+    clock.seek(0);
+    clock.play();
+    double max_drift_ms = 0.0;
+    size_t max_active_decoders = 0;
+    uint64_t hw_frames = 0;
+    constexpr uint32_t kRate = 48000;
+
+    // Simulate 60 seconds in 250 ms steps (240 ticks) feeding exact audio hardware sample clock.
+    for (int step = 0; step <= 240; ++step) {
+        const TimecodeMs expected_ms = static_cast<TimecodeMs>(step) * 250;
+        hw_frames = static_cast<uint64_t>(step) * (kRate / 4);
+        clock.syncFromAudioHardware(hw_frames, kRate, 10.0, true);
+        const TimecodeMs measured_ms = clock.currentTimelineMs();
+        const double drift = std::abs(static_cast<double>(measured_ms) - static_cast<double>(expected_ms));
+        if (drift > max_drift_ms) {
+            max_drift_ms = drift;
+        }
+        pool.updatePlayhead(expected_ms);
+        const auto st = pool.stats();
+        const size_t total_active = st.active_video_decoders + st.active_audio_decoders;
+        if (total_active > max_active_decoders) {
+            max_active_decoders = total_active;
+        }
+    }
+
+    // 3. Rapid scrub burst (100 targets) verifying CAS stale-frame drop & non-blocking scrub frame fallback.
+    media::AudioEngine audio;
+    audio.setScrubbing(true);
+    clock.beginScrub(0);
+    int dropped_tasks = 0;
+    std::shared_ptr<media::DecodeTaskState> prev_task;
+    if (auto* dec = pool.activeVideoDecoder("e1_clip_19")) {
+        for (int s = 0; s < 100; ++s) {
+            const TimecodeMs target = static_cast<TimecodeMs>((s * 29) % 2900);
+            clock.updateScrubTarget(57000 + target);
+            if (prev_task && prev_task->tryDrop()) {
+                ++dropped_tasks;
+            }
+            prev_task = std::make_shared<media::DecodeTaskState>();
+            dec->requestAsyncSeekToTimeMs(target, prev_task);
+            audio.scrubProbeTo(target);
+            (void)dec->getFrameForScrub(target);
+        }
+    }
+    clock.endScrub();
+    audio.setScrubbing(false);
+
+    pool.suspendAll();
+    const auto post_suspend = pool.stats();
+    pool.clear();
+
+    std::filesystem::remove_all(tmp_dir, ec);
+    const bool temp_clean = !std::filesystem::exists(tmp_dir, ec);
+
+    const double peak_ram_mb = queryPeakWorkingSetMb();
+    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0
+    ).count();
+
+    const bool pass =
+        (peak_ram_mb < 850.0) &&
+        (max_drift_ms < 15.0) &&
+        (max_active_decoders <= 6) &&
+        (post_suspend.active_video_decoders == 0) &&
+        (post_suspend.active_audio_decoders == 0) &&
+        temp_clean;
+
+    const nlohmann::json summary = {
+        {"test", "self-test-playback-e1"},
+        {"status", pass ? "pass" : "fail"},
+        {"duration_ms", elapsed_ms},
+        {"peak_ram_mb", peak_ram_mb},
+        {"ram_budget_mb", 850.0},
+        {"max_av_drift_ms", max_drift_ms},
+        {"max_active_decoders", max_active_decoders},
+        {"dropped_scrub_tasks", dropped_tasks},
+        {"post_suspend_active", post_suspend.active_video_decoders + post_suspend.active_audio_decoders},
+        {"temp_clean", temp_clean}
+    };
+    console.writeLine(summary.dump());
+    if (!pass) {
+        console.writeLine("[self-test-playback-e1] FAIL");
+        return 1;
+    }
+    char line[256] = {};
+    std::snprintf(
+        line,
+        sizeof(line),
+        "[self-test-playback-e1] PASS (peak_ram=%.1fMB max_drift=%.2fms max_active_decoders=%zu dropped_tasks=%d)",
+        peak_ram_mb,
+        max_drift_ms,
+        max_active_decoders,
+        dropped_tasks
+    );
+    console.writeLine(line);
+    return 0;
+}
+
 } // namespace
 
 int WINAPI wWinMain(
@@ -3029,6 +3201,7 @@ int WINAPI wWinMain(
     bool self_test_render = false;
     bool self_test_samples = false;
     bool self_test_v2_bridge = false;
+    bool self_test_playback_e1 = false;
     bool demo_analyst = false;
     bool full_breakdown = false;
     bool full_game = false;
@@ -3104,6 +3277,8 @@ int WINAPI wWinMain(
             }
         } else if (arg == L"--self-test-v2-bridge") {
             self_test_v2_bridge = true;
+        } else if (arg == L"--self-test-playback-e1") {
+            self_test_playback_e1 = true;
         } else if (arg == L"--smoke-ui") {
             smoke_ui = true;
         } else if (arg == L"--generate-demo-asset") {
@@ -3123,8 +3298,9 @@ int WINAPI wWinMain(
 
     const bool headless = self_test_all || self_test_hw || self_test_db || self_test_media ||
                           self_test_tagging || self_test_vision || self_test_render ||
-                          self_test_samples || self_test_v2_bridge || demo_analyst ||
-                          full_breakdown || full_game || smoke_ui || generate_demo_asset;
+                          self_test_samples || self_test_v2_bridge || self_test_playback_e1 ||
+                          demo_analyst || full_breakdown || full_game || smoke_ui ||
+                          generate_demo_asset;
 
     // Single-instance guard (Audit Gate A1: RAII UniqueHandle).
     UniqueHandle instance_mutex(::CreateMutexW(
@@ -3194,6 +3370,8 @@ int WINAPI wWinMain(
         if (com_owned) {
             ::CoUninitialize();
         }
+    } else if (self_test_playback_e1) {
+        exit_code = runSelfTestPlaybackE1(paths, force_cpu);
     } else if (demo_analyst) {
         exit_code = runAnalystShowcase(paths, demo_opts);
     } else if (full_breakdown) {

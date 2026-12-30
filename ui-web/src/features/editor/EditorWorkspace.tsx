@@ -4,6 +4,7 @@ import {
   type BrandingStatePayload,
   type EditorToolId,
   type FrameScenePayload,
+  type MonitorZoomMode,
   type PitchModeId,
   type SceneDimmingState,
   type TimelineSequencePayload,
@@ -19,6 +20,7 @@ import type {
   ToastKind,
 } from "../../stores/appStore";
 import { ProTimeline } from "../timeline/ProTimeline";
+import { AudioVuMeter } from "./AudioVuMeter";
 import { CanvasHud } from "./CanvasHud";
 import { DrawingRail } from "./DrawingRail";
 import { EditorInspector } from "./EditorInspector";
@@ -110,6 +112,10 @@ export interface EditorWorkspaceProps {
   onSetEditDomain: (domain: EditDomain) => void;
   acquireAirspaceLock: (id: string) => void;
   releaseAirspaceLock: (id: string) => void;
+  inMs?: number | null;
+  outMs?: number | null;
+  onSetInMs?: (ms: number) => void;
+  onSetOutMs?: (ms: number) => void;
   stageRef: React.RefObject<HTMLDivElement | null>;
   onPushToast: (message: string, kind?: ToastKind) => void;
 }
@@ -123,6 +129,10 @@ export default function EditorWorkspace({
   onSetEditDomain,
   acquireAirspaceLock,
   releaseAirspaceLock,
+  inMs,
+  outMs,
+  onSetInMs,
+  onSetOutMs,
   stageRef,
   onPushToast,
 }: EditorWorkspaceProps) {
@@ -133,6 +143,9 @@ export default function EditorWorkspace({
   const [activeTool, setActiveTool] = useState<EditorToolId>("select");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [calibratingManual, setCalibratingManual] = useState(false);
+  const [monitorZoom, setMonitorZoom] = useState<MonitorZoomMode>("fit");
+  const [safeAreaEnabled, setSafeAreaEnabled] = useState(false);
+  const [ruleOfThirdsEnabled, setRuleOfThirdsEnabled] = useState(false);
   const [reanchoringObjectId, setReanchoringObjectId] = useState<string | null>(
     null
   );
@@ -519,6 +532,17 @@ export default function EditorWorkspace({
           calibratingManual={calibratingManual}
           turfKeyEnabled={scene.turfKeying.enabled}
           dimmingEnabled={scene.dimming.enabled}
+          videoWidth={scene.videoWidth}
+          videoHeight={scene.videoHeight}
+          monitorZoom={monitorZoom}
+          safeAreaEnabled={safeAreaEnabled}
+          ruleOfThirdsEnabled={ruleOfThirdsEnabled}
+          onChangeMonitorView={(next) => {
+            setMonitorZoom(next.zoomMode);
+            setSafeAreaEnabled(next.safeArea);
+            setRuleOfThirdsEnabled(next.ruleOfThirds);
+            void rpcBridge.invoke("viewport.setMonitorView", next).catch(() => {});
+          }}
           viewportMode={viewportMode}
           activeTool={activeTool}
           onSubmitDockedTextCallout={(text) => {
@@ -586,15 +610,16 @@ export default function EditorWorkspace({
           />
         )}
 
-        <main
-          ref={stageWrapRef}
-          className="relative flex min-h-0 flex-1 flex-col bg-transparent"
-        >
-          <div
-            ref={stageRef}
-            className="min-h-0 w-full flex-1 bg-transparent"
-            data-tour="viewport-stage"
-          />
+        <div className="flex min-h-0 flex-1 bg-transparent">
+          <main
+            ref={stageWrapRef}
+            className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-transparent"
+          >
+            <div
+              ref={stageRef}
+              className="min-h-0 w-full flex-1 bg-transparent"
+              data-tour="viewport-stage"
+            />
 
           <CanvasHud
             viewportMode={viewportMode}
@@ -669,13 +694,21 @@ export default function EditorWorkspace({
             />
           )}
 
-          <TransportBar
-            viewportMode={viewportMode}
-            hardwareTier={hardwareTier}
-            stageContainerRef={stageWrapRef}
-            playheadMsRef={playheadMsRef}
-          />
-        </main>
+            <TransportBar
+              viewportMode={viewportMode}
+              hardwareTier={hardwareTier}
+              stageContainerRef={stageWrapRef}
+              playheadMsRef={playheadMsRef}
+              inMs={inMs}
+              outMs={outMs}
+              onSetInMs={onSetInMs}
+              onSetOutMs={onSetOutMs}
+            />
+          </main>
+
+          {/* Slim 28px Stereo VU Meter strictly outside gl_hwnd_ cutout */}
+          <AudioVuMeter resolvedTheme={resolvedTheme} />
+        </div>
 
         {/* 7-Track Pro NLE Timeline with Waveforms, Speed Ramps, Zoom Keyframes, Transitions, & VO */}
         <ProTimeline

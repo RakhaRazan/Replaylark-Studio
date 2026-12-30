@@ -1301,5 +1301,21 @@
     "short_editor": "视频编辑",
     "short_tactics": "2D战术板",
     "short_report": "PDF报告"
+  },
+  "playback_e1": {
+    "shuttle_tip": "J-K-L Shuttle Speed",
+    "set_in_tip": "Set In Point (I)",
+    "set_out_tip": "Set Out Point (O)"
+  },
+  "monitor_e1": {
+    "vu_meter": "Stereo Audio VU Meter",
+    "clip_reset": "Audio Clip Indicator (Click to reset)",
+    "resolution_badge": "Video Aspect Ratio & Resolution",
+    "zoom_label": "Monitor Zoom",
+    "zoom_fit": "适配",
+    "safe_area": "安全框",
+    "safe_area_tip": "Toggle Broadcast Safe Area (90% Action / 80% Title)",
+    "grid": "3x3",
+    "grid_tip": "Toggle Rule-of-Thirds Grid"
   }
 }

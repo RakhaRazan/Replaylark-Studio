@@ -9,6 +9,8 @@ import { useI18n } from "../i18n/useI18n";
 import { formatTimecodeFrames } from "../utils/timecode";
 
 const PLAYBACK_RATES = [0.25, 0.5, 1, 1.5, 2] as const;
+const FORWARD_SHUTTLE_STEPS = [1, 2, 4] as const;
+const REVERSE_SHUTTLE_STEPS = [-1, -2, -4] as const;
 
 export interface TransportBarProps {
   viewportMode: ViewportCompositionMode;
@@ -17,6 +19,11 @@ export interface TransportBarProps {
   stageContainerRef?: React.RefObject<HTMLDivElement | null>;
   /** Optional imperative ref updated at 60Hz with current playhead ms (0 React re-renders) */
   playheadMsRef?: React.MutableRefObject<number>;
+  /** Optional In/Out range persisted in store (ready for E2 timeline range bar) */
+  inMs?: number | null;
+  outMs?: number | null;
+  onSetInMs?: (ms: number) => void;
+  onSetOutMs?: (ms: number) => void;
 }
 
 export function TransportBar({
@@ -24,6 +31,10 @@ export function TransportBar({
   hardwareTier,
   stageContainerRef,
   playheadMsRef,
+  inMs,
+  outMs,
+  onSetInMs,
+  onSetOutMs,
 }: TransportBarProps) {
   const { t } = useI18n();
   const isChildHwnd = viewportMode === "child_hwnd_fallback";
@@ -39,6 +50,7 @@ export function TransportBar({
 
   // Imperative 60Hz DOM refs (ZERO React re-renders during playback!)
   const timecodeRef = useRef<HTMLSpanElement | null>(null);
+  const shuttleBadgeRef = useRef<HTMLSpanElement | null>(null);
   const scrubberTrackRef = useRef<HTMLDivElement | null>(null);
   const scrubberFillRef = useRef<HTMLDivElement | null>(null);
   const scrubberThumbRef = useRef<HTMLDivElement | null>(null);
@@ -47,8 +59,21 @@ export function TransportBar({
   const durationMsRef = useRef(0);
   const mediaFpsRef = useRef(30);
   const playingRef = useRef(false);
+  const shuttleRateRef = useRef(0);
   const draggingRef = useRef(false);
   const hideTimerRef = useRef<number | null>(null);
+
+  const updateShuttleBadgeDom = useCallback((shuttleRate: number) => {
+    shuttleRateRef.current = shuttleRate;
+    const el = shuttleBadgeRef.current;
+    if (!el) return;
+    if (Math.abs(shuttleRate) > 0.01 && Math.abs(shuttleRate - 1) > 0.01) {
+      el.style.display = "inline-flex";
+      el.textContent = `${shuttleRate > 0 ? "" : ""}${shuttleRate}x`;
+    } else {
+      el.style.display = "none";
+    }
+  }, []);
 
   const updateScrubberDom = useCallback((timeMs: number, durMs: number, fps: number) => {
     const pct = durMs > 0 ? Math.max(0, Math.min(100, (timeMs / durMs) * 100)) : 0;
@@ -107,13 +132,19 @@ export function TransportBar({
           updateScrubberDom(tMs, dMs, mFps);
         }
 
+        if (typeof ev.shuttleRate === "number") {
+          updateShuttleBadgeDom(ev.shuttleRate);
+        } else if (!ev.playing) {
+          updateShuttleBadgeDom(0);
+        }
+
         if (ev.playing !== playingRef.current) {
           playingRef.current = Boolean(ev.playing);
           setPlaying(Boolean(ev.playing));
         }
       }
     );
-  }, [updateScrubberDom]);
+  }, [updateScrubberDom, updateShuttleBadgeDom]);
 
   // Auto-hide after 2.6s of pointer stillness in DirectComposition mode during playback
   const prefersReducedMotion =
@@ -150,8 +181,13 @@ export function TransportBar({
     };
   }, [scheduleAutoHide, stageContainerRef, isChildHwnd]);
 
-  // Global Space / Left / Right / J / L shortcuts when focus is outside text inputs
+  // Global Space / Left / Right / J-K-L Shuttle / I / O shortcuts when focus is outside text inputs
   useEffect(() => {
+    const applyShuttle = (nextRate: number) => {
+      updateShuttleBadgeDom(nextRate);
+      void rpcBridge.invoke("playback.setShuttle", { rate: nextRate }).catch(() => {});
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (
@@ -175,29 +211,66 @@ export function TransportBar({
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
         void rpcBridge.invoke("playback.stepFrame", { delta: 1 }).catch(() => {});
+      } else if (lower === "k") {
+        e.preventDefault();
+        applyShuttle(0);
       } else if (lower === "j") {
         e.preventDefault();
-        void rpcBridge.invoke("playback.jump", { deltaMs: -5000 }).catch(() => {});
+        if (e.shiftKey) {
+          applyShuttle(-0.5);
+        } else {
+          const cur = shuttleRateRef.current;
+          if (cur > 0) {
+            applyShuttle(0);
+          } else {
+            const idx = REVERSE_SHUTTLE_STEPS.findIndex((s) => Math.abs(s - cur) < 0.05);
+            const next =
+              idx < 0
+                ? REVERSE_SHUTTLE_STEPS[0]
+                : REVERSE_SHUTTLE_STEPS[Math.min(REVERSE_SHUTTLE_STEPS.length - 1, idx + 1)];
+            applyShuttle(next);
+          }
+        }
       } else if (lower === "l") {
         e.preventDefault();
-        void rpcBridge.invoke("playback.jump", { deltaMs: 5000 }).catch(() => {});
+        if (e.shiftKey) {
+          applyShuttle(0.5);
+        } else {
+          const cur = shuttleRateRef.current;
+          if (cur < 0) {
+            applyShuttle(0);
+          } else {
+            const idx = FORWARD_SHUTTLE_STEPS.findIndex((s) => Math.abs(s - cur) < 0.05);
+            const next =
+              idx < 0
+                ? FORWARD_SHUTTLE_STEPS[0]
+                : FORWARD_SHUTTLE_STEPS[Math.min(FORWARD_SHUTTLE_STEPS.length - 1, idx + 1)];
+            applyShuttle(next);
+          }
+        }
+      } else if (lower === "i" && onSetInMs && playheadMsRef) {
+        e.preventDefault();
+        onSetInMs(playheadMsRef.current);
+      } else if (lower === "o" && onSetOutMs && playheadMsRef) {
+        e.preventDefault();
+        onSetOutMs(playheadMsRef.current);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [onSetInMs, onSetOutMs, playheadMsRef, updateShuttleBadgeDom]);
 
-  const seekFromClientX = useCallback(
-    (clientX: number, commit: boolean) => {
+  const scrubToClientX = useCallback(
+    (clientX: number, audioProbe: boolean) => {
       const track = scrubberTrackRef.current;
       if (!track || durationMsRef.current <= 0) return;
       const rect = track.getBoundingClientRect();
       const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
       const targetMs = Math.round(ratio * durationMsRef.current);
       updateScrubberDom(targetMs, durationMsRef.current, mediaFpsRef.current);
-      if (commit) {
-        void rpcBridge.invoke("playback.seek", { timeMs: targetMs }).catch(() => {});
-      }
+      void rpcBridge
+        .invoke("playback.scrubTo", { timeMs: targetMs, audioProbe })
+        .catch(() => {});
     },
     [updateScrubberDom]
   );
@@ -205,7 +278,8 @@ export function TransportBar({
   const handleScrubberPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
     draggingRef.current = true;
-    seekFromClientX(e.clientX, true);
+    void rpcBridge.invoke("playback.scrubStart").catch(() => {});
+    scrubToClientX(e.clientX, true);
   };
 
   const handleScrubberPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -219,7 +293,7 @@ export function TransportBar({
       hoverTooltipRef.current.style.opacity = "1";
     }
     if (draggingRef.current) {
-      seekFromClientX(e.clientX, true);
+      scrubToClientX(e.clientX, true);
     }
   };
 
@@ -231,7 +305,8 @@ export function TransportBar({
     } catch {
       // Ignore
     }
-    seekFromClientX(e.clientX, true);
+    scrubToClientX(e.clientX, false);
+    void rpcBridge.invoke("playback.scrubEnd").catch(() => {});
   };
 
   const handleScrubberPointerLeave = () => {
@@ -394,14 +469,54 @@ export function TransportBar({
           </button>
         </div>
 
-        {/* Crisp tabular-nums Timecode */}
-        <span
-          ref={timecodeRef}
-          className="font-mono text-xs font-semibold tabular-nums"
-          style={{ color: "var(--rl-text-primary)" }}
-        >
-          00:00.00 / 00:00.00
-        </span>
+        {/* Crisp tabular-nums Timecode + Imperative J-K-L Shuttle Speed Pill */}
+        <div className="flex items-center gap-1.5">
+          <span
+            ref={timecodeRef}
+            className="font-mono text-xs font-semibold tabular-nums"
+            style={{ color: "var(--rl-text-primary)" }}
+          >
+            00:00.00 / 00:00.00
+          </span>
+          <span
+            ref={shuttleBadgeRef}
+            style={{
+              display: "none",
+              backgroundColor: "var(--rl-accent)",
+              color: "#ffffff",
+            }}
+            className="items-center rounded-full px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums"
+            title={t("playback_e1.shuttle_tip")}
+          />
+          {onSetInMs && onSetOutMs && (
+            <div className="hidden items-center gap-0.5 sm:flex">
+              <button
+                type="button"
+                className={`rl-btn px-1.5 py-0.5 font-mono text-[10px] ${
+                  inMs !== null && inMs !== undefined ? "rl-btn-primary" : "rl-btn-ghost"
+                }`}
+                title={t("playback_e1.set_in_tip")}
+                onClick={() => {
+                  if (playheadMsRef) onSetInMs(playheadMsRef.current);
+                }}
+              >
+                I
+              </button>
+              <button
+                type="button"
+                className={`rl-btn px-1.5 py-0.5 font-mono text-[10px] ${
+                  outMs !== null && outMs !== undefined ? "rl-btn-primary" : "rl-btn-ghost"
+                }`}
+                title={t("playback_e1.set_out_tip")}
+                onClick={() => {
+                  if (playheadMsRef) onSetOutMs(playheadMsRef.current);
+                }}
+              >
+                O
+              </button>
+            </div>
+          )}
+        </div>
 
         {/* Speed, Loop, Volume */}
         <div className="flex items-center gap-1.5">

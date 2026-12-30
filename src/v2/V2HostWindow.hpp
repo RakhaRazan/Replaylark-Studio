@@ -5,6 +5,8 @@
 #include "core/HardwareCapabilities.hpp"
 #include "core/PortablePaths.hpp"
 #include "media/AudioEngine.hpp"
+#include "media/DecoderPool.hpp"
+#include "media/PlaybackClock.hpp"
 #include "media/ProxyGenerator.hpp"
 #include "media/VideoDecoder.hpp"
 #include "render/FrameCompositor.hpp"
@@ -131,13 +133,19 @@ private:
     void enqueueJsonToUiThreadSafe(const std::string& utf8_json);
     void drainUiPostQueue();
     void emitPlayheadTelemetry();
+    void emitAudioLevelsTelemetry();
 
-    // Real video playback & audio engine controls (Phase 3A)
+    // Real video playback & audio engine controls (Phase 3A + Phase E1)
     void loadVideoForPlayback(const std::filesystem::path& media_path);
     void unloadVideoForPlayback();
     void setPlaying(bool play);
     void togglePlayback();
     void seekPlaybackToMs(int64_t time_ms);
+    void scrubStartPlayback();
+    void scrubPlaybackToMs(int64_t time_ms, bool audio_probe);
+    void scrubEndPlayback();
+    void setShuttleRate(double rate);
+    void setMonitorView(const std::string& zoom_mode, bool safe_area, bool rule_of_thirds);
     void stepPlaybackFrames(int64_t delta);
     void jumpPlaybackMs(int64_t delta_ms);
     void setPlaybackRate(double rate);
@@ -146,7 +154,16 @@ private:
     nlohmann::json playbackStateJson() const;
     int64_t currentPlayheadMs() const;
     int64_t currentDurationMs() const;
-    void renderBlitTexture(unsigned int tex_id, int video_w, int video_h, int vx, int vy, int vw, int vh);
+    void renderBlitTexture(
+        unsigned int tex_id,
+        int video_w,
+        int video_h,
+        int vx,
+        int vy,
+        int vw,
+        int vh,
+        bool draw_monitor_overlays = true
+    );
 
     const PortablePaths& paths_;
     HardwareCapabilities hw_caps_;
@@ -178,11 +195,21 @@ private:
     FrameCompositor compositor_;
     bool compositor_ready_ = false;
 
-    // Native video decode + miniaudio playback + 720p Smart Proxy
+    // Native video decode + miniaudio playback + Audio-Master Clock + DecoderPool + 720p Smart Proxy
     media::VideoDecoder video_decoder_;
     media::AudioEngine audio_engine_;
+    media::PlaybackClock playback_clock_;
+    media::DecoderPool decoder_pool_;
     media::ProxyGenerator proxy_generator_;
     bool audio_initialized_ = false;
+    std::shared_ptr<media::DecodeTaskState> active_decode_task_;
+    bool scrubbing_ = false;
+    bool was_playing_before_scrub_ = false;
+    double shuttle_rate_ = 0.0;
+    std::string monitor_zoom_mode_ = "fit"; // "fit" | "50" | "100" | "200"
+    bool monitor_safe_area_ = false;
+    bool monitor_rule_of_thirds_ = false;
+    std::chrono::steady_clock::time_point last_audio_levels_time_;
 
     mutable std::mutex playback_mutex_;
     bool video_loaded_ = false;

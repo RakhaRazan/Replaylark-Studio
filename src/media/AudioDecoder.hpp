@@ -22,6 +22,7 @@ public:
     static constexpr int kOutputSampleRate = 48000;
     static constexpr int kOutputChannels = 2;
     static constexpr size_t kRingCapacityFrames = kOutputSampleRate * 2; // 2.0s bounded PCM buffer
+    static constexpr int64_t kMaxAllowedMismatchSamples = 200;
 
     AudioDecoder() = default;
     ~AudioDecoder();
@@ -33,12 +34,22 @@ public:
     Result<void> open(const std::filesystem::path& path);
     void close();
 
+    // Resource lifecycle for +-1000 ms Active-Window DecoderPool:
+    // suspend() stops & joins worker thread, frees AVCodecContext/AVFormatContext/SwrContext & PCM buffer.
+    void suspend();
+    Result<void> wakeup(TimecodeMs initial_seek_ms = 0);
+    bool isSuspended() const noexcept { return suspended_.load(std::memory_order_acquire); }
+
     bool isOpen() const noexcept { return is_open_.load(std::memory_order_acquire); }
     bool hasAudio() const noexcept { return has_audio_.load(std::memory_order_acquire); }
     bool isEof() const noexcept { return eof_.load(std::memory_order_acquire); }
 
     // Flushes the PCM buffer and seeks the audio stream to target_ms.
     void seekToTimeMs(TimecodeMs target_ms);
+
+    // Checks sample drift against expected_sample_pos; if |drift| > kMaxAllowedMismatchSamples,
+    // skips or zero-pads cleanly to resynchronize. Returns true if a correction occurred.
+    bool checkAndCorrectSampleDrift(int64_t expected_sample_pos);
 
     // Non-blocking read for the audio callback thread.
     // Reads up to max_frames stereo float frames (2 floats per frame).
@@ -53,6 +64,7 @@ private:
     void pushFrames(const float* interleaved, size_t frame_count, TimecodeMs first_frame_time_ms);
     void clearRingLocked();
 
+    std::filesystem::path media_path_;
     AvFormatPtr format_ctx_;
     AvCodecCtxPtr codec_ctx_;
     SwrCtxPtr swr_ctx_;
@@ -77,6 +89,7 @@ private:
     TimecodeMs pending_seek_ms_ = 0;
 
     std::atomic<bool> is_open_{false};
+    std::atomic<bool> suspended_{false};
     std::atomic<bool> has_audio_{false};
     std::atomic<bool> eof_{false};
 

@@ -108,9 +108,11 @@ add_library(ReplaylarkCoreLib STATIC
     src/media/PacketIndex.cpp
     src/media/HwAccelContext.cpp
     src/media/FrameRingBuffer.cpp
+    src/media/PlaybackClock.cpp
     src/media/VideoDecoder.cpp
     src/media/AudioDecoder.cpp
     src/media/AudioEngine.cpp
+    src/media/DecoderPool.cpp
     src/media/VoiceOverRecorder.cpp
     src/media/ProxyGenerator.cpp
     src/media/ThumbnailStripGen.cpp
@@ -566,7 +568,24 @@ add_test(
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 )
 
-set_tests_properties(test_coding_board_xml test_packet_index_vfr test_tagging_engine test_homography_accuracy test_telestration_scene test_time_remapper_stopframe test_board2d_and_report test_onnx_bytetrack test_i18n_parity test_hw_fallback_probe test_v2_broadcast_visuals test_v2_time_camera_audio PROPERTIES
+add_executable(test_e1_playback_engine
+    tests/test_e1_playback_engine.cpp
+)
+
+replaylark_apply_common_options(test_e1_playback_engine)
+
+target_link_libraries(test_e1_playback_engine PRIVATE
+    ReplaylarkCoreLib
+    GTest::gtest_main
+)
+
+add_test(
+    NAME test_e1_playback_engine
+    COMMAND test_e1_playback_engine
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+)
+
+set_tests_properties(test_coding_board_xml test_packet_index_vfr test_tagging_engine test_homography_accuracy test_telestration_scene test_time_remapper_stopframe test_board2d_and_report test_onnx_bytetrack test_i18n_parity test_hw_fallback_probe test_v2_broadcast_visuals test_v2_time_camera_audio test_e1_playback_engine PROPERTIES
     ENVIRONMENT "PATH=${CMAKE_SOURCE_DIR}/runtime;$ENV{PATH}"
 )
 

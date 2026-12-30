@@ -234,6 +234,10 @@ export function App() {
               onSetEditDomain={store.setLastEditDomain}
               acquireAirspaceLock={store.acquireAirspaceLock}
               releaseAirspaceLock={store.releaseAirspaceLock}
+              inMs={store.inOutRange.inMs}
+              outMs={store.inOutRange.outMs}
+              onSetInMs={store.setInPoint}
+              onSetOutMs={store.setOutPoint}
               stageRef={stageRef}
               onPushToast={store.pushToast}
             />

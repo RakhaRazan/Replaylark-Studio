@@ -1301,5 +1301,21 @@
     "short_editor": "Video Editor",
     "short_tactics": "Tactics 2D",
     "short_report": "PDF Report"
+  },
+  "playback_e1": {
+    "shuttle_tip": "J-K-L Shuttle Speed",
+    "set_in_tip": "Set In Point (I)",
+    "set_out_tip": "Set Out Point (O)"
+  },
+  "monitor_e1": {
+    "vu_meter": "Stereo Audio VU Meter",
+    "clip_reset": "Audio Clip Indicator (Click to reset)",
+    "resolution_badge": "Video Aspect Ratio & Resolution",
+    "zoom_label": "Monitor Zoom",
+    "zoom_fit": "Fit",
+    "safe_area": "Safe",
+    "safe_area_tip": "Toggle Broadcast Safe Area (90% Action / 80% Title)",
+    "grid": "3x3",
+    "grid_tip": "Toggle Rule-of-Thirds Grid"
   }
 }

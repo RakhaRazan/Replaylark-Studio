@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type {
   EditorToolId,
+  MonitorZoomMode,
   PitchModeId,
   ViewportCompositionMode,
 } from "../../bridge/rpc";
@@ -12,6 +13,16 @@ export interface PitchModeHeaderProps {
   calibratingManual: boolean;
   turfKeyEnabled: boolean;
   dimmingEnabled: boolean;
+  videoWidth?: number;
+  videoHeight?: number;
+  monitorZoom?: MonitorZoomMode;
+  safeAreaEnabled?: boolean;
+  ruleOfThirdsEnabled?: boolean;
+  onChangeMonitorView?: (next: {
+    zoomMode: MonitorZoomMode;
+    safeArea: boolean;
+    ruleOfThirds: boolean;
+  }) => void;
   viewportMode?: ViewportCompositionMode;
   activeTool?: EditorToolId;
   onSubmitDockedTextCallout?: (text: string) => void;
@@ -30,6 +41,12 @@ export function PitchModeHeader({
   calibratingManual,
   turfKeyEnabled,
   dimmingEnabled,
+  videoWidth = 1280,
+  videoHeight = 720,
+  monitorZoom = "fit",
+  safeAreaEnabled = false,
+  ruleOfThirdsEnabled = false,
+  onChangeMonitorView,
   viewportMode,
   activeTool,
   onSubmitDockedTextCallout,
@@ -46,6 +63,11 @@ export function PitchModeHeader({
   const showDockedTextInput =
     viewportMode === "child_hwnd_fallback" && activeTool === "text_callout";
 
+  const aspectBadge =
+    videoWidth > 0 && videoHeight > 0
+      ? `${Math.abs(videoWidth / videoHeight - 16 / 9) < 0.05 ? "16:9" : `${videoWidth}x${videoHeight}`} - ${videoHeight}p`
+      : "16:9 - 720p";
+
   const modes: Array<{ id: PitchModeId; label: string }> = [
     { id: "2d", label: t("pitch_mode.mode_2d") },
     { id: "3d_pitch", label: t("pitch_mode.mode_3d") },
@@ -54,7 +76,7 @@ export function PitchModeHeader({
 
   return (
     <div
-      className="rl-surface flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3 py-1.5 text-xs"
+      className="rl-surface flex shrink-0 flex-nowrap items-center justify-between gap-2 overflow-x-auto border-b px-3 py-1.5 text-xs"
       style={{ borderColor: "var(--rl-border-subtle)" }}
     >
       {/* Segmented 2D / 3D Pitch / 3D Tracked */}
@@ -129,8 +151,77 @@ export function PitchModeHeader({
         </div>
       )}
 
-      {/* Quick Turf Keying & Scene Dimming toggles */}
-      <div className="flex items-center gap-1.5">
+      {/* Compact Monitor Controls (Zoom, Aspect Badge, Safe-Area, Rule-of-Thirds) + Turf/Dimming */}
+      <div className="flex shrink-0 items-center gap-1.5">
+        {onChangeMonitorView && (
+          <>
+            <span
+              className="hidden rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums xl:inline-block"
+              style={{
+                backgroundColor: "var(--rl-bg-elevated)",
+                color: "var(--rl-text-secondary)",
+              }}
+              title={t("monitor_e1.resolution_badge")}
+            >
+              {aspectBadge}
+            </span>
+            <select
+              value={monitorZoom}
+              aria-label={t("monitor_e1.zoom_label")}
+              title={t("monitor_e1.zoom_label")}
+              onChange={(e) =>
+                onChangeMonitorView({
+                  zoomMode: e.target.value as MonitorZoomMode,
+                  safeArea: safeAreaEnabled,
+                  ruleOfThirds: ruleOfThirdsEnabled,
+                })
+              }
+              className="rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold outline-none"
+              style={{
+                backgroundColor: "var(--rl-bg-elevated)",
+                borderColor: "var(--rl-border-subtle)",
+                color: "var(--rl-text-primary)",
+              }}
+            >
+              <option value="fit">{t("monitor_e1.zoom_fit")}</option>
+              <option value="50">50%</option>
+              <option value="100">100%</option>
+              <option value="200">200%</option>
+            </select>
+            <button
+              type="button"
+              onClick={() =>
+                onChangeMonitorView({
+                  zoomMode: monitorZoom,
+                  safeArea: !safeAreaEnabled,
+                  ruleOfThirds: ruleOfThirdsEnabled,
+                })
+              }
+              title={t("monitor_e1.safe_area_tip")}
+              className={`rl-btn px-1.5 py-0.5 text-[10px] ${
+                safeAreaEnabled ? "rl-btn-primary" : ""
+              }`}
+            >
+              {t("monitor_e1.safe_area")}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onChangeMonitorView({
+                  zoomMode: monitorZoom,
+                  safeArea: safeAreaEnabled,
+                  ruleOfThirds: !ruleOfThirdsEnabled,
+                })
+              }
+              title={t("monitor_e1.grid_tip")}
+              className={`rl-btn px-1.5 py-0.5 text-[10px] ${
+                ruleOfThirdsEnabled ? "rl-btn-primary" : ""
+              }`}
+            >
+              {t("monitor_e1.grid")}
+            </button>
+          </>
+        )}
         <button
           type="button"
           onClick={onToggleTurfKey}
