@@ -1,0 +1,150 @@
+#pragma once
+
+#include "bridge/RpcDispatcher.hpp"
+#include "core/HardwareCapabilities.hpp"
+#include "core/PortablePaths.hpp"
+
+#include <Windows.h>
+#include <d3d11.h>
+#include <dcomp.h>
+#include <wrl/client.h>
+#include <WebView2.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <mutex>
+#include <string>
+
+namespace replaylark::v2 {
+
+enum class CompositionMode {
+    DirectComposition,
+    ChildHwndFallback
+};
+
+inline const char* compositionModeToString(CompositionMode mode) noexcept {
+    switch (mode) {
+        case CompositionMode::DirectComposition: return "direct_composition";
+        case CompositionMode::ChildHwndFallback: return "child_hwnd_fallback";
+    }
+    return "child_hwnd_fallback";
+}
+
+struct V2HostConfig {
+    bool force_child_hwnd = false;
+    bool force_cpu = false;
+    int initial_width = 1360;
+    int initial_height = 840;
+    std::wstring window_title = L"Replaylark v2.0 - Bridge PoC";
+};
+
+struct ViewportRect {
+    int x = 0;
+    int y = 44;
+    int width = 1280;
+    int height = 720;
+    double dpr = 1.0;
+};
+
+class V2HostWindow {
+public:
+    V2HostWindow(
+        const PortablePaths& paths,
+        const HardwareCapabilities& hw_caps,
+        const V2HostConfig& config
+    );
+    ~V2HostWindow();
+
+    V2HostWindow(const V2HostWindow&) = delete;
+    V2HostWindow& operator=(const V2HostWindow&) = delete;
+
+    // Checks whether Evergreen Edge WebView2 Runtime is installed; returns version UTF-8 or empty string.
+    static std::string detectWebView2Version();
+
+    // Selects DirectComposition vs Child-HWND 2015 fallback based on tier and CLI flags.
+    static CompositionMode selectCompositionMode(
+        const HardwareCapabilities& hw_caps,
+        const V2HostConfig& config
+    ) noexcept;
+
+    // Registers the core Phase 0 RPC methods on the given dispatcher (also used by headless self-test).
+    void registerPhase0RpcMethods(bridge::RpcDispatcher& dispatcher);
+
+    // Creates Win32 host window, OpenGL 3.3 viewport, and WebView2 controller.
+    bool create(HINSTANCE instance);
+
+    // Runs Win32 message loop until WM_QUIT.
+    int runMessageLoop();
+
+    // Explicit deterministic teardown (GL context -> WebView2 Close -> DComp -> HWND).
+    void shutdown() noexcept;
+
+    CompositionMode compositionMode() const noexcept { return composition_mode_; }
+    const std::string& webView2Version() const noexcept { return webview2_version_; }
+
+private:
+    static LRESULT CALLBACK hostWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
+    static LRESULT CALLBACK glChildWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
+
+    LRESULT handleMessage(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
+    void handleForwardedShortcut(WPARAM vk);
+
+    bool initOpenGlSurface();
+    void shutdownOpenGlSurface() noexcept;
+    void renderOpenGlFrame();
+    void syncGlViewportBounds();
+
+    bool initDirectComposition();
+    bool initWebView2();
+    void onWebView2EnvironmentCreated(HRESULT hr, ICoreWebView2Environment* env);
+    void onWebView2ControllerCreated(HRESULT hr, ICoreWebView2Controller* controller);
+    void onWebView2CompositionControllerCreated(HRESULT hr, ICoreWebView2CompositionController* comp_controller);
+    void finalizeWebView2Setup();
+    void resizeWebView2ToClient();
+    void postJsonToUi(const std::string& utf8_json);
+    void emitPlayheadTelemetry();
+
+    std::filesystem::path resolveUiDistDir() const;
+
+    const PortablePaths& paths_;
+    HardwareCapabilities hw_caps_;
+    V2HostConfig config_;
+    CompositionMode composition_mode_ = CompositionMode::DirectComposition;
+    std::string webview2_version_;
+
+    bridge::RpcDispatcher dispatcher_;
+
+    HINSTANCE instance_ = nullptr;
+    HWND host_hwnd_ = nullptr;
+    HWND gl_hwnd_ = nullptr;
+    HDC gl_dc_ = nullptr;
+    HGLRC gl_rc_ = nullptr;
+    unsigned int gl_program_ = 0;
+    unsigned int gl_vao_ = 0;
+    bool gl_ready_ = false;
+    bool shut_down_ = false;
+
+    Microsoft::WRL::ComPtr<ID3D11Device> d3d11_device_;
+    Microsoft::WRL::ComPtr<IDCompositionDevice> dcomp_device_;
+    Microsoft::WRL::ComPtr<IDCompositionTarget> dcomp_target_;
+    Microsoft::WRL::ComPtr<IDCompositionVisual> dcomp_root_visual_;
+
+    Microsoft::WRL::ComPtr<ICoreWebView2Environment> webview_env_;
+    Microsoft::WRL::ComPtr<ICoreWebView2Controller> webview_controller_;
+    Microsoft::WRL::ComPtr<ICoreWebView2CompositionController> webview_comp_controller_;
+    Microsoft::WRL::ComPtr<ICoreWebView2> webview_;
+
+    mutable std::mutex state_mutex_;
+    ViewportRect viewport_rect_;
+    std::atomic<int> pattern_mode_{0}; // 0 = animated_pitch, 1 = demo_bars
+    std::atomic<bool> playing_{true};
+
+    std::chrono::steady_clock::time_point start_time_;
+    std::chrono::steady_clock::time_point last_frame_time_;
+    double smoothed_fps_ = 60.0;
+    uint64_t frame_counter_ = 0;
+};
+
+} // namespace replaylark::v2

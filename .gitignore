@@ -7,6 +7,8 @@ build/
 vcpkg_installed/
 runtime/
 release/
+ui-web/node_modules/
+ui-web/dist/
 
 # Local model weights, sample videos, user data, and logs
 models/*.onnx

@@ -1,0 +1,130 @@
+@import "tailwindcss";
+
+/*
+ * Replaylark v2.0 Semantic Design Tokens
+ * - Dark: Sumi Graphite (#0F1012)
+ * - Light: Daylight Paper (#F7F7F5)
+ * - Brand Accent: Indigo / Lark (#5B4CE6 / #331D8A + #F8B4CB highlight)
+ * - Tier-0 / 2015 PC Guardrail: [data-reduced-effects="true"] disables backdrop-filter
+ */
+
+:root,
+[data-theme="dark"] {
+  --rl-bg-canvas: #0f1012;
+  --rl-bg-surface: #17191e;
+  --rl-bg-elevated: #20232b;
+  --rl-bg-glass: rgba(20, 22, 28, 0.72);
+  --rl-bg-glass-solid: #17191e;
+  --rl-border-subtle: rgba(255, 255, 255, 0.1);
+  --rl-border-strong: rgba(255, 255, 255, 0.2);
+  --rl-text-primary: #f4f5f7;
+  --rl-text-secondary: #a1a7b5;
+  --rl-text-muted: #707786;
+
+  --rl-accent-indigo: #5b4ce6;
+  --rl-accent-indigo-deep: #331d8a;
+  --rl-accent-lark-pink: #f8b4cb;
+  --rl-status-ok: #34d399;
+  --rl-status-warn: #fbbf24;
+  --rl-status-err: #f87171;
+
+  --rl-blur-radius: 16px;
+}
+
+[data-theme="light"] {
+  --rl-bg-canvas: #f7f7f5;
+  --rl-bg-surface: #ffffff;
+  --rl-bg-elevated: #eeeeea;
+  --rl-bg-glass: rgba(247, 247, 245, 0.8);
+  --rl-bg-glass-solid: #ffffff;
+  --rl-border-subtle: rgba(15, 16, 18, 0.1);
+  --rl-border-strong: rgba(15, 16, 18, 0.22);
+  --rl-text-primary: #14161b;
+  --rl-text-secondary: #4b5160;
+  --rl-text-muted: #737a89;
+
+  --rl-accent-indigo: #5b4ce6;
+  --rl-accent-indigo-deep: #331d8a;
+  --rl-accent-lark-pink: #d9468f;
+  --rl-status-ok: #059669;
+  --rl-status-warn: #d97706;
+  --rl-status-err: #dc2626;
+
+  --rl-blur-radius: 14px;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  color: var(--rl-text-primary);
+  font-family: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+.rl-chrome-bar {
+  background-color: var(--rl-bg-surface);
+  border-color: var(--rl-border-subtle);
+}
+
+.rl-glass-pill {
+  background-color: var(--rl-bg-glass);
+  border: 1px solid var(--rl-border-subtle);
+  backdrop-filter: blur(var(--rl-blur-radius));
+  -webkit-backdrop-filter: blur(var(--rl-blur-radius));
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
+}
+
+/* 2015 PC Tier-0 solid fallback: zero blur cost */
+[data-reduced-effects="true"] .rl-glass-pill {
+  background-color: var(--rl-bg-glass-solid);
+  border-color: var(--rl-border-strong);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .rl-glass-pill {
+    background-color: var(--rl-bg-glass-solid);
+    border-color: var(--rl-border-strong);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
+.rl-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.375rem 0.75rem;
+  border-radius: 0.5rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  border: 1px solid var(--rl-border-subtle);
+  background-color: var(--rl-bg-elevated);
+  color: var(--rl-text-primary);
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.rl-btn:hover {
+  border-color: var(--rl-accent-indigo);
+}
+
+.rl-btn-primary {
+  background-color: var(--rl-accent-indigo);
+  border-color: var(--rl-accent-indigo);
+  color: #ffffff;
+}
+
+.rl-btn-primary:hover {
+  background-color: var(--rl-accent-indigo-deep);
+  border-color: var(--rl-accent-lark-pink);
+}

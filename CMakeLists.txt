@@ -497,3 +497,54 @@ add_test(
 set_tests_properties(test_coding_board_xml test_packet_index_vfr test_tagging_engine test_homography_accuracy test_telestration_scene test_time_remapper_stopframe test_board2d_and_report test_onnx_bytetrack test_i18n_parity test_hw_fallback_probe PROPERTIES
     ENVIRONMENT "PATH=${CMAKE_SOURCE_DIR}/runtime;$ENV{PATH}"
 )
+
+# ---------------------------------------------------------------------------
+# Target 3 (Opt-In v2.0 Parallel PoC): ReplaylarkV2 -> build/<preset>/ReplaylarkV2.exe
+# Leaves v1.2 (Replaylark + ReplaylarkCore) 100% untouched.
+# ---------------------------------------------------------------------------
+option(REPLAYLARK_BUILD_V2 "Build Replaylark v2.0 WebView2 + Zero-Copy OpenGL 3.3 PoC host" ON)
+
+if(REPLAYLARK_BUILD_V2)
+    FetchContent_Declare(
+        webview2_sdk
+        URL "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/1.0.4443.33"
+        DOWNLOAD_NAME "Microsoft.Web.WebView2.1.0.4443.33.zip"
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    )
+    FetchContent_MakeAvailable(webview2_sdk)
+
+    set(REPLAYLARK_WV2_INCLUDE_DIR "${webview2_sdk_SOURCE_DIR}/build/native/include")
+    set(REPLAYLARK_WV2_STATIC_LIB "${webview2_sdk_SOURCE_DIR}/build/native/x64/WebView2LoaderStatic.lib")
+
+    add_executable(ReplaylarkV2 WIN32
+        src/bridge/RpcDispatcher.cpp
+        src/v2/V2HostWindow.cpp
+        src/v2/main_v2.cpp
+        assets/app.rc
+    )
+
+    replaylark_apply_common_options(ReplaylarkV2)
+
+    target_include_directories(ReplaylarkV2 SYSTEM PRIVATE
+        "${REPLAYLARK_WV2_INCLUDE_DIR}"
+    )
+
+    target_link_libraries(ReplaylarkV2 PRIVATE
+        ReplaylarkCoreLib
+        glad::glad
+        "${REPLAYLARK_WV2_STATIC_LIB}"
+        dcomp
+        d3d11
+        opengl32
+        version
+        shlwapi
+    )
+
+    add_custom_command(TARGET ReplaylarkV2 POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${REPLAYLARK_ORT_DLL}"
+            "${REPLAYLARK_DML_DLL}"
+            "$<TARGET_FILE_DIR:ReplaylarkV2>"
+        COMMENT "Copying ONNX Runtime and DirectML DLLs next to ReplaylarkV2"
+    )
+endif()
