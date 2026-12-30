@@ -976,5 +976,37 @@
     "calibrated": "Calibrado",
     "recalibrate_tip": "Campo calibrado. Clique para recalibrar.",
     "manual_progress": "Clique nos cantos do campo"
+  },
+  "start_screen": {
+    "headline": "Estudio de Analise Tatica de Video",
+    "subtitle": "Marque lances, projete graficos 3D sob os jogadores e exporte relatorios offline.",
+    "drop_title": "Solte um video de partida (.mp4, .mkv, .mov) aqui ou clique para procurar",
+    "drop_hint": "Voce tambem pode soltar um arquivo project.db para retomar imediatamente.",
+    "try_demo": "Testar Demo 3D Interativa",
+    "try_demo_tip": "Abre um clipe 3D calibrado com recorte de gramado, marcacoes e tour guiado.",
+    "import_video": "Importar Video...",
+    "open_project": "Abrir Projeto Existente...",
+    "recent_projects": "Projetos Recentes",
+    "no_recent": "Nenhum projeto recente. Importe um video ou inicie a demo 3D acima.",
+    "date_today": "Hoje",
+    "date_yesterday": "Ontem",
+    "date_days_ago_suffix": "d atras",
+    "date_months_ago_suffix": "m atras",
+    "continue_workspace": "Ir para Area Vazia",
+    "demo_loaded_toast": "Demo 3D interativa pronta (Gramado ATIVO)"
+  },
+  "guided_tour": {
+    "title": "Tour Guiado",
+    "show_me": "Mostrar",
+    "step1": "Abrir video ou testar a demo 3D",
+    "step2": "Marcar ou selecionar um lance",
+    "step3": "Desenhar um grafico 3D no gramado",
+    "step4": "Adicionar quadro parado na linha do tempo",
+    "step5": "Exportar clipe ou relatorio PDF",
+    "spot_step1": "Comece pela Demo 3D",
+    "spot_step2": "Clique em um botao para marcar",
+    "spot_step3": "Escolha uma ferramenta e desenhe",
+    "spot_step4": "Adicione um quadro parado aqui",
+    "spot_step5": "Abra Relatorio ou Exporte"
   }
 }

@@ -2,12 +2,28 @@
 
 #include "core/Types.hpp"
 
+#include <array>
 #include <filesystem>
 #include <map>
 #include <string>
 #include <vector>
 
 namespace replaylark {
+
+struct GuidedTourSettings {
+    bool visible = true;
+    bool collapsed = false;
+    bool dismissed = false;
+    std::array<bool, 5> steps_done = {false, false, false, false, false};
+
+    int completedCount() const noexcept {
+        int c = 0;
+        for (bool b : steps_done) {
+            if (b) ++c;
+        }
+        return c;
+    }
+};
 
 struct StudioSettings {
     std::string schema_version = "1.0.0";
@@ -19,6 +35,8 @@ struct StudioSettings {
     bool single_instance = true;
     std::string last_project_rel;
     std::vector<std::string> recent_projects; // Max 10 project directory paths (UTF-8)
+    bool show_start_screen = true;
+    GuidedTourSettings guided_tour;
 
     // 02 Appearance & Accents
     std::string theme = "dark";
@@ -79,6 +97,7 @@ public:
     void resetToDefaults();
     void validate();
     void addRecentProject(const std::string& project_dir_utf8);
+    void removeRecentProject(const std::string& project_dir_utf8);
 
     static bool isSupportedLanguage(const std::string& code) noexcept;
 

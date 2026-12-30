@@ -209,6 +209,7 @@ set_target_properties(Replaylark PROPERTIES
 add_executable(ReplaylarkCore WIN32
     src/main.cpp
     src/core/AnalystShowcase.cpp
+    src/core/DemoAssetGenerator.cpp
     src/core/SamplesSelfTest.cpp
     src/render/GlContextManager.cpp
     src/render/ShaderLibrary.cpp
@@ -222,6 +223,8 @@ add_executable(ReplaylarkCore WIN32
     src/ui/StudioSettingsModal.cpp
     src/ui/QuickStartModal.cpp
     src/ui/CommandPaletteModal.cpp
+    src/ui/StartScreenPanel.cpp
+    src/ui/GuidedTourOverlay.cpp
     src/ui/ViewportCanvas.cpp
     src/ui/CodingBoardPanel.cpp
     src/ui/ClipListPanel.cpp

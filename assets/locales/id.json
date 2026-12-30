@@ -976,5 +976,37 @@
     "calibrated": "Terkalibrasi",
     "recalibrate_tip": "Lapangan sudah terkalibrasi. Klik untuk menyesuaikan ulang.",
     "manual_progress": "Klik sudut lapangan yang cocok"
+  },
+  "start_screen": {
+    "headline": "Studio Analisis Video Taktis",
+    "subtitle": "Tandai momen pertandingan, proyeksikan grafis lapangan 3D di bawah pemain, dan ekspor laporan offline.",
+    "drop_title": "Letakkan video pertandingan (.mp4, .mkv, .mov) di sini atau klik untuk memilih",
+    "drop_hint": "Anda juga bisa menjatuhkan file project.db untuk langsung melanjutkan proyek.",
+    "try_demo": "Coba Demo 3D Interaktif",
+    "try_demo_tip": "Membuka klip lapangan 3D terkalibrasi lengkap dengan turf keying, contoh klip, dan tur panduan.",
+    "import_video": "Impor Video Pertandingan...",
+    "open_project": "Buka Proyek yang Ada...",
+    "recent_projects": "Proyek Terbaru",
+    "no_recent": "Belum ada proyek terbaru. Impor video atau coba demo 3D interaktif di atas.",
+    "date_today": "Hari ini",
+    "date_yesterday": "Kemarin",
+    "date_days_ago_suffix": "h lalu",
+    "date_months_ago_suffix": "bln lalu",
+    "continue_workspace": "Lanjut ke Ruang Kerja Kosong",
+    "demo_loaded_toast": "Demo 3D interaktif siap (Turf Keying AKTIF)"
+  },
+  "guided_tour": {
+    "title": "Tur Panduan",
+    "show_me": "Tunjukkan",
+    "step1": "Buka video atau coba demo 3D",
+    "step2": "Tandai atau pilih momen pertandingan",
+    "step3": "Gambar grafis 3D di atas rumput",
+    "step4": "Tambahkan Stop-Frame di linimasa",
+    "step5": "Ekspor klip video atau laporan PDF",
+    "spot_step1": "Mulai dengan Demo 3D",
+    "spot_step2": "Klik tombol tag untuk menandai momen",
+    "spot_step3": "Pilih alat gambar lalu seret di lapangan",
+    "spot_step4": "Tambahkan Stop-Frame di linimasa ini",
+    "spot_step5": "Buka Laporan atau Ekspor saat siap"
   }
 }

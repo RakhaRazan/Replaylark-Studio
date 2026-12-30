@@ -143,6 +143,17 @@ void SettingsManager::addRecentProject(const std::string& project_dir_utf8) {
     settings_.last_project_rel = project_dir_utf8;
 }
 
+void SettingsManager::removeRecentProject(const std::string& project_dir_utf8) {
+    if (project_dir_utf8.empty()) {
+        return;
+    }
+    auto& list = settings_.recent_projects;
+    list.erase(std::remove(list.begin(), list.end(), project_dir_utf8), list.end());
+    if (settings_.last_project_rel == project_dir_utf8) {
+        settings_.last_project_rel = list.empty() ? std::string{} : list.front();
+    }
+}
+
 Result<void> SettingsManager::load(const std::filesystem::path& path) {
     resetToDefaults();
 
@@ -183,6 +194,7 @@ Result<void> SettingsManager::load(const std::filesystem::path& path) {
         settings_.unit_system = readOr<std::string>(g, "unit_system", settings_.unit_system);
         settings_.single_instance = readOr<bool>(g, "single_instance", settings_.single_instance);
         settings_.last_project_rel = readOr<std::string>(g, "last_project_rel", settings_.last_project_rel);
+        settings_.show_start_screen = readOr<bool>(g, "show_start_screen", settings_.show_start_screen);
         if (g.contains("recent_projects") && g["recent_projects"].is_array()) {
             settings_.recent_projects.clear();
             for (const auto& item : g["recent_projects"]) {
@@ -247,6 +259,21 @@ Result<void> SettingsManager::load(const std::filesystem::path& path) {
         }
     }
 
+    if (root.contains("guided_tour") && root["guided_tour"].is_object()) {
+        const auto& gt = root["guided_tour"];
+        settings_.guided_tour.visible = readOr<bool>(gt, "visible", settings_.guided_tour.visible);
+        settings_.guided_tour.collapsed = readOr<bool>(gt, "collapsed", settings_.guided_tour.collapsed);
+        settings_.guided_tour.dismissed = readOr<bool>(gt, "dismissed", settings_.guided_tour.dismissed);
+        if (gt.contains("steps_done") && gt["steps_done"].is_array()) {
+            const auto& arr = gt["steps_done"];
+            for (size_t i = 0; i < settings_.guided_tour.steps_done.size() && i < arr.size(); ++i) {
+                if (arr[i].is_boolean()) {
+                    settings_.guided_tour.steps_done[i] = arr[i].get<bool>();
+                }
+            }
+        }
+    }
+
     if (root.contains("window") && root["window"].is_object()) {
         const auto& w = root["window"];
         settings_.window.x = readOr<int>(w, "x", settings_.window.x);
@@ -282,7 +309,20 @@ Result<void> SettingsManager::save(const std::filesystem::path& path) const {
             {"unit_system", s.unit_system},
             {"single_instance", s.single_instance},
             {"last_project_rel", s.last_project_rel},
+            {"show_start_screen", s.show_start_screen},
             {"recent_projects", s.recent_projects}
+        }},
+        {"guided_tour", {
+            {"visible", s.guided_tour.visible},
+            {"collapsed", s.guided_tour.collapsed},
+            {"dismissed", s.guided_tour.dismissed},
+            {"steps_done", {
+                s.guided_tour.steps_done[0],
+                s.guided_tour.steps_done[1],
+                s.guided_tour.steps_done[2],
+                s.guided_tour.steps_done[3],
+                s.guided_tour.steps_done[4]
+            }}
         }},
         {"appearance", {
             {"theme", s.theme},

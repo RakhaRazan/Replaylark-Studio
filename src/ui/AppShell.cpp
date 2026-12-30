@@ -1,6 +1,7 @@
 #include "ui/AppShell.hpp"
 #include "ui/IconsLucide.hpp"
 #include "ui/QuickStartModal.hpp"
+#include "core/DemoAssetGenerator.hpp"
 #include "timeline/TimeRemapper.hpp"
 #include "timeline/TimelineOperations.hpp"
 #include "core/Logger.hpp"
@@ -29,8 +30,11 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
+#include <fstream>
+#include <sstream>
 
 namespace replaylark {
 
@@ -369,14 +373,11 @@ Result<void> AppShell::initialize(
     glfwSetWindowUserPointer(gl_ctx_.window(), this);
     glfwSetDropCallback(gl_ctx_.window(), &AppShell::onFilesDropped);
 
-    // Load Quick Start onboarding preference; show on first real GUI launch.
+    // Welcome Start Screen on real GUI launch when no project is open.
     g_hide_quick_start_pref = QuickStartModal::loadDismissedFlag(paths.settingsPath());
     g_workspace_hint_dismissed = {false, false, false, false};
-    if (!hidden_headless && !g_hide_quick_start_pref) {
-        g_quick_start_modal.open(false);
-    } else {
-        g_quick_start_modal.close();
-    }
+    g_quick_start_modal.close();
+    start_screen_active_ = !hidden_headless && s.show_start_screen;
 
     return Result<void>::success();
 }
@@ -388,7 +389,15 @@ void AppShell::onFilesDropped(GLFWwindow* window, int path_count, const char** p
     auto* self = static_cast<AppShell*>(glfwGetWindowUserPointer(window));
     if (self != nullptr) {
         const std::filesystem::path dropped = PortablePaths::utf8ToWide(paths[0]);
-        self->openVideoFile(dropped);
+        std::string ext = PortablePaths::wideToUtf8(dropped.extension().wstring());
+        for (char& ch : ext) {
+            ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        }
+        if (ext == ".db") {
+            (void)self->openExistingProjectDir(dropped.parent_path());
+        } else {
+            self->openVideoFile(dropped);
+        }
     }
 }
 
@@ -450,6 +459,9 @@ void AppShell::openVideoFile(const std::filesystem::path& path) {
     timeline_panel_.setPlayheadMs(0);
 
     clip_list_panel_.setActiveVideoSource(path, paths_->cacheDir());
+    start_screen_active_ = false;
+    tour_baseline_clip_count_ = clip_manager_ ? clip_manager_->clips().size() : 0;
+    markTourStepCompleted(0);
     showToast(
         i18n_->tr("toasts.video_loaded") + ": " + PortablePaths::wideToUtf8(path.filename().wstring()),
         ToastKind::Success
@@ -529,6 +541,11 @@ Result<void> AppShell::openExistingProjectDir(const std::filesystem::path& proje
     }
 
     active_tab_ = WorkspaceTab::Tagging;
+    start_screen_active_ = false;
+    tour_baseline_clip_count_ = clip_manager_ ? clip_manager_->clips().size() : 0;
+    if (viewport_.hasVideo()) {
+        markTourStepCompleted(0);
+    }
     showToast(
         i18n_->tr("toasts.project_opened") + ": " + PortablePaths::wideToUtf8(project_dir.filename().wstring()),
         ToastKind::Success
@@ -564,6 +581,8 @@ void AppShell::closeProject() {
     board2d_documents_.push_back(board2d::BoardDocument::createDefault());
     board2d_panel_.resetSelection();
     board2d_panel_.stopPlayback();
+    start_screen_active_ = true;
+    tour_baseline_clip_count_ = 0;
 }
 
 void AppShell::promptOpenVideoDialog() {
@@ -642,6 +661,7 @@ bool AppShell::renderOneFrame() {
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();
+    tour_targets_.beginFrame();
 
     // In Workspace 1 (Tagging), HotkeyRouter owns keyboard routing (including transport + undo/redo).
     pollAsyncProjectCreation();
@@ -672,32 +692,81 @@ bool AppShell::renderOneFrame() {
     const float work_y = top_chrome_h;
     const float work_h = std::max(100.0f, h - top_chrome_h - status_h);
 
-    switch (active_tab_) {
-        case WorkspaceTab::Tagging:
-            renderWorkspaceTagging(0.0f, work_y, w, work_h);
-            break;
-        case WorkspaceTab::VideoEditor:
-            renderWorkspaceEditor(0.0f, work_y, w, work_h);
-            break;
-        case WorkspaceTab::Board2D:
-            renderWorkspaceBoard2D(0.0f, work_y, w, work_h);
-            break;
-        case WorkspaceTab::PdfReport:
-            if (last_rendered_tab_ != WorkspaceTab::PdfReport) {
-                if (settings_mgr_ != nullptr && !settings_mgr_->settings().report_language.empty()) {
-                    pdf_report_panel_.setOutputLanguage(settings_mgr_->settings().report_language);
-                }
-                pdf_report_panel_.refreshFromProject(
-                    project_db_.isOpen() ? &project_db_ : nullptr,
-                    board2d_documents_,
-                    active_project_dir_,
-                    true
-                );
+    if (start_screen_active_ && !project_db_.isOpen() && !viewport_.hasVideo()) {
+        StartScreenCallbacks ss_cb;
+        ss_cb.on_try_interactive_demo = [this]() { launchInteractiveDemo(); };
+        ss_cb.on_import_video = [this]() { promptOpenVideoDialog(); };
+        ss_cb.on_open_project = [this]() { promptOpenProjectDialog(); };
+        ss_cb.on_open_recent_project = [this](const std::string& p) {
+            (void)openExistingProjectDir(PortablePaths::utf8ToWide(p));
+        };
+        ss_cb.on_remove_recent_project = [this](const std::string& p) {
+            if (settings_mgr_ != nullptr && paths_ != nullptr) {
+                settings_mgr_->removeRecentProject(p);
+                (void)settings_mgr_->save(paths_->settingsPath());
             }
-            renderWorkspaceReport(0.0f, work_y, w, work_h);
-            break;
+        };
+        ss_cb.on_continue_empty_workspace = [this]() {
+            start_screen_active_ = false;
+        };
+        start_screen_panel_.render(
+            0.0f,
+            work_y,
+            w,
+            work_h,
+            theme_,
+            *i18n_,
+            settings_mgr_ != nullptr ? settings_mgr_->settings().recent_projects : std::vector<std::string>{},
+            ss_cb,
+            &tour_targets_
+        );
+    } else {
+        switch (active_tab_) {
+            case WorkspaceTab::Tagging:
+                renderWorkspaceTagging(0.0f, work_y, w, work_h);
+                break;
+            case WorkspaceTab::VideoEditor:
+                renderWorkspaceEditor(0.0f, work_y, w, work_h);
+                break;
+            case WorkspaceTab::Board2D:
+                renderWorkspaceBoard2D(0.0f, work_y, w, work_h);
+                break;
+            case WorkspaceTab::PdfReport:
+                if (last_rendered_tab_ != WorkspaceTab::PdfReport) {
+                    if (settings_mgr_ != nullptr && !settings_mgr_->settings().report_language.empty()) {
+                        pdf_report_panel_.setOutputLanguage(settings_mgr_->settings().report_language);
+                    }
+                    pdf_report_panel_.refreshFromProject(
+                        project_db_.isOpen() ? &project_db_ : nullptr,
+                        board2d_documents_,
+                        active_project_dir_,
+                        true
+                    );
+                }
+                renderWorkspaceReport(0.0f, work_y, w, work_h);
+                break;
+        }
+        last_rendered_tab_ = active_tab_;
     }
-    last_rendered_tab_ = active_tab_;
+
+    // Auto-tick Guided Tour milestones
+    if (viewport_.hasVideo()) {
+        markTourStepCompleted(0);
+    }
+    if (clip_manager_ &&
+        (clip_manager_->clips().size() > tour_baseline_clip_count_ ||
+         !clip_manager_->selectedClipIds().empty())) {
+        markTourStepCompleted(1);
+    }
+    for (const auto& st : editor_sequence_.strips()) {
+        if (!st.stop_frames.empty()) {
+            markTourStepCompleted(3);
+            break;
+        }
+    }
+    if (render_export_dialog_.isOpen()) {
+        markTourStepCompleted(4);
+    }
 
     status_bar_.render(
         theme_,
@@ -782,6 +851,25 @@ bool AppShell::renderOneFrame() {
     } else {
         static const std::vector<CommandPaletteItem> kEmptyPaletteItems;
         command_palette_.render(theme_, *i18n_, kEmptyPaletteItems);
+    }
+    if (settings_mgr_ != nullptr) {
+        GuidedTourCallbacks gt_cb;
+        gt_cb.on_show_me = [this](int step_idx) { handleTourShowMe(step_idx); };
+        gt_cb.on_state_changed = [this]() {
+            if (settings_mgr_ != nullptr && paths_ != nullptr) {
+                (void)settings_mgr_->save(paths_->settingsPath());
+            }
+        };
+        guided_tour_.render(
+            w,
+            h,
+            status_h,
+            theme_,
+            *i18n_,
+            settings_mgr_->mutableSettings().guided_tour,
+            tour_targets_,
+            gt_cb
+        );
     }
     renderToastOverlay(w, h);
 
@@ -1001,6 +1089,10 @@ void AppShell::renderTopBar(float width) {
                 }
                 if (ImGui::Button(tab_texts[i].c_str(), ImVec2(tab_widths[i], seg_tab_h))) {
                     active_tab_ = static_cast<WorkspaceTab>(i);
+                    start_screen_active_ = false;
+                }
+                if (i == 3) {
+                    tour_targets_.registerTarget("export_btn", ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
                 }
                 if (active) {
                     const float ind_inset = 10.0f;
@@ -1291,7 +1383,15 @@ void AppShell::renderTopBar(float width) {
                 command_palette_.open();
             }
             if (ImGui::MenuItem((i18n_->tr("menus.help_quick_start") + "...").c_str())) {
-                g_quick_start_modal.open(g_hide_quick_start_pref);
+                if (settings_mgr_ != nullptr) {
+                    guided_tour_.reopen(settings_mgr_->mutableSettings().guided_tour);
+                    if (paths_ != nullptr) {
+                        (void)settings_mgr_->save(paths_->settingsPath());
+                    }
+                }
+                if (!project_db_.isOpen() && !viewport_.hasVideo()) {
+                    start_screen_active_ = true;
+                }
             }
             ImGui::Separator();
             if (ImGui::MenuItem((i18n_->tr("menus.help_shortcuts") + "...").c_str())) {
@@ -1347,6 +1447,9 @@ void AppShell::renderWorkspaceTagging(float x, float y, float w, float h) {
         if (show_coding_panel_) {
             ImGui::BeginChild("##CodingBoardPanel", ImVec2(left_w, inner_h), ImGuiChildFlags_Border);
             {
+                const ImVec2 wp = ImGui::GetWindowPos();
+                const ImVec2 ws = ImGui::GetWindowSize();
+                tour_targets_.registerTarget("coding_pad", wp, ImVec2(wp.x + ws.x, wp.y + ws.y));
                 const float hdr_y = ImGui::GetCursorPosY();
                 const float hdr_h = m.control_h_sm;
                 ImGui::PushFont(theme_.fontPanelTitle());
@@ -1575,6 +1678,9 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
         ImGui::BeginChild("##EditorToolRail", ImVec2(rail_w, top_h), ImGuiChildFlags_Border,
                           ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
         {
+            const ImVec2 wp = ImGui::GetWindowPos();
+            const ImVec2 ws = ImGui::GetWindowSize();
+            tour_targets_.registerTarget("draw_rail", wp, ImVec2(wp.x + ws.x, wp.y + ws.y));
             DrawingToolbarCallbacks tb_cb;
             tb_cb.on_mode_changed = [this](telestration::DrawMode m_new) {
                 draw_mode_idx_ = static_cast<int>(m_new);
@@ -1894,6 +2000,9 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
         // Bottom Interactive Multi-Track NLE Timeline (resizable 130..420 px)
         ImGui::BeginChild("##EditorTimeline", ImVec2(avail.x, timeline_height_), ImGuiChildFlags_Border);
         {
+            const ImVec2 wp = ImGui::GetWindowPos();
+            const ImVec2 ws = ImGui::GetWindowSize();
+            tour_targets_.registerTarget("stop_frame_btn", wp, ImVec2(wp.x + ws.x, wp.y + ws.y));
             TimelinePanelCallbacks tl_cb;
             tl_cb.on_playhead_changed = [this](TimecodeMs tl_ms) {
                 updateViewportForTimelinePlayhead(tl_ms);
@@ -3046,6 +3155,7 @@ void AppShell::createEditorPolyObjectCommand(
         std::make_unique<AddGraphicObjectCommand>(editor_scene_graph_, selected_editor_obj_id_, obj->toJson())
     );
     persistEditorScene();
+    markTourStepCompleted(2);
     showToast(
         i18n_->tr("toasts.graphic_added") + " (" + localizedObjectTypeName(type, *i18n_) + ")",
         ToastKind::Success,
@@ -3194,6 +3304,7 @@ void AppShell::createEditorObjectCommand(
         std::make_unique<AddGraphicObjectCommand>(editor_scene_graph_, selected_editor_obj_id_, obj->toJson())
     );
     persistEditorScene();
+    markTourStepCompleted(2);
     showToast(
         i18n_->tr("toasts.graphic_added") + " (" + localizedObjectTypeName(type, *i18n_) + ")",
         ToastKind::Success,
@@ -4499,7 +4610,15 @@ std::vector<CommandPaletteItem> AppShell::buildCommandPaletteItems() {
             settings_modal_.open();
         });
         addAct("act_quick_start", i18n_->tr("menus.help_quick_start"), icons::kFileText, "", true, [this]() {
-            g_quick_start_modal.open(g_hide_quick_start_pref);
+            if (settings_mgr_ != nullptr) {
+                guided_tour_.reopen(settings_mgr_->mutableSettings().guided_tour);
+                if (paths_ != nullptr) {
+                    (void)settings_mgr_->save(paths_->settingsPath());
+                }
+            }
+            if (!project_db_.isOpen() && !viewport_.hasVideo()) {
+                start_screen_active_ = true;
+            }
         });
     }
 
@@ -4534,6 +4653,240 @@ std::vector<CommandPaletteItem> AppShell::buildCommandPaletteItems() {
     }
 
     return items;
+}
+
+void AppShell::markTourStepCompleted(int step_index) {
+    if (settings_mgr_ == nullptr) {
+        return;
+    }
+    bool changed = false;
+    guided_tour_.markStepDone(settings_mgr_->mutableSettings().guided_tour, step_index, changed);
+    if (changed && paths_ != nullptr) {
+        (void)settings_mgr_->save(paths_->settingsPath());
+    }
+}
+
+void AppShell::handleTourShowMe(int step_index) {
+    if (i18n_ == nullptr) {
+        return;
+    }
+    switch (step_index) {
+        case 0:
+            if (!project_db_.isOpen() && !viewport_.hasVideo()) {
+                start_screen_active_ = true;
+            }
+            guided_tour_.triggerSpotlight("demo_btn", i18n_->tr("guided_tour.spot_step1"));
+            break;
+        case 1:
+            start_screen_active_ = false;
+            show_coding_panel_ = true;
+            active_tab_ = WorkspaceTab::Tagging;
+            guided_tour_.triggerSpotlight("coding_pad", i18n_->tr("guided_tour.spot_step2"));
+            break;
+        case 2:
+            start_screen_active_ = false;
+            active_tab_ = WorkspaceTab::VideoEditor;
+            guided_tour_.triggerSpotlight("draw_rail", i18n_->tr("guided_tour.spot_step3"));
+            break;
+        case 3:
+            start_screen_active_ = false;
+            active_tab_ = WorkspaceTab::VideoEditor;
+            guided_tour_.triggerSpotlight("stop_frame_btn", i18n_->tr("guided_tour.spot_step4"));
+            break;
+        case 4:
+            start_screen_active_ = false;
+            guided_tour_.triggerSpotlight("export_btn", i18n_->tr("guided_tour.spot_step5"));
+            break;
+        default:
+            break;
+    }
+}
+
+void AppShell::launchInteractiveDemo() {
+    if (paths_ == nullptr || hw_ == nullptr || settings_mgr_ == nullptr || i18n_ == nullptr) {
+        return;
+    }
+
+    const std::filesystem::path demo_dir = paths_->assetsDir() / L"demo";
+    const std::filesystem::path demo_mp4 = demo_dir / L"replaylark_demo_pitch.mp4";
+    const std::filesystem::path demo_preset = demo_dir / L"demo_preset.json";
+
+    std::error_code ec;
+    if (!std::filesystem::exists(demo_mp4, ec)) {
+        const auto gen_res = DemoAssetGenerator::generate(*paths_, *hw_);
+        if (!gen_res.ok()) {
+            showToast(gen_res.error().message, ToastKind::Error);
+            return;
+        }
+    }
+
+    closeProject();
+
+    const auto vp_res = viewport_.openVideo(demo_mp4, *hw_, settings_mgr_->settings(), paths_->cacheDir());
+    if (!vp_res.ok()) {
+        showToast(i18n_->tr("toasts.video_open_failed") + ": " + vp_res.error().message, ToastKind::Error);
+        return;
+    }
+    opened_video_path_ = demo_mp4;
+
+    // Create writable demo project inside <data_dir>/demo_session/ so read-only Program Files installs work 100%.
+    const std::filesystem::path demo_proj_parent = paths_->dataDir();
+    const std::filesystem::path demo_proj_dir = demo_proj_parent / L"demo_session";
+    std::filesystem::remove_all(demo_proj_dir, ec);
+    const std::filesystem::path boards_dir = paths_->assetsDir() / L"templates" / L"coding_boards";
+    const auto sess_res = ProjectSession::createMatchProject(
+        project_db_,
+        demo_proj_parent,
+        "demo_session",
+        demo_mp4,
+        boards_dir,
+        "Pro_Tactical.json"
+    );
+    if (sess_res.ok() && sess_res.value().primary_media.has_value()) {
+        const auto& sess = sess_res.value();
+        active_project_dir_ = sess.project_dir;
+        active_project_media_id_ = sess.primary_media->id;
+        if (!sess.coding_board.buttons().empty()) {
+            coding_board_ = sess.coding_board;
+            coding_board_.setColumns(2);
+        }
+        if (clip_manager_) {
+            (void)clip_manager_->loadFromDatabase(active_project_media_id_, viewport_.durationMs());
+        }
+    }
+
+    // Load exact 3D homography, HSV turf keying params, 4 sample clips, and starter 3D scene from demo_preset.json.
+    editor_scene_graph_ = telestration::SceneGraph();
+    editor_scene_graph_.scene().id = "editor_scene_default";
+    editor_scene_graph_.scene().media_id = active_project_media_id_;
+    editor_scene_graph_.scene().mode = telestration::DrawMode::Hybrid3D;
+    draw_mode_idx_ = static_cast<int>(telestration::DrawMode::Hybrid3D);
+    editor_scene_graph_.scene().turf_key_enabled = true;
+    editor_pitch_model_ = vision::PitchModel::createFifa105x68();
+    calib_points_.clear();
+    has_editor_homography_ = false;
+
+    std::ifstream ifs(demo_preset, std::ios::binary);
+    if (ifs.is_open()) {
+        try {
+            std::ostringstream ss;
+            ss << ifs.rdbuf();
+            const nlohmann::json preset = nlohmann::json::parse(ss.str());
+
+            if (preset.contains("calib_points") && preset["calib_points"].is_array()) {
+                for (const auto& pt : preset["calib_points"]) {
+                    if (pt.contains("image_px") && pt.contains("pitch_m") &&
+                        pt["image_px"].is_array() && pt["image_px"].size() == 2 &&
+                        pt["pitch_m"].is_array() && pt["pitch_m"].size() == 2) {
+                        calib_points_.push_back(vision::PointCorrespondence{
+                            Vec2{pt["image_px"][0].get<float>(), pt["image_px"][1].get<float>()},
+                            Vec2{pt["pitch_m"][0].get<float>(), pt["pitch_m"][1].get<float>()}
+                        });
+                    }
+                }
+                recomputeEditorHomography();
+            }
+
+            if (preset.contains("turf_params") && preset["turf_params"].is_object()) {
+                const auto& tp = preset["turf_params"];
+                auto& dst = editor_scene_graph_.scene().turf_params;
+                dst.h_min = tp.value("hue_min", 40.0f);
+                dst.h_max = tp.value("hue_max", 74.0f);
+                dst.s_min = tp.value("sat_min", 0.25f) * 255.0f;
+                dst.v_min = tp.value("val_min", 0.18f) * 255.0f;
+                dst.feather = tp.value("softness", 0.08f);
+                dst.key_strength = 0.92f;
+            }
+
+            if (clip_manager_ && preset.contains("sample_clips") && preset["sample_clips"].is_array()) {
+                std::vector<TaggedClip> sample_clips;
+                int c_idx = 1;
+                for (const auto& cj : preset["sample_clips"]) {
+                    TaggedClip c;
+                    c.id = "demo_clip_" + std::to_string(c_idx++);
+                    c.media_id = active_project_media_id_;
+                    c.label = cj.value("label", "Clip");
+                    c.group_name = cj.value("group_name", "Attack");
+                    c.player_label = cj.value("player_label", "");
+                    c.notes = cj.value("notes", "");
+                    c.color_hex = cj.value("color_hex", "#5B4CE6");
+                    c.in_ms = cj.value("in_ms", int64_t{0});
+                    c.out_ms = cj.value("out_ms", int64_t{3500});
+                    sample_clips.push_back(std::move(c));
+                }
+                if (!sample_clips.empty()) {
+                    (void)clip_manager_->importClipsBatch(std::move(sample_clips));
+                }
+            }
+
+            if (preset.contains("starter_scene") && preset["starter_scene"].is_object()) {
+                const auto& sc = preset["starter_scene"];
+                if (sc.contains("spotlight_pitch_m") && sc["spotlight_pitch_m"].size() == 2) {
+                    auto sp = std::make_unique<telestration::SpotlightObject>();
+                    sp->id = "gobj_demo_spot";
+                    sp->center = Vec2{sc["spotlight_pitch_m"][0].get<float>(), sc["spotlight_pitch_m"][1].get<float>()};
+                    sp->style.primary_color = "#FACC15";
+                    sp->style.diameter_m = 3.2f;
+                    sp->start_offset_ms = 0;
+                    sp->duration_ms = 15000;
+                    sp->z_order = 0;
+                    editor_scene_graph_.addObject(std::move(sp));
+                }
+                if (sc.contains("ring_pitch_m") && sc["ring_pitch_m"].size() == 2) {
+                    auto rg = std::make_unique<telestration::PlayerRingObject>();
+                    rg->id = "gobj_demo_ring";
+                    rg->center = Vec2{sc["ring_pitch_m"][0].get<float>(), sc["ring_pitch_m"][1].get<float>()};
+                    rg->style.primary_color = "#38BDF8";
+                    rg->style.diameter_m = 2.8f;
+                    rg->start_offset_ms = 0;
+                    rg->duration_ms = 15000;
+                    rg->z_order = 1;
+                    editor_scene_graph_.addObject(std::move(rg));
+                }
+                if (sc.contains("arrow_start_m") && sc["arrow_start_m"].size() == 2 &&
+                    sc.contains("arrow_end_m") && sc["arrow_end_m"].size() == 2) {
+                    auto ar = std::make_unique<telestration::ArrowPathObject>();
+                    ar->id = "gobj_demo_arrow";
+                    ar->start_pt = Vec2{sc["arrow_start_m"][0].get<float>(), sc["arrow_start_m"][1].get<float>()};
+                    ar->end_pt = Vec2{sc["arrow_end_m"][0].get<float>(), sc["arrow_end_m"][1].get<float>()};
+                    if (sc.contains("arrow_ctrl_m") && sc["arrow_ctrl_m"].size() == 2) {
+                        ar->control_pt = Vec2{sc["arrow_ctrl_m"][0].get<float>(), sc["arrow_ctrl_m"][1].get<float>()};
+                    }
+                    ar->style.primary_color = "#FACC15";
+                    ar->style.dashed = true;
+                    ar->start_offset_ms = 0;
+                    ar->duration_ms = 15000;
+                    ar->z_order = 2;
+                    selected_editor_obj_id_ = ar->id;
+                    editor_scene_graph_.addObject(std::move(ar));
+                }
+            }
+        } catch (...) {
+        }
+    }
+
+    ensureFullVideoOnTrack0(
+        editor_sequence_,
+        editor_scene_graph_,
+        timeline_panel_,
+        viewport_,
+        active_project_media_id_,
+        project_db_.isOpen() ? &project_db_ : nullptr,
+        true
+    );
+    persistEditorScene();
+    viewport_.seekToTimeMs(6500);
+    timeline_panel_.setPlayheadMs(6500);
+    g_last_synced_vp_ms = 6500;
+    clip_list_panel_.setActiveVideoSource(demo_mp4, paths_->cacheDir());
+
+    start_screen_active_ = false;
+    active_tab_ = WorkspaceTab::VideoEditor;
+    tour_baseline_clip_count_ = clip_manager_ ? clip_manager_->clips().size() : 0;
+
+    guided_tour_.reopen(settings_mgr_->mutableSettings().guided_tour);
+    markTourStepCompleted(0);
+    showToast(i18n_->tr("start_screen.demo_loaded_toast"), ToastKind::Success);
 }
 
 } // namespace replaylark

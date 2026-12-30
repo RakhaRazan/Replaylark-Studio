@@ -73,7 +73,7 @@ foreach ($assetFile in @('app.ico', 'logo-icon.svg', 'logo-mark-dark.svg', 'logo
     Assert-PathExists $srcAsset "asset $assetFile"
     Copy-Item -Path $srcAsset -Destination $StagedAssets -Force
 }
-foreach ($assetSub in @('fonts', 'icons', 'locales', 'shaders', 'templates')) {
+foreach ($assetSub in @('demo', 'fonts', 'icons', 'locales', 'shaders', 'templates')) {
     $srcSub = Join-Path $RepoRoot "assets\$assetSub"
     Assert-PathExists $srcSub "assets/$assetSub"
     Copy-Item -Path $srcSub -Destination $StagedAssets -Recurse -Force

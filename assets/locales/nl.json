@@ -976,5 +976,37 @@
     "calibrated": "Gekalibreerd",
     "recalibrate_tip": "Veld is gekalibreerd. Klik om opnieuw te kalibreren.",
     "manual_progress": "Klik overeenkomende veldhoeken"
+  },
+  "start_screen": {
+    "headline": "Tactische Videoanalyse Studio",
+    "subtitle": "Tag wedstrijdmomenten, projecteer 3D-veldgraphics onder spelers en exporteer rapporten offline.",
+    "drop_title": "Sleep een wedstrijdvideo (.mp4, .mkv, .mov) hierheen of klik om te bladeren",
+    "drop_hint": "U kunt ook een bestaand project.db-bestand neerzetten om direct verder te gaan.",
+    "try_demo": "Interactieve 3D-Demo proberen",
+    "try_demo_tip": "Opent een gekalibreerde 3D-clip met gras-keying, voorbeeldtags en rondleiding.",
+    "import_video": "Wedstrijdvideo importeren...",
+    "open_project": "Bestaand project openen...",
+    "recent_projects": "Recente projecten",
+    "no_recent": "Nog geen recente projecten. Importeer een video of start de 3D-demo hierboven.",
+    "date_today": "Vandaag",
+    "date_yesterday": "Gisteren",
+    "date_days_ago_suffix": "d geleden",
+    "date_months_ago_suffix": "mnd geleden",
+    "continue_workspace": "Doorgaan naar lege werkruimte",
+    "demo_loaded_toast": "Interactieve 3D-demo gereed (Gras-keying AAN)"
+  },
+  "guided_tour": {
+    "title": "Rondleiding",
+    "show_me": "Toon mij",
+    "step1": "Open video of start de 3D-demo",
+    "step2": "Tag of selecteer een moment",
+    "step3": "Teken een 3D-graphic op het gras",
+    "step4": "Voeg een Stop-Frame toe op tijdlijn",
+    "step5": "Exporteer een clip of PDF-rapport",
+    "spot_step1": "Begin met de 3D-Demo",
+    "spot_step2": "Klik op een tagknop om te markeren",
+    "spot_step3": "Kies een tekengereedschap en sleep",
+    "spot_step4": "Voeg hier een Stop-Frame toe",
+    "spot_step5": "Open Rapport of Exporteer"
   }
 }

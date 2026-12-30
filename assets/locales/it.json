@@ -976,5 +976,37 @@
     "calibrated": "Calibrato",
     "recalibrate_tip": "Campo calibrato. Clicca per ricalibrare.",
     "manual_progress": "Clicca gli angoli del campo"
+  },
+  "start_screen": {
+    "headline": "Studio di Analisi Video Tattica",
+    "subtitle": "Tagga le azioni, proietta grafiche 3D sotto i giocatori ed esporta report offline.",
+    "drop_title": "Trascina qui un video (.mp4, .mkv, .mov) o clicca per sfogliare",
+    "drop_hint": "Puoi anche trascinare un file project.db per riprendere subito.",
+    "try_demo": "Prova Demo 3D Interattiva",
+    "try_demo_tip": "Apre una clip 3D calibrata con chiave prato, tag di esempio e tour guidato.",
+    "import_video": "Importa Video...",
+    "open_project": "Apri Progetto Esistente...",
+    "recent_projects": "Progetti Recenti",
+    "no_recent": "Nessun progetto recente. Importa un video o avvia la demo 3D qui sopra.",
+    "date_today": "Oggi",
+    "date_yesterday": "Ieri",
+    "date_days_ago_suffix": "g fa",
+    "date_months_ago_suffix": "m fa",
+    "continue_workspace": "Continua allo Spazio Vuoto",
+    "demo_loaded_toast": "Demo 3D interattiva pronta (Chiave Prato ATTIVA)"
+  },
+  "guided_tour": {
+    "title": "Tour Guidato",
+    "show_me": "Mostra",
+    "step1": "Apri un video o prova la demo 3D",
+    "step2": "Tagga o seleziona un momento",
+    "step3": "Disegna una grafica 3D sul prato",
+    "step4": "Aggiungi un fermo immagine in timeline",
+    "step5": "Esporta una clip o un report PDF",
+    "spot_step1": "Inizia con la Demo 3D",
+    "spot_step2": "Clicca un pulsante per taggare",
+    "spot_step3": "Scegli uno strumento e disegna sul campo",
+    "spot_step4": "Aggiungi un fermo immagine qui",
+    "spot_step5": "Apri Report o Esporta"
   }
 }

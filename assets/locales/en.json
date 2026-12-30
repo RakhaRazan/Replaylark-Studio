@@ -976,5 +976,37 @@
     "calibrated": "Calibrated",
     "recalibrate_tip": "Pitch is calibrated. Click to refine or recalibrate.",
     "manual_progress": "Click matching pitch corners"
+  },
+  "start_screen": {
+    "headline": "Tactical Video Analysis Studio",
+    "subtitle": "Tag match moments, project 3D pitch telestration under players, and export reports offline.",
+    "drop_title": "Drop a match video (.mp4, .mkv, .mov) here or click to browse",
+    "drop_hint": "You can also drop an existing project.db file to resume immediately.",
+    "try_demo": "Try Interactive 3D Demo",
+    "try_demo_tip": "Opens a pre-calibrated 3D pitch clip with turf keying, sample clips, and the guided tour.",
+    "import_video": "Import Match Video...",
+    "open_project": "Open Existing Project...",
+    "recent_projects": "Recent Projects",
+    "no_recent": "No recent projects yet. Import a video or launch the interactive 3D demo above.",
+    "date_today": "Today",
+    "date_yesterday": "Yesterday",
+    "date_days_ago_suffix": "d ago",
+    "date_months_ago_suffix": "mo ago",
+    "continue_workspace": "Continue to Empty Workspace",
+    "demo_loaded_toast": "Interactive 3D demo ready (Turf Keying ON)"
+  },
+  "guided_tour": {
+    "title": "Guided Tour",
+    "show_me": "Show me",
+    "step1": "Open or try the 3D demo video",
+    "step2": "Tag or select a match moment",
+    "step3": "Draw a 3D turf-keyed graphic",
+    "step4": "Add a Stop-Frame hold on timeline",
+    "step5": "Export a clip or PDF report",
+    "spot_step1": "Start with the 3D Demo",
+    "spot_step2": "Click a tag button to mark a moment",
+    "spot_step3": "Pick a drawing tool and drag on the pitch",
+    "spot_step4": "Add a Stop-Frame on the timeline below",
+    "spot_step5": "Open Report or Export when ready"
   }
 }

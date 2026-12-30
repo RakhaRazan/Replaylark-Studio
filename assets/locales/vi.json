@@ -976,5 +976,37 @@
     "calibrated": "Da Hieu Chinh",
     "recalibrate_tip": "San da hieu chinh. Nhan de dieu chinh lai.",
     "manual_progress": "Chon cac goc san tuong ung"
+  },
+  "start_screen": {
+    "headline": "Studio Phan Tich Video Chien Thuat",
+    "subtitle": "Gan the tinh huong, chieu do hoa 3D duoi chan cau thu va xuat bao cao ngoai tuyen.",
+    "drop_title": "Keo tha video tran dau (.mp4, .mkv, .mov) vao day hoac nhan de chon",
+    "drop_hint": "Ban cung co the tha tep project.db de tiep tuc du an ngay lap tuc.",
+    "try_demo": "Thu Demo 3D Tuong Tac",
+    "try_demo_tip": "Mo clip san 3D da hieu chinh san cung tach nen co, the mau va huong dan.",
+    "import_video": "Nhap Video Tran Dau...",
+    "open_project": "Mo Du An Co San...",
+    "recent_projects": "Du An Gan Day",
+    "no_recent": "Chua co du an gan day. Nhap video hoac thu demo 3D tuong tac o tren.",
+    "date_today": "Hom nay",
+    "date_yesterday": "Hom qua",
+    "date_days_ago_suffix": " ngay truoc",
+    "date_months_ago_suffix": " thang truoc",
+    "continue_workspace": "Vao Khong Gian Trong",
+    "demo_loaded_toast": "Demo 3D tuong tac san sang (Tach Nen Co BAT)"
+  },
+  "guided_tour": {
+    "title": "Huong Dan Nhanh",
+    "show_me": "Chi cho toi",
+    "step1": "Mo video hoac thu demo 3D",
+    "step2": "Gan the hoac chon mot tinh huong",
+    "step3": "Ve do hoa 3D tren mat co",
+    "step4": "Them khung dung tren dong thoi gian",
+    "step5": "Xuat clip hoac bao cao PDF",
+    "spot_step1": "Bat dau voi Demo 3D",
+    "spot_step2": "Nhan nut the de danh dau tinh huong",
+    "spot_step3": "Chon cong cu ve va keo tren san",
+    "spot_step4": "Them khung dung tai dong thoi gian nay",
+    "spot_step5": "Mo Bao Cao hoac Xuat khi san sang"
   }
 }

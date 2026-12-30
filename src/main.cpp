@@ -9,6 +9,7 @@
 #include "core/LocalizationManager.hpp"
 #include "core/Logger.hpp"
 #include "core/AnalystShowcase.hpp"
+#include "core/DemoAssetGenerator.hpp"
 #include "core/PortablePaths.hpp"
 #include "core/SamplesSelfTest.hpp"
 #include "core/SettingsManager.hpp"
@@ -2645,6 +2646,7 @@ int WINAPI wWinMain(
     bool full_breakdown = false;
     bool full_game = false;
     bool smoke_ui = false;
+    bool generate_demo_asset = false;
     bool force_cpu = false;
     std::filesystem::path self_test_media_path;
     SamplesSelfTestOptions samples_opts;
@@ -2711,6 +2713,8 @@ int WINAPI wWinMain(
             }
         } else if (arg == L"--smoke-ui") {
             smoke_ui = true;
+        } else if (arg == L"--generate-demo-asset") {
+            generate_demo_asset = true;
         } else if (arg == L"--force-cpu") {
             force_cpu = true;
         }
@@ -2720,7 +2724,8 @@ int WINAPI wWinMain(
 
     const bool headless = self_test_all || self_test_hw || self_test_db || self_test_media ||
                           self_test_tagging || self_test_vision || self_test_render ||
-                          self_test_samples || demo_analyst || full_breakdown || full_game || smoke_ui;
+                          self_test_samples || demo_analyst || full_breakdown || full_game ||
+                          smoke_ui || generate_demo_asset;
 
     // Single-instance guard (Audit Gate A1: RAII UniqueHandle).
     UniqueHandle instance_mutex(::CreateMutexW(
@@ -2773,6 +2778,33 @@ int WINAPI wWinMain(
         exit_code = runFullGameAnalysis(paths, demo_opts);
     } else if (smoke_ui) {
         exit_code = runSmokeUi(paths, process_start, force_cpu);
+    } else if (generate_demo_asset) {
+        HeadlessConsole console;
+        const HardwareCapabilities hw = detectHardwareForRun(force_cpu);
+        const auto gen_res = DemoAssetGenerator::generate(paths, hw);
+        if (!gen_res.ok()) {
+            console.writeLine("[generate-demo-asset] FAIL: " + gen_res.error().message);
+            exit_code = 4;
+        } else {
+            const std::filesystem::path mp4 = gen_res.value();
+            std::error_code sz_ec;
+            const uint64_t bytes = std::filesystem::file_size(mp4, sz_ec);
+            const auto probe = media::MediaProbe::probe(mp4);
+            char buf[256] = {};
+            std::snprintf(
+                buf,
+                sizeof(buf),
+                "[generate-demo-asset] PASS: %s (%.2f MB, %dx%d, codec=%s, dur=%lldms)",
+                PortablePaths::wideToUtf8(mp4.filename().wstring()).c_str(),
+                static_cast<double>(bytes) / (1024.0 * 1024.0),
+                probe.ok() ? probe.value().width : 0,
+                probe.ok() ? probe.value().height : 0,
+                probe.ok() ? probe.value().video_codec.c_str() : "unknown",
+                probe.ok() ? static_cast<long long>(probe.value().duration_ms) : 0LL
+            );
+            console.writeLine(buf);
+            exit_code = (bytes <= 3670016u && probe.ok()) ? 0 : 5;
+        }
     } else {
         SettingsManager settings_mgr;
         (void)settings_mgr.load(paths.settingsPath());

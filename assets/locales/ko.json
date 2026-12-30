@@ -976,5 +976,37 @@
     "calibrated": "보정됨",
     "recalibrate_tip": "경기장이 보정되었습니다. 클릭하여 다시 보정할 수 있습니다.",
     "manual_progress": "일치하는 경기장 모서리 클릭"
+  },
+  "start_screen": {
+    "headline": "전술 비디오 분석 스튜디오",
+    "subtitle": "경기 장면을 태깅하고 선수 발 아래 3D 그래픽을 투영해 오프라인 리포트로 내보내세요.",
+    "drop_title": "경기 영상(.mp4, .mkv, .mov)을 여기에 놓거나 클릭해서 찾아보기",
+    "drop_hint": "기존 project.db 파일을 끌어다 놓아 바로 이어서 작업할 수도 있습니다.",
+    "try_demo": "인터랙티브 3D 데모 체험",
+    "try_demo_tip": "사전 보정된 3D 경기장 클립, 잔디 키잉, 샘플 태그 및 가이드 투어를 실행합니다.",
+    "import_video": "경기 영상 가져오기...",
+    "open_project": "기존 프로젝트 열기...",
+    "recent_projects": "최근 프로젝트",
+    "no_recent": "최근 프로젝트가 없습니다. 영상을 가져오거나 3D 데모를 실행해 보세요.",
+    "date_today": "오늘",
+    "date_yesterday": "어제",
+    "date_days_ago_suffix": "일 전",
+    "date_months_ago_suffix": "개월 전",
+    "continue_workspace": "빈 작업 공간으로 이동",
+    "demo_loaded_toast": "인터랙티브 3D 데모 준비 완료 (잔디 키잉 ON)"
+  },
+  "guided_tour": {
+    "title": "가이드 투어",
+    "show_me": "위치 보기",
+    "step1": "영상 열기 또는 3D 데모 실행",
+    "step2": "경기 장면 태깅 또는 선택",
+    "step3": "3D 잔디 키잉 그래픽 그리기",
+    "step4": "타임라인에 정지 프레임 추가",
+    "step5": "클립 또는 PDF 리포트 내보내기",
+    "spot_step1": "3D 데모로 바로 시작하세요",
+    "spot_step2": "태그 버튼을 눌러 장면을 기록하세요",
+    "spot_step3": "도구를 선택해 경기장에 그려보세요",
+    "spot_step4": "아래 타임라인에 정지 프레임을 추가하세요",
+    "spot_step5": "완료되면 리포트 또는 내보내기를 여세요"
   }
 }

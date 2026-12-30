@@ -976,5 +976,37 @@
     "calibrated": "調整済み",
     "recalibrate_tip": "キャリブレーション済みです。クリックして再調整できます。",
     "manual_progress": "一致するピッチ角をクリック"
+  },
+  "start_screen": {
+    "headline": "戦術ビデオ分析スタジオ",
+    "subtitle": "試合シーンのタグ付け、選手の足元に投影する3D描画、オフラインレポート出力をひとつに。",
+    "drop_title": "試合動画 (.mp4, .mkv, .mov) をドロップ、またはクリックして選択",
+    "drop_hint": "既存の project.db ファイルをドロップして再開することもできます。",
+    "try_demo": "3Dインタラクティブデモを試す",
+    "try_demo_tip": "調整済み3Dピッチ映像・芝キーイング・サンプルタグ・ガイドツアーを即座に開きます。",
+    "import_video": "試合動画を読み込む...",
+    "open_project": "既存プロジェクトを開く...",
+    "recent_projects": "最近のプロジェクト",
+    "no_recent": "最近のプロジェクトはありません。動画を読み込むか3Dデモをお試しください。",
+    "date_today": "今日",
+    "date_yesterday": "昨日",
+    "date_days_ago_suffix": "日前",
+    "date_months_ago_suffix": "か月前",
+    "continue_workspace": "空のワークスペースへ進む",
+    "demo_loaded_toast": "3Dデモの準備ができました (芝キーイング ON)"
+  },
+  "guided_tour": {
+    "title": "ガイドツアー",
+    "show_me": "場所を表示",
+    "step1": "動画を開くか3Dデモを試す",
+    "step2": "試合シーンをタグ付け・選択する",
+    "step3": "3D芝キーイング図形を描画する",
+    "step4": "タイムラインにストップフレームを追加",
+    "step5": "クリップまたはPDFレポートを出力",
+    "spot_step1": "3Dデモから始めましょう",
+    "spot_step2": "タグボタンでシーンを記録",
+    "spot_step3": "ツールを選んでピッチ上に描画",
+    "spot_step4": "このタイムラインにストップフレームを追加",
+    "spot_step5": "準備ができたらレポートまたは出力へ"
   }
 }

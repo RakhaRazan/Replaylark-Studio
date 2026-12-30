@@ -976,5 +976,37 @@
     "calibrated": "Calibre",
     "recalibrate_tip": "Terrain calibre. Cliquez pour recalibrer.",
     "manual_progress": "Cliquez les coins du terrain"
+  },
+  "start_screen": {
+    "headline": "Studio d'Analyse Video Tactique",
+    "subtitle": "Marquez les actions, projetez vos schemas 3D sous les joueurs et exportez vos rapports hors ligne.",
+    "drop_title": "Deposez une video de match (.mp4, .mkv, .mov) ici ou cliquez pour parcourir",
+    "drop_hint": "Vous pouvez aussi deposer un fichier project.db pour reprendre aussitot.",
+    "try_demo": "Essayer la Demo 3D Interactive",
+    "try_demo_tip": "Ouvre un clip 3D calibre avec incrustation pelouse, tags exemples et visite guidee.",
+    "import_video": "Importer une Video...",
+    "open_project": "Ouvrir un Projet...",
+    "recent_projects": "Projets Recents",
+    "no_recent": "Aucun projet recent. Importez une video ou lancez la demo 3D ci-dessus.",
+    "date_today": "Aujourd'hui",
+    "date_yesterday": "Hier",
+    "date_days_ago_suffix": "j",
+    "date_months_ago_suffix": "m",
+    "continue_workspace": "Continuer vers l'Espace Vide",
+    "demo_loaded_toast": "Demo 3D interactive prete (Pelouse ACTIVE)"
+  },
+  "guided_tour": {
+    "title": "Visite Guidee",
+    "show_me": "Montrer",
+    "step1": "Ouvrir une video ou essayer la demo 3D",
+    "step2": "Marquer ou selectionner une action",
+    "step3": "Dessiner un graphique 3D sur la pelouse",
+    "step4": "Ajouter un arret sur image",
+    "step5": "Exporter un clip ou un rapport PDF",
+    "spot_step1": "Demarrer avec la Demo 3D",
+    "spot_step2": "Cliquez un bouton pour marquer l'action",
+    "spot_step3": "Choisissez un outil et tracez sur le terrain",
+    "spot_step4": "Ajoutez un arret sur image ici",
+    "spot_step5": "Ouvrez Rapport ou Exportez"
   }
 }

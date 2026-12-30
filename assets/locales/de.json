@@ -976,5 +976,37 @@
     "calibrated": "Kalibriert",
     "recalibrate_tip": "Spielfeld ist kalibriert. Klicken zum Nachjustieren.",
     "manual_progress": "Passende Spielfeldecken anklicken"
+  },
+  "start_screen": {
+    "headline": "Taktisches Videoanalyse-Studio",
+    "subtitle": "Spielszenen markieren, 3D-Spielfeldgrafiken unter Spielern projizieren und Berichte offline exportieren.",
+    "drop_title": "Spielvideo (.mp4, .mkv, .mov) hier ablegen oder zum Durchsuchen klicken",
+    "drop_hint": "Sie koennen auch eine project.db-Datei direkt hineinziehen.",
+    "try_demo": "Interaktive 3D-Demo starten",
+    "try_demo_tip": "Oeffnet einen kalibrierten 3D-Clip mit Rasen-Keying, Beispiel-Tags und gefuehrter Tour.",
+    "import_video": "Spielvideo importieren...",
+    "open_project": "Bestehendes Projekt oeffnen...",
+    "recent_projects": "Zuletzt verwendet",
+    "no_recent": "Noch keine Projekte. Importieren Sie ein Video oder starten Sie die 3D-Demo.",
+    "date_today": "Heute",
+    "date_yesterday": "Gestern",
+    "date_days_ago_suffix": "T",
+    "date_months_ago_suffix": "M",
+    "continue_workspace": "Zum leeren Arbeitsbereich",
+    "demo_loaded_toast": "Interaktive 3D-Demo bereit (Rasen-Keying EIN)"
+  },
+  "guided_tour": {
+    "title": "Gefuehrte Tour",
+    "show_me": "Zeigen",
+    "step1": "Video oeffnen oder 3D-Demo testen",
+    "step2": "Spielszene markieren oder auswaehlen",
+    "step3": "3D-Grafik auf dem Rasen zeichnen",
+    "step4": "Standbild in der Timeline einfuegen",
+    "step5": "Clip oder PDF-Bericht exportieren",
+    "spot_step1": "Mit der 3D-Demo starten",
+    "spot_step2": "Tag-Button klicken zum Markieren",
+    "spot_step3": "Zeichenwerkzeug waehlen und ziehen",
+    "spot_step4": "Standbild in dieser Timeline einfuegen",
+    "spot_step5": "Bericht oeffnen oder exportieren"
   }
 }

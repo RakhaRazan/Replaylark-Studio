@@ -1,0 +1,114 @@
+{
+  "calib_points": [
+    {
+      "image_px": [
+        934.2483140650509,
+        221.03027706920633
+      ],
+      "pitch_m": [
+        52.5,
+        0.0
+      ]
+    },
+    {
+      "image_px": [
+        351.01235255720053,
+        194.76146943175962
+      ],
+      "pitch_m": [
+        105.0,
+        0.0
+      ]
+    },
+    {
+      "image_px": [
+        -440.8447352058879,
+        667.8321714936653
+      ],
+      "pitch_m": [
+        105.0,
+        68.0
+      ]
+    },
+    {
+      "image_px": [
+        1122.9103007615565,
+        877.2260030148738
+      ],
+      "pitch_m": [
+        52.5,
+        68.0
+      ]
+    }
+  ],
+  "pitch_blueprint": "fifa_105x68",
+  "sample_clips": [
+    {
+      "color_hex": "#38BDF8",
+      "group_name": "Attack",
+      "in_ms": 0,
+      "label": "Build-Up",
+      "notes": "Progression from deep pivot into central channel",
+      "out_ms": 3800,
+      "player_label": "#6 Midfielder"
+    },
+    {
+      "color_hex": "#F97316",
+      "group_name": "Defense",
+      "in_ms": 3800,
+      "label": "Mid-Block",
+      "notes": "Compact red midfield shift before switch to half-space",
+      "out_ms": 7600,
+      "player_label": "#8 Box-to-Box"
+    },
+    {
+      "color_hex": "#5B4CE6",
+      "group_name": "Attack",
+      "in_ms": 7600,
+      "label": "Half-Space Run",
+      "notes": "Diagonal run behind center-back with curved through-ball",
+      "out_ms": 11500,
+      "player_label": "#10 Playmaker"
+    },
+    {
+      "color_hex": "#22C55E",
+      "group_name": "Finishing",
+      "in_ms": 11500,
+      "label": "Final Third",
+      "notes": "First-time finish inside the 18-yard box",
+      "out_ms": 14900,
+      "player_label": "#9 Striker"
+    }
+  ],
+  "schema_version": "1.0.0",
+  "starter_scene": {
+    "arrow_ctrl_m": [
+      83.0,
+      17.5
+    ],
+    "arrow_end_m": [
+      91.5,
+      22.5
+    ],
+    "arrow_start_m": [
+      73.5,
+      19.5
+    ],
+    "ring_pitch_m": [
+      78.0,
+      28.0
+    ],
+    "spotlight_pitch_m": [
+      73.0,
+      19.0
+    ]
+  },
+  "turf_params": {
+    "hue_max": 74.0,
+    "hue_min": 40.0,
+    "sat_min": 0.25,
+    "softness": 0.12,
+    "val_min": 0.18
+  },
+  "video_filename": "replaylark_demo_pitch.mp4"
+}

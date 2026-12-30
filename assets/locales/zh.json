@@ -976,5 +976,37 @@
     "calibrated": "已校准",
     "recalibrate_tip": "球场已校准，点击可重新微调。",
     "manual_progress": "点击对应的球场角点"
+  },
+  "start_screen": {
+    "headline": "战术视频分析工作室",
+    "subtitle": "标记比赛片段，在球员脚下投射 3D 球场标注，离线导出专业战术报告。",
+    "drop_title": "拖放比赛视频 (.mp4, .mkv, .mov) 到此处，或点击浏览",
+    "drop_hint": "也可以直接拖放现有的 project.db 文件立即继续分析。",
+    "try_demo": "体验交互式 3D 演示",
+    "try_demo_tip": "打开预校准的 3D 球场片段，内置草皮抠像、示例标签与交互引导。",
+    "import_video": "导入比赛视频...",
+    "open_project": "打开现有项目...",
+    "recent_projects": "最近项目",
+    "no_recent": "暂无最近项目。导入比赛视频或点击上方体验 3D 演示。",
+    "date_today": "今天",
+    "date_yesterday": "昨天",
+    "date_days_ago_suffix": "天前",
+    "date_months_ago_suffix": "个月前",
+    "continue_workspace": "进入空白工作区",
+    "demo_loaded_toast": "交互式 3D 演示已就绪（草皮抠像已开启）"
+  },
+  "guided_tour": {
+    "title": "交互引导",
+    "show_me": "指引位置",
+    "step1": "打开视频或体验 3D 演示",
+    "step2": "标记或选择一个比赛片段",
+    "step3": "在球场草皮上绘制 3D 标注",
+    "step4": "在时间轴添加定格帧停顿",
+    "step5": "导出视频片段或 PDF 报告",
+    "spot_step1": "从 3D 演示快速开始",
+    "spot_step2": "点击标签按钮记录比赛瞬间",
+    "spot_step3": "选择绘图工具并在球场上拖动",
+    "spot_step4": "在下方时间轴添加定格帧",
+    "spot_step5": "完成后打开报告或导出"
   }
 }

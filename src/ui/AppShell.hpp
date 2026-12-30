@@ -25,11 +25,13 @@
 #include "ui/CodingBoardPanel.hpp"
 #include "ui/CommandPaletteModal.hpp"
 #include "ui/DrawingToolbar.hpp"
+#include "ui/GuidedTourOverlay.hpp"
 #include "ui/HardwareStatusBar.hpp"
 #include "ui/InspectorPanel.hpp"
 #include "ui/LineupOverlayPanel.hpp"
 #include "ui/PdfReportPanel.hpp"
 #include "ui/RenderExportDialog.hpp"
+#include "ui/StartScreenPanel.hpp"
 #include "ui/StudioSettingsModal.hpp"
 #include "ui/ThemeManager.hpp"
 #include "ui/TimelinePanel.hpp"
@@ -117,6 +119,7 @@ public:
     void openVideoFile(const std::filesystem::path& path);
     void promptOpenVideoDialog();
     Result<void> openExistingProjectDir(const std::filesystem::path& project_dir);
+    void launchInteractiveDemo();
     void closeProject();
 
 private:
@@ -178,6 +181,8 @@ private:
     render::OffscreenRenderContext buildOffscreenRenderContext() const;
     void appendClipsToEditorSequence();
     void updateViewportForTimelinePlayhead(TimecodeMs tl_ms);
+    void markTourStepCompleted(int step_index);
+    void handleTourShowMe(int step_index);
 
     const PortablePaths* paths_ = nullptr;
     const HardwareCapabilities* hw_ = nullptr;
@@ -191,6 +196,11 @@ private:
     HardwareStatusBar status_bar_;
     StudioSettingsModal settings_modal_;
     CommandPaletteModal command_palette_;
+    StartScreenPanel start_screen_panel_;
+    GuidedTourOverlay guided_tour_;
+    TourTargetRegistry tour_targets_;
+    bool start_screen_active_ = false;
+    size_t tour_baseline_clip_count_ = 0;
 
     ProjectDatabase project_db_;
     CommandStack command_stack_;

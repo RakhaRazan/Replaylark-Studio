@@ -976,5 +976,37 @@
     "calibrated": "Calibrado",
     "recalibrate_tip": "Campo calibrado. Haz clic para recalibrar.",
     "manual_progress": "Marca las esquinas del campo"
+  },
+  "start_screen": {
+    "headline": "Estudio de Analisis Tactico de Video",
+    "subtitle": "Etiqueta jugadas, proyecta graficos 3D bajo los jugadores y exporta informes sin conexion.",
+    "drop_title": "Arrastra un video (.mp4, .mkv, .mov) aqui o haz clic para explorar",
+    "drop_hint": "Tambien puedes soltar un archivo project.db para continuar al instante.",
+    "try_demo": "Probar Demo 3D Interactiva",
+    "try_demo_tip": "Abre un clip 3D calibrado con recorte de cesped, etiquetas de muestra y guia.",
+    "import_video": "Importar Video...",
+    "open_project": "Abrir Proyecto Existente...",
+    "recent_projects": "Proyectos Recientes",
+    "no_recent": "Sin proyectos recientes. Importa un video o prueba la demo 3D interactiva.",
+    "date_today": "Hoy",
+    "date_yesterday": "Ayer",
+    "date_days_ago_suffix": "d",
+    "date_months_ago_suffix": "m",
+    "continue_workspace": "Continuar al Espacio Vacio",
+    "demo_loaded_toast": "Demo 3D interactiva lista (Recorte de Cesped ACTIVO)"
+  },
+  "guided_tour": {
+    "title": "Guia Interactiva",
+    "show_me": "Mostrar",
+    "step1": "Abre un video o prueba la demo 3D",
+    "step2": "Etiqueta o selecciona una jugada",
+    "step3": "Dibuja un grafico 3D sobre el cesped",
+    "step4": "Agrega una pausa en la linea de tiempo",
+    "step5": "Exporta un clip o informe PDF",
+    "spot_step1": "Comienza con la Demo 3D",
+    "spot_step2": "Haz clic en un boton para etiquetar",
+    "spot_step3": "Elige una herramienta y dibuja en el campo",
+    "spot_step4": "Agrega una pausa en esta linea de tiempo",
+    "spot_step5": "Abre Informe o Exportar al terminar"
   }
 }
