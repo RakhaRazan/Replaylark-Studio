@@ -8,6 +8,7 @@
 #include "timeline/TimeRemapper.hpp"
 #include "vision/ClassicalTracker.hpp"
 
+#include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 
 #include <psapi.h>
@@ -18,7 +19,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <sstream>
 
@@ -143,6 +146,18 @@ V2SessionBridge::V2SessionBridge(
         board2d_active_doc_idx_,
         board2d_active_step_idx_
     );
+
+    report_config_.output_language = settings_mgr_.settings().report_language.empty()
+        ? "en"
+        : settings_mgr_.settings().report_language;
+    {
+        const std::time_t now = std::time(nullptr);
+        std::tm tm_now{};
+        ::localtime_s(&tm_now, &now);
+        char date_buf[32] = {};
+        std::snprintf(date_buf, sizeof(date_buf), "%04d-%02d-%02d", tm_now.tm_year + 1900, tm_now.tm_mon + 1, tm_now.tm_mday);
+        report_config_.match_date = date_buf;
+    }
 }
 
 V2SessionBridge::~V2SessionBridge() {
@@ -161,6 +176,9 @@ V2SessionBridge::~V2SessionBridge() {
     }
     if (board2d_export_thread_.joinable()) {
         board2d_export_thread_.join();
+    }
+    if (report_export_thread_.joinable()) {
+        report_export_thread_.join();
     }
     if (vo_recorder_.isRecording()) {
         (void)vo_recorder_.stopRecording();
@@ -512,6 +530,7 @@ RpcResult V2SessionBridge::openProjectInternal(const std::filesystem::path& db_o
     syncTaggingForActiveProjectLocked();
     syncSequenceModelFromDbLocked();
     syncBoard2dFromDbLocked();
+    syncReportForActiveProjectLocked();
     settings_mgr_.addRecentProject(summary.project_dir);
     (void)settings_mgr_.save(paths_.settingsPath());
 
@@ -654,6 +673,7 @@ RpcResult V2SessionBridge::openDemo3DInternal() {
     syncTaggingForActiveProjectLocked();
     syncSequenceModelFromDbLocked();
     syncBoard2dFromDbLocked();
+    syncReportForActiveProjectLocked();
     if (host_cb_.load_video) {
         host_cb_.load_video(demo_mp4);
     }
@@ -4349,16 +4369,33 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
         }
 
         const std::string snap_utf8 = PortablePaths::wideToUtf8(snap_path.wstring());
+        const std::string snap_id = "snap_" + std::to_string(now_ms) + "_" + std::to_string(report_storyboard_.size() + 1);
+        const std::string cache_url = "https://cache.replaylark.local/report_snapshots/" + fname;
         const nlohmann::json entry = {
-            {"id", "snap_" + std::to_string(now_ms)},
+            {"id", snap_id},
             {"source", "board2d"},
             {"boardId", doc.id},
             {"boardTitle", doc.name},
             {"stepIndex", board2d_active_step_idx_},
             {"imagePath", snap_utf8},
-            {"cacheUrl", "https://cache.replaylark.local/report_snapshots/" + fname}
+            {"cacheUrl", cache_url}
         };
         report_snapshot_queue_.push_back(entry);
+
+        V2StoryboardItem sb_item;
+        sb_item.id = snap_id;
+        sb_item.source_type = "board2d";
+        sb_item.title = doc.name + " - Step " + std::to_string(board2d_active_step_idx_ + 1);
+        sb_item.timestamp_label = "Step " + std::to_string(board2d_active_step_idx_ + 1);
+        sb_item.phase = "Tactical Board";
+        sb_item.caption = doc.keyframes[board2d_active_step_idx_].caption;
+        sb_item.image_url = cache_url;
+        sb_item.image_path = snap_path;
+        sb_item.board2d_id = doc.id;
+        sb_item.board2d_step_index = board2d_active_step_idx_;
+        report_storyboard_.push_back(std::move(sb_item));
+        persistReportStateLocked();
+
         if (project_db_.isOpen()) {
             (void)project_db_.updateProjectMeta(
                 "v2_report_snapshots",
@@ -4368,10 +4405,474 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
         return RpcResult::success({
             {"ok", true},
             {"snapshotPath", snap_utf8},
-            {"queueCount", report_snapshot_queue_.size()},
+            {"queueCount", report_storyboard_.size()},
             {"boardTitle", doc.name},
             {"stepIndex", board2d_active_step_idx_}
         });
+    });
+
+    // -----------------------------------------------------------------------
+    // report.* (Phase 4B: Editorial PDF Report Studio)
+    // -----------------------------------------------------------------------
+    auto decodeFrameToRgba = [](
+        const std::filesystem::path& media_path,
+        const HardwareCapabilities& hw,
+        TimecodeMs time_ms,
+        int w,
+        int h,
+        std::vector<uint8_t>& out_rgba
+    ) -> bool {
+        if (media_path.empty()) return false;
+        media::VideoDecoder dec;
+        if (!dec.open(media_path, hw, "sw", 8).ok()) return false;
+        const auto seek_res = dec.seekToTimeMs(std::max<TimecodeMs>(0, time_ms));
+        if (!seek_res.ok() || !seek_res.value()) return false;
+        const auto& f = *seek_res.value();
+        if (f.width <= 0 || f.height <= 0 || f.plane_y.empty()) return false;
+
+        cv::Mat bgr;
+        if (f.pixel_format == media::VideoPixelFormat::NV12) {
+            cv::Mat nv12(f.height + f.height / 2, f.width, CV_8UC1);
+            for (int r = 0; r < f.height; ++r) {
+                std::memcpy(nv12.ptr(r), f.plane_y.data() + static_cast<size_t>(r) * f.stride_y, f.width);
+            }
+            for (int r = 0; r < f.height / 2; ++r) {
+                std::memcpy(nv12.ptr(f.height + r), f.plane_u.data() + static_cast<size_t>(r) * f.stride_u, f.width);
+            }
+            cv::cvtColor(nv12, bgr, cv::COLOR_YUV2BGR_NV12);
+        } else {
+            cv::Mat i420(f.height + f.height / 2, f.width, CV_8UC1);
+            for (int r = 0; r < f.height; ++r) {
+                std::memcpy(i420.ptr(r), f.plane_y.data() + static_cast<size_t>(r) * f.stride_y, f.width);
+            }
+            const int cw = f.width / 2;
+            const int ch = f.height / 2;
+            uint8_t* u_dst = i420.data + static_cast<size_t>(f.height) * f.width;
+            uint8_t* v_dst = u_dst + static_cast<size_t>(ch) * cw;
+            for (int r = 0; r < ch; ++r) {
+                std::memcpy(u_dst + static_cast<size_t>(r) * cw, f.plane_u.data() + static_cast<size_t>(r) * f.stride_u, cw);
+                std::memcpy(v_dst + static_cast<size_t>(r) * cw, f.plane_v.data() + static_cast<size_t>(r) * f.stride_v, cw);
+            }
+            cv::cvtColor(i420, bgr, cv::COLOR_YUV2BGR_I420);
+        }
+        cv::Mat resized;
+        cv::resize(bgr, resized, cv::Size(w, h), 0, 0, cv::INTER_AREA);
+        cv::Mat rgba;
+        cv::cvtColor(resized, rgba, cv::COLOR_BGR2RGBA);
+        out_rgba.assign(rgba.data, rgba.data + static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
+        return true;
+    };
+
+    auto captureVideoFrameToJpeg = [this, decodeFrameToRgba](
+        const report::ReportItem& ritem,
+        const std::string& file_stem,
+        std::filesystem::path& out_path,
+        std::string& out_url
+    ) -> bool {
+        const std::filesystem::path snap_dir = paths_.cacheDir() / L"report_snapshots";
+        std::error_code ec;
+        std::filesystem::create_directories(snap_dir, ec);
+
+        report::SnapshotOptions opts;
+        opts.width = 960;
+        opts.height = 540;
+        opts.jpeg_quality = 88;
+        opts.snapshot_cache_dir = snap_dir;
+        opts.video_frame_provider = [this, decodeFrameToRgba](
+            const report::ReportItem& item,
+            int w,
+            int h,
+            std::vector<uint8_t>& out_rgba
+        ) -> bool {
+            if (!active_project_.has_value() || active_project_->media_path.empty()) {
+                return false;
+            }
+            return decodeFrameToRgba(
+                std::filesystem::path(PortablePaths::utf8ToWide(active_project_->media_path)),
+                hw_caps_,
+                item.timeline_ms,
+                w,
+                h,
+                out_rgba
+            );
+        };
+
+        const report::ReportDataModel dummy_model = buildReportDataModelLocked();
+        const auto cap_res = report::ReportSnapshotter::captureItemSnapshot(ritem, dummy_model, opts);
+        if (!cap_res.ok() || cap_res.value().jpeg_bytes.empty()) {
+            return false;
+        }
+        const std::string fname = file_stem + ".jpg";
+        out_path = snap_dir / PortablePaths::utf8ToWide(fname);
+        std::ofstream ofs(out_path, std::ios::binary | std::ios::trunc);
+        if (!ofs.is_open()) {
+            return false;
+        }
+        ofs.write(
+            reinterpret_cast<const char*>(cap_res.value().jpeg_bytes.data()),
+            static_cast<std::streamsize>(cap_res.value().jpeg_bytes.size())
+        );
+        ofs.close();
+        out_url = "https://cache.replaylark.local/report_snapshots/" + fname;
+        return true;
+    };
+
+    dispatcher.registerMethod("report.getState", [this](const nlohmann::json&) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return RpcResult::success(reportStateToJsonLocked());
+    });
+
+    dispatcher.registerMethod("report.updateConfig", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const nlohmann::json& p = (params.contains("patch") && params["patch"].is_object())
+            ? params["patch"]
+            : params;
+
+        if (p.contains("matchTitle") && p["matchTitle"].is_string()) {
+            report_config_.match_title = p["matchTitle"].get<std::string>();
+        }
+        if (p.contains("subtitle") && p["subtitle"].is_string()) {
+            report_config_.subtitle = p["subtitle"].get<std::string>();
+        }
+        if (p.contains("homeTeam") && p["homeTeam"].is_string()) {
+            report_config_.home_team = p["homeTeam"].get<std::string>();
+        }
+        if (p.contains("awayTeam") && p["awayTeam"].is_string()) {
+            report_config_.away_team = p["awayTeam"].get<std::string>();
+        }
+        if (p.contains("matchDate") && p["matchDate"].is_string()) {
+            report_config_.match_date = p["matchDate"].get<std::string>();
+        }
+        if (p.contains("author") && p["author"].is_string()) {
+            report_config_.author = p["author"].get<std::string>();
+        }
+        if (p.contains("summaryNotes") && p["summaryNotes"].is_string()) {
+            report_config_.summary_notes = p["summaryNotes"].get<std::string>();
+        }
+        if (p.contains("template") && p["template"].is_string()) {
+            const std::string tpl = p["template"].get<std::string>();
+            report_config_.template_id = (tpl == "dark_brief") ? "dark_brief" : "minimalist_light";
+        }
+        if (p.contains("layout") && p["layout"].is_string()) {
+            const std::string lay = p["layout"].get<std::string>();
+            report_config_.layout = (lay == "4_per_page") ? "4_per_page" : "2_per_page";
+        }
+        if (p.contains("outputLanguage") && p["outputLanguage"].is_string()) {
+            const std::string lang = p["outputLanguage"].get<std::string>();
+            if (!lang.empty()) {
+                report_config_.output_language = lang;
+            }
+        }
+        if (p.contains("includeQrCode") && p["includeQrCode"].is_boolean()) {
+            report_config_.include_qr_code = p["includeQrCode"].get<bool>();
+        }
+        if (p.contains("includePhaseChart") && p["includePhaseChart"].is_boolean()) {
+            report_config_.include_phase_chart = p["includePhaseChart"].get<bool>();
+        }
+        if (p.contains("includeCoverHero") && p["includeCoverHero"].is_boolean()) {
+            report_config_.include_cover_hero = p["includeCoverHero"].get<bool>();
+        }
+
+        persistReportStateLocked();
+        return RpcResult::success(reportStateToJsonLocked());
+    });
+
+    dispatcher.registerMethod("report.addClipToStoryboard", [this, captureVideoFrameToJpeg](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string clip_id = params.value("clipId", std::string{});
+        if (clip_id.empty() || !clip_manager_) {
+            return RpcResult::failure("INVALID_PARAMS", "clipId is required");
+        }
+        const auto& clips = clip_manager_->clips();
+        auto it = std::find_if(clips.begin(), clips.end(), [&](const auto& c) { return c.id == clip_id; });
+        if (it == clips.end()) {
+            return RpcResult::failure("NOT_FOUND", "Clip not found: " + clip_id);
+        }
+
+        const TimecodeMs mid_ms = it->in_ms + (it->durationMs() / 2);
+        const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()
+        ).count();
+        const std::string item_id = "sb_clip_" + std::to_string(now_ms) + "_" + std::to_string(report_storyboard_.size() + 1);
+
+        report::ReportItem ritem;
+        ritem.id = item_id;
+        ritem.kind = report::ReportItemKind::VideoFrame;
+        ritem.title = it->label;
+        ritem.category = it->group_name;
+        ritem.timestamp_label = report::ReportDataAggregator::formatTimestamp(it->in_ms);
+        ritem.notes = it->notes;
+        ritem.timeline_ms = mid_ms;
+        ritem.tagged_clip_id = it->id;
+        ritem.sentiment_flag = it->sentiment_flag;
+
+        std::filesystem::path img_path;
+        std::string img_url;
+        (void)captureVideoFrameToJpeg(ritem, item_id, img_path, img_url);
+
+        V2StoryboardItem sb;
+        sb.id = item_id;
+        sb.source_type = "clip";
+        sb.title = it->label;
+        sb.timestamp_label = ritem.timestamp_label;
+        sb.phase = it->group_name;
+        sb.caption = it->notes;
+        sb.image_url = img_url;
+        sb.image_path = img_path;
+        sb.clip_id = it->id;
+        sb.timeline_ms = mid_ms;
+        sb.sentiment = it->sentiment_flag;
+
+        const nlohmann::json item_j = storyboardItemToJsonLocked(sb);
+        report_storyboard_.push_back(std::move(sb));
+        persistReportStateLocked();
+
+        return RpcResult::success({
+            {"item", item_j},
+            {"state", reportStateToJsonLocked()}
+        });
+    });
+
+    dispatcher.registerMethod("report.captureCurrentVideoFrame", [this, captureVideoFrameToJpeg](const nlohmann::json&) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const TimecodeMs time_ms = host_cb_.get_playhead_ms ? std::max<TimecodeMs>(0, host_cb_.get_playhead_ms()) : 0;
+        const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()
+        ).count();
+        const std::string item_id = "sb_frame_" + std::to_string(now_ms) + "_" + std::to_string(report_storyboard_.size() + 1);
+        const std::string ts_label = report::ReportDataAggregator::formatTimestamp(time_ms);
+
+        report::ReportItem ritem;
+        ritem.id = item_id;
+        ritem.kind = report::ReportItemKind::VideoFrame;
+        ritem.title = "Video Frame " + ts_label;
+        ritem.category = "Key Moment";
+        ritem.timestamp_label = ts_label;
+        ritem.timeline_ms = time_ms;
+
+        std::filesystem::path img_path;
+        std::string img_url;
+        (void)captureVideoFrameToJpeg(ritem, item_id, img_path, img_url);
+
+        V2StoryboardItem sb;
+        sb.id = item_id;
+        sb.source_type = "frame";
+        sb.title = ritem.title;
+        sb.timestamp_label = ts_label;
+        sb.phase = ritem.category;
+        sb.caption = "";
+        sb.image_url = img_url;
+        sb.image_path = img_path;
+        sb.timeline_ms = time_ms;
+
+        const nlohmann::json item_j = storyboardItemToJsonLocked(sb);
+        report_storyboard_.push_back(std::move(sb));
+        persistReportStateLocked();
+
+        return RpcResult::success({
+            {"item", item_j},
+            {"state", reportStateToJsonLocked()}
+        });
+    });
+
+    dispatcher.registerMethod("report.removeStoryboardItem", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string item_id = params.value("itemId", std::string{});
+        report_storyboard_.erase(
+            std::remove_if(report_storyboard_.begin(), report_storyboard_.end(),
+                           [&](const auto& it) { return it.id == item_id; }),
+            report_storyboard_.end()
+        );
+        persistReportStateLocked();
+        return RpcResult::success(reportStateToJsonLocked());
+    });
+
+    dispatcher.registerMethod("report.reorderStoryboard", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (params.contains("orderedIds") && params["orderedIds"].is_array()) {
+            std::vector<V2StoryboardItem> reordered;
+            reordered.reserve(report_storyboard_.size());
+            std::vector<bool> used(report_storyboard_.size(), false);
+            for (const auto& id_val : params["orderedIds"]) {
+                if (!id_val.is_string()) continue;
+                const std::string target_id = id_val.get<std::string>();
+                for (size_t i = 0; i < report_storyboard_.size(); ++i) {
+                    if (!used[i] && report_storyboard_[i].id == target_id) {
+                        reordered.push_back(report_storyboard_[i]);
+                        used[i] = true;
+                        break;
+                    }
+                }
+            }
+            for (size_t i = 0; i < report_storyboard_.size(); ++i) {
+                if (!used[i]) reordered.push_back(report_storyboard_[i]);
+            }
+            report_storyboard_ = std::move(reordered);
+            persistReportStateLocked();
+        }
+        return RpcResult::success(reportStateToJsonLocked());
+    });
+
+    dispatcher.registerMethod("report.updateItemCaption", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string item_id = params.value("itemId", std::string{});
+        const std::string caption = params.value("caption", std::string{});
+        for (auto& it : report_storyboard_) {
+            if (it.id == item_id) {
+                it.caption = caption;
+                break;
+            }
+        }
+        persistReportStateLocked();
+        return RpcResult::success(reportStateToJsonLocked());
+    });
+
+    dispatcher.registerMethod("report.clearStoryboard", [this](const nlohmann::json&) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        report_storyboard_.clear();
+        persistReportStateLocked();
+        return RpcResult::success(reportStateToJsonLocked());
+    });
+
+    dispatcher.registerMethod("report.exportPdfDialog", [this, decodeFrameToRgba](const nlohmann::json&) {
+        HWND owner = host_cb_.get_host_hwnd ? host_cb_.get_host_hwnd() : nullptr;
+        std::wstring default_name = L"tactical_report.pdf";
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            const std::wstring safe = PortablePaths::sanitizeNtfsFilename(
+                PortablePaths::utf8ToWide(report_config_.match_title)
+            );
+            if (!safe.empty()) {
+                default_name = safe + L".pdf";
+            }
+        }
+        const auto picked = showWin32SaveFileDialog(
+            owner,
+            L"Export Editorial PDF Report",
+            L"PDF Document (*.pdf)",
+            L"*.pdf",
+            L"pdf",
+            default_name.c_str()
+        );
+        if (!picked.has_value()) {
+            return RpcResult::success({{"canceled", true}});
+        }
+
+        report::ReportDataModel model_copy;
+        report::PdfReportConfig pdf_cfg;
+        std::unordered_map<std::string, std::filesystem::path> pre_captured_paths;
+        std::filesystem::path active_media_path;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            model_copy = buildReportDataModelLocked();
+            pdf_cfg.title_override = report_config_.match_title;
+            pdf_cfg.output_language = report_config_.output_language.empty() ? "en" : report_config_.output_language;
+            pdf_cfg.template_id = report_config_.template_id;
+            pdf_cfg.layout = (report_config_.layout == "4_per_page")
+                ? report::StoryboardLayout::FourPerPage
+                : report::StoryboardLayout::TwoPerPage;
+            pdf_cfg.include_summary_charts = report_config_.include_phase_chart;
+            pdf_cfg.include_timestamps = true;
+            pdf_cfg.include_qr = report_config_.include_qr_code;
+            pdf_cfg.assets_dir = paths_.assetsDir();
+            pdf_cfg.locales_dir = paths_.localesDir();
+            pdf_cfg.snapshot_options.width = 960;
+            pdf_cfg.snapshot_options.height = 540;
+            pdf_cfg.snapshot_options.jpeg_quality = 88;
+            pdf_cfg.snapshot_options.snapshot_cache_dir = paths_.cacheDir() / L"report_snapshots";
+            if (active_project_.has_value()) {
+                pdf_cfg.project_dir = std::filesystem::path(PortablePaths::utf8ToWide(active_project_->project_dir));
+                if (!active_project_->media_path.empty()) {
+                    active_media_path = std::filesystem::path(PortablePaths::utf8ToWide(active_project_->media_path));
+                }
+            }
+            for (const auto& sb : report_storyboard_) {
+                if (!sb.image_path.empty()) {
+                    pre_captured_paths[sb.id] = sb.image_path;
+                }
+            }
+        }
+
+        const HardwareCapabilities hw_copy = hw_caps_;
+        pdf_cfg.snapshot_options.video_frame_provider = [pre_captured_paths, active_media_path, hw_copy, decodeFrameToRgba](
+            const report::ReportItem& item,
+            int w,
+            int h,
+            std::vector<uint8_t>& out_rgba
+        ) -> bool {
+            const auto pit = pre_captured_paths.find(item.id);
+            std::error_code ec;
+            if (pit != pre_captured_paths.end() && std::filesystem::exists(pit->second, ec)) {
+                cv::Mat bgr = cv::imread(PortablePaths::wideToUtf8(pit->second.wstring()), cv::IMREAD_COLOR);
+                if (!bgr.empty()) {
+                    cv::Mat resized;
+                    cv::resize(bgr, resized, cv::Size(w, h), 0, 0, cv::INTER_AREA);
+                    cv::Mat rgba;
+                    cv::cvtColor(resized, rgba, cv::COLOR_BGR2RGBA);
+                    out_rgba.assign(rgba.data, rgba.data + static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
+                    return true;
+                }
+            }
+            return decodeFrameToRgba(active_media_path, hw_copy, item.timeline_ms, w, h, out_rgba);
+        };
+
+        if (report_export_thread_.joinable()) {
+            report_export_thread_.join();
+        }
+        const std::filesystem::path out_path = *picked;
+        const std::string out_utf8 = PortablePaths::wideToUtf8(out_path.wstring());
+        report_export_running_.store(true);
+
+        report_export_thread_ = std::jthread([this, model_copy, pdf_cfg, out_path, out_utf8]() {
+            if (host_cb_.post_event_json) {
+                host_cb_.post_event_json(RpcDispatcher::makePushEventJson("report.exportProgress", {
+                    {"progress", 0.2},
+                    {"outputPath", out_utf8}
+                }));
+            }
+            const auto res = report::PdfReportWriter::generatePdf(model_copy, pdf_cfg, out_path, nullptr);
+            report_export_running_.store(false);
+            if (host_cb_.post_event_json) {
+                if (res.ok()) {
+                    host_cb_.post_event_json(RpcDispatcher::makePushEventJson("report.exportProgress", {
+                        {"progress", 1.0},
+                        {"outputPath", out_utf8}
+                    }));
+                    host_cb_.post_event_json(RpcDispatcher::makePushEventJson("report.exportComplete", {
+                        {"ok", true},
+                        {"outputPath", out_utf8},
+                        {"pageCount", res.value().page_count},
+                        {"sizeBytes", res.value().file_size_bytes}
+                    }));
+                } else {
+                    host_cb_.post_event_json(RpcDispatcher::makePushEventJson("report.exportComplete", {
+                        {"ok", false},
+                        {"outputPath", out_utf8},
+                        {"pageCount", 0},
+                        {"sizeBytes", 0},
+                        {"error", res.error().message}
+                    }));
+                }
+            }
+        });
+
+        return RpcResult::success({
+            {"canceled", false},
+            {"started", true},
+            {"outputPath", out_utf8}
+        });
+    });
+
+    dispatcher.registerMethod("report.openPdfFile", [](const nlohmann::json& params) {
+        const std::string path_utf8 = params.value("path", std::string{});
+        const bool reveal_folder = params.value("revealFolder", false);
+        if (path_utf8.empty()) {
+            return RpcResult::failure("INVALID_PARAMS", "path is required");
+        }
+        const std::filesystem::path p(PortablePaths::utf8ToWide(path_utf8));
+        const std::filesystem::path target = reveal_folder ? p.parent_path() : p;
+        ShellExecuteW(nullptr, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        return RpcResult::success({{"opened", true}});
     });
 }
 
@@ -5242,6 +5743,236 @@ nlohmann::json V2SessionBridge::board2dStateToJsonLocked() const {
         {"canUndo", board2d_cmd_stack_.canUndo()},
         {"canRedo", board2d_cmd_stack_.canRedo()},
         {"activeBoard", std::move(active_j)}
+    };
+}
+
+void V2SessionBridge::syncReportForActiveProjectLocked() {
+    report_storyboard_.clear();
+    if (active_project_.has_value() && !active_project_->name.empty()) {
+        report_config_.match_title = active_project_->name;
+    }
+    if (!project_db_.isOpen()) {
+        return;
+    }
+    const auto meta = project_db_.loadProjectMeta();
+    if (!meta.ok()) return;
+
+    const auto cfg_it = meta.value().find("v2_report_config");
+    if (cfg_it != meta.value().end() && !cfg_it->second.empty()) {
+        const auto j = nlohmann::json::parse(cfg_it->second, nullptr, false);
+        if (j.is_object()) {
+            report_config_.match_title = j.value("matchTitle", report_config_.match_title);
+            report_config_.subtitle = j.value("subtitle", report_config_.subtitle);
+            report_config_.home_team = j.value("homeTeam", report_config_.home_team);
+            report_config_.away_team = j.value("awayTeam", report_config_.away_team);
+            report_config_.match_date = j.value("matchDate", report_config_.match_date);
+            report_config_.author = j.value("author", report_config_.author);
+            report_config_.summary_notes = j.value("summaryNotes", report_config_.summary_notes);
+            report_config_.template_id = j.value("template", report_config_.template_id);
+            report_config_.layout = j.value("layout", report_config_.layout);
+            report_config_.output_language = j.value("outputLanguage", report_config_.output_language);
+            report_config_.include_qr_code = j.value("includeQrCode", report_config_.include_qr_code);
+            report_config_.include_phase_chart = j.value("includePhaseChart", report_config_.include_phase_chart);
+            report_config_.include_cover_hero = j.value("includeCoverHero", report_config_.include_cover_hero);
+        }
+    }
+
+    const auto sb_it = meta.value().find("v2_report_storyboard");
+    if (sb_it != meta.value().end() && !sb_it->second.empty()) {
+        const auto arr = nlohmann::json::parse(sb_it->second, nullptr, false);
+        if (arr.is_array()) {
+            for (const auto& item : arr) {
+                if (!item.is_object()) continue;
+                V2StoryboardItem sb;
+                sb.id = item.value("id", "");
+                sb.source_type = item.value("sourceType", "clip");
+                sb.title = item.value("title", "");
+                sb.timestamp_label = item.value("timestampLabel", "");
+                sb.phase = item.value("phase", "");
+                sb.caption = item.value("caption", "");
+                sb.image_url = item.value("imageUrl", "");
+                const std::string p = item.value("imagePath", "");
+                if (!p.empty()) sb.image_path = std::filesystem::path(PortablePaths::utf8ToWide(p));
+                sb.clip_id = item.value("clipId", "");
+                sb.board2d_id = item.value("board2dId", "");
+                sb.board2d_step_index = item.value("board2dStepIndex", size_t{0});
+                sb.timeline_ms = item.value("timelineMs", TimecodeMs{0});
+                report_storyboard_.push_back(std::move(sb));
+            }
+        }
+    }
+}
+
+void V2SessionBridge::persistReportStateLocked() {
+    if (!project_db_.isOpen()) return;
+    const nlohmann::json cfg = {
+        {"matchTitle", report_config_.match_title},
+        {"subtitle", report_config_.subtitle},
+        {"homeTeam", report_config_.home_team},
+        {"awayTeam", report_config_.away_team},
+        {"matchDate", report_config_.match_date},
+        {"author", report_config_.author},
+        {"summaryNotes", report_config_.summary_notes},
+        {"template", report_config_.template_id},
+        {"layout", report_config_.layout},
+        {"outputLanguage", report_config_.output_language},
+        {"includeQrCode", report_config_.include_qr_code},
+        {"includePhaseChart", report_config_.include_phase_chart},
+        {"includeCoverHero", report_config_.include_cover_hero}
+    };
+    (void)project_db_.updateProjectMeta("v2_report_config", cfg.dump());
+
+    nlohmann::json sb_arr = nlohmann::json::array();
+    for (const auto& s : report_storyboard_) {
+        sb_arr.push_back({
+            {"id", s.id},
+            {"sourceType", s.source_type},
+            {"title", s.title},
+            {"timestampLabel", s.timestamp_label},
+            {"phase", s.phase},
+            {"caption", s.caption},
+            {"imageUrl", s.image_url},
+            {"imagePath", PortablePaths::wideToUtf8(s.image_path.wstring())},
+            {"clipId", s.clip_id},
+            {"board2dId", s.board2d_id},
+            {"board2dStepIndex", s.board2d_step_index},
+            {"timelineMs", s.timeline_ms}
+        });
+    }
+    (void)project_db_.updateProjectMeta("v2_report_storyboard", sb_arr.dump());
+}
+
+nlohmann::json V2SessionBridge::storyboardItemToJsonLocked(const V2StoryboardItem& item) const {
+    return {
+        {"id", item.id},
+        {"sourceType", item.source_type},
+        {"title", item.title},
+        {"timestampLabel", item.timestamp_label},
+        {"phase", item.phase},
+        {"caption", item.caption},
+        {"imageUrl", item.image_url}
+    };
+}
+
+report::ReportDataModel V2SessionBridge::buildReportDataModelLocked() const {
+    report::ReportDataModel model;
+    if (project_db_.isOpen()) {
+        const auto agg = report::ReportDataAggregator::aggregateFromDatabase(project_db_);
+        if (agg.ok()) {
+            model = agg.value();
+        }
+    } else if (clip_manager_) {
+        for (const auto& c : clip_manager_->clips()) {
+            ++model.match.total_clips;
+            model.phase_counts[c.group_name.empty() ? "General" : c.group_name]++;
+            model.tag_counts[c.label]++;
+            if (c.sentiment_flag == SentimentFlag::Positive) ++model.positive_count;
+            else if (c.sentiment_flag == SentimentFlag::Negative) ++model.negative_count;
+            else ++model.neutral_count;
+            if (report::ReportDataAggregator::isSetPieceLabel(c.category_id, c.event_code, c.label)) {
+                ++model.set_piece_count;
+            }
+        }
+    }
+
+    model.match.title = report_config_.match_title;
+    model.match.home_team = report_config_.home_team;
+    model.match.away_team = report_config_.away_team;
+    model.match.match_date = report_config_.match_date;
+
+    for (const auto& b : board2d_docs_) {
+        model.board2d_docs[b.id] = b;
+    }
+
+    model.items.clear();
+    for (const auto& sb : report_storyboard_) {
+        report::ReportItem ri;
+        ri.id = sb.id;
+        ri.kind = (sb.source_type == "board2d")
+            ? report::ReportItemKind::Board2dKeyframe
+            : report::ReportItemKind::VideoFrame;
+        ri.title = sb.title;
+        ri.category = sb.phase;
+        ri.sentiment_flag = sb.sentiment;
+        ri.timestamp_label = sb.timestamp_label;
+        ri.notes = sb.caption;
+        ri.included = true;
+        ri.tagged_clip_id = sb.clip_id;
+        ri.timeline_ms = sb.timeline_ms;
+        ri.board2d_doc_id = sb.board2d_id;
+        ri.board2d_step_index = sb.board2d_step_index;
+        model.items.push_back(std::move(ri));
+    }
+
+    return model;
+}
+
+nlohmann::json V2SessionBridge::reportStateToJsonLocked() {
+    flushReadyThumbnailsLocked();
+    const report::ReportDataModel model = buildReportDataModelLocked();
+
+    static const char* kPhaseColors[] = {
+        "#5B4CE6", "#10B981", "#F59E0B", "#E05252", "#38BDF8", "#A855F7"
+    };
+    nlohmann::json phases_j = nlohmann::json::array();
+    size_t c_idx = 0;
+    for (const auto& [phase, count] : model.phase_counts) {
+        phases_j.push_back({
+            {"phase", phase},
+            {"count", count},
+            {"color", kPhaseColors[c_idx % 6]}
+        });
+        ++c_idx;
+    }
+
+    nlohmann::json avail_j = nlohmann::json::array();
+    if (clip_manager_) {
+        for (const auto& c : clip_manager_->clips()) {
+            const TimecodeMs mid = c.in_ms + (c.durationMs() / 2);
+            avail_j.push_back({
+                {"id", c.id},
+                {"label", c.label},
+                {"phase", c.group_name},
+                {"timestampMs", c.in_ms},
+                {"durationMs", c.durationMs()},
+                {"sentiment", sentimentFlagToString(c.sentiment_flag)},
+                {"notes", c.notes},
+                {"thumbnailUrl", thumbnailUrlForTimeMsLocked(mid)}
+            });
+        }
+    }
+
+    nlohmann::json sb_j = nlohmann::json::array();
+    for (const auto& s : report_storyboard_) {
+        sb_j.push_back(storyboardItemToJsonLocked(s));
+    }
+
+    return {
+        {"config", {
+            {"matchTitle", report_config_.match_title},
+            {"subtitle", report_config_.subtitle},
+            {"homeTeam", report_config_.home_team},
+            {"awayTeam", report_config_.away_team},
+            {"matchDate", report_config_.match_date},
+            {"author", report_config_.author},
+            {"summaryNotes", report_config_.summary_notes},
+            {"template", report_config_.template_id},
+            {"layout", report_config_.layout},
+            {"outputLanguage", report_config_.output_language},
+            {"includeQrCode", report_config_.include_qr_code},
+            {"includePhaseChart", report_config_.include_phase_chart},
+            {"includeCoverHero", report_config_.include_cover_hero}
+        }},
+        {"stats", {
+            {"totalClips", model.match.total_clips},
+            {"positiveCount", model.positive_count},
+            {"negativeCount", model.negative_count},
+            {"neutralCount", model.neutral_count},
+            {"setPiecesCount", model.set_piece_count},
+            {"phaseBreakdown", std::move(phases_j)}
+        }},
+        {"availableClips", std::move(avail_j)},
+        {"storyboard", std::move(sb_j)}
     };
 }
 

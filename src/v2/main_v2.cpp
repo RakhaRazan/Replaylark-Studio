@@ -222,14 +222,39 @@ int runHeadlessBridgeSelfTest(
         b2d_form.value("ok", false) &&
         b2d_form["result"]["activeBoard"]["steps"][0]["tokens"].size() >= 11;
 
-    // 10. Verify METHOD_NOT_FOUND error handling
+    // 10. Verify Phase 4B report.getState ("en" default), report.updateConfig, and board2d.captureForReport -> storyboard increment
+    const auto rep_get0 = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":26,"method":"report.getState","params":{}})")
+    );
+    const size_t sb_before = rep_get0["result"]["storyboard"].size();
+    const auto rep_upd = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":27,"method":"report.updateConfig","params":{"patch":{"matchTitle":"UCL Final","template":"dark_brief","outputLanguage":"id"}}})")
+    );
+    const auto b2d_cap = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":28,"method":"board2d.captureForReport","params":{}})")
+    );
+    const auto rep_get1 = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":29,"method":"report.getState","params":{}})")
+    );
+    const bool report_ok =
+        rep_get0.value("ok", false) &&
+        rep_get0["result"]["config"].value("outputLanguage", std::string{}) == "en" &&
+        rep_upd.value("ok", false) &&
+        rep_upd["result"]["config"].value("matchTitle", std::string{}) == "UCL Final" &&
+        rep_upd["result"]["config"].value("template", std::string{}) == "dark_brief" &&
+        rep_upd["result"]["config"].value("outputLanguage", std::string{}) == "id" &&
+        b2d_cap.value("ok", false) &&
+        rep_get1.value("ok", false) &&
+        rep_get1["result"]["storyboard"].size() == (sb_before + 1);
+
+    // 11. Verify METHOD_NOT_FOUND error handling
     const auto err_resp = nlohmann::json::parse(
-        rpc.dispatchJson(R"({"id":26,"method":"nonexistent.method","params":{}})")
+        rpc.dispatchJson(R"({"id":30,"method":"nonexistent.method","params":{}})")
     );
     const bool err_ok = !err_resp.value("ok", true) &&
                         err_resp["error"].value("code", std::string{}) == "METHOD_NOT_FOUND";
 
-    // 11. Verify --force-child-hwnd fallback selection logic explicitly
+    // 12. Verify --force-child-hwnd fallback selection logic explicitly
     V2HostConfig fallback_cfg = config;
     fallback_cfg.force_child_hwnd = true;
     const CompositionMode fallback_mode = V2HostWindow::selectCompositionMode(hw_caps, fallback_cfg);
@@ -244,7 +269,7 @@ int runHeadlessBridgeSelfTest(
 
     const bool all_ok = wv2_present && ping_ok && boot_ok && reset_lang_ok &&
                         viewport_ok && diag_ok && qtest_ok && tagging_ok && playback_ok &&
-                        editor_ok && timeline_ok && board2d_ok && err_ok && fallback_ok;
+                        editor_ok && timeline_ok && board2d_ok && report_ok && err_ok && fallback_ok;
     const auto total_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - t_start
     ).count();
@@ -274,6 +299,7 @@ int runHeadlessBridgeSelfTest(
                 {"editor_telestration_magnifier_dimming_branding", editor_ok},
                 {"timeline_sequence_ducking_transition", timeline_ok},
                 {"board2d_crud_guard_and_formation", board2d_ok},
+                {"report_default_en_config_and_storyboard", report_ok},
                 {"method_not_found", err_ok}
             }}
         }}

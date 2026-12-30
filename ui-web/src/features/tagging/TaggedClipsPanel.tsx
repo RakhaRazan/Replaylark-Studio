@@ -248,7 +248,7 @@ export function TaggedClipsPanel({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={t("tagging.search_placeholder")}
-                className="w-full rounded-md border py-1 pr-2 pl-8 text-xs outline-none focus:border-[var(--rl-accent)]"
+                className="w-full rounded-md border py-1 pr-2 pl-8 text-xs outline-none focus:border-(--rl-accent)"
                 style={{
                   backgroundColor: "var(--rl-bg-elevated)",
                   borderColor: "var(--rl-border-subtle)",
@@ -390,7 +390,7 @@ export function TaggedClipsPanel({
                         toggleSelect(clip.id);
                       }}
                       onClick={(e) => e.stopPropagation()}
-                      className="mt-1 h-3.5 w-3.5 shrink-0 accent-[var(--rl-accent)]"
+                      className="mt-1 h-3.5 w-3.5 shrink-0 accent-(--rl-accent)"
                     />
 
                     {/* Thumbnail */}
@@ -560,7 +560,7 @@ export function TaggedClipsPanel({
                   value={notesDraft}
                   onChange={(e) => setNotesDraft(e.target.value)}
                   placeholder={t("tagging.notes_label")}
-                  className="min-w-0 flex-1 rounded border px-2 py-1 text-[11px] outline-none focus:border-[var(--rl-accent)]"
+                  className="min-w-0 flex-1 rounded border px-2 py-1 text-[11px] outline-none focus:border-(--rl-accent)"
                   style={{
                     backgroundColor: "var(--rl-bg-surface)",
                     borderColor: "var(--rl-border-subtle)",

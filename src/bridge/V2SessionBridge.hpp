@@ -13,6 +13,9 @@
 #include "media/VoiceOverRecorder.hpp"
 #include "render/ExportJobQueue.hpp"
 #include "render/FrameCompositor.hpp"
+#include "report/PdfReportWriter.hpp"
+#include "report/ReportDataAggregator.hpp"
+#include "report/ReportSnapshotter.hpp"
 #include "tagging/ClipManager.hpp"
 #include "tagging/CodingBoardModel.hpp"
 #include "telestration/SceneGraph.hpp"
@@ -82,6 +85,38 @@ struct ActiveProjectSummary {
     bool is_demo = false;
 };
 
+struct V2ReportConfig {
+    std::string match_title = "Match Tactical Report";
+    std::string subtitle = "Post-Match Tactical Breakdown";
+    std::string home_team = "Home";
+    std::string away_team = "Away";
+    std::string match_date;
+    std::string author = "Match Analyst";
+    std::string summary_notes;
+    std::string template_id = "minimalist_light"; // "minimalist_light" | "dark_brief"
+    std::string layout = "2_per_page";            // "2_per_page" | "4_per_page"
+    std::string output_language = "en";
+    bool include_qr_code = true;
+    bool include_phase_chart = true;
+    bool include_cover_hero = true;
+};
+
+struct V2StoryboardItem {
+    std::string id;
+    std::string source_type = "clip"; // "clip" | "frame" | "board2d"
+    std::string title;
+    std::string timestamp_label;
+    std::string phase;
+    std::string caption;
+    std::string image_url;
+    std::filesystem::path image_path;
+    std::string clip_id;
+    std::string board2d_id;
+    size_t board2d_step_index = 0;
+    TimecodeMs timeline_ms = 0;
+    SentimentFlag sentiment = SentimentFlag::Neutral;
+};
+
 // Owns and exposes ReplaylarkCoreLib services (SettingsManager, ProjectDatabase,
 // PortablePaths, HardwareCapabilities, MediaProbe, Win32 dialogs & displays) over JSON-RPC.
 class V2SessionBridge {
@@ -135,6 +170,11 @@ private:
         board2d::BoardDocument before_state,
         const std::string& coalesce_key = ""
     );
+    void syncReportForActiveProjectLocked();
+    void persistReportStateLocked();
+    nlohmann::json reportStateToJsonLocked();
+    nlohmann::json storyboardItemToJsonLocked(const V2StoryboardItem& item) const;
+    report::ReportDataModel buildReportDataModelLocked() const;
     void pushSceneUndoSnapshotLocked(const std::string& coalesce_key = "");
     void restoreSceneSnapshotLocked(const nlohmann::json& snap);
     nlohmann::json captureSceneSnapshotLocked() const;
@@ -249,6 +289,12 @@ private:
     std::vector<nlohmann::json> report_snapshot_queue_;
     std::atomic<bool> board2d_export_running_{false};
     std::jthread board2d_export_thread_;
+
+    // Phase 4B Editorial PDF Report Studio state & async PDF export thread.
+    V2ReportConfig report_config_;
+    std::vector<V2StoryboardItem> report_storyboard_;
+    std::atomic<bool> report_export_running_{false};
+    std::jthread report_export_thread_;
 };
 
 } // namespace replaylark::bridge

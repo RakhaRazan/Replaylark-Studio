@@ -74,7 +74,7 @@ export function GuidedTour({
           <div className="flex items-center gap-1">
             <button
               type="button"
-              className="cursor-pointer rounded px-1.5 py-0.5 text-[11px] hover:bg-[var(--rl-bg-hover)]"
+              className="cursor-pointer rounded px-1.5 py-0.5 text-[11px] hover:bg-(--rl-bg-hover)"
               onClick={() =>
                 onUpdateTour({ ...tour, collapsed: !tour.collapsed })
               }
@@ -83,7 +83,7 @@ export function GuidedTour({
             </button>
             <button
               type="button"
-              className="cursor-pointer rounded px-1.5 py-0.5 text-[11px] hover:bg-[var(--rl-bg-hover)]"
+              className="cursor-pointer rounded px-1.5 py-0.5 text-[11px] hover:bg-(--rl-bg-hover)"
               onClick={() => onUpdateTour({ ...tour, dismissed: true })}
               title="Dismiss Guided Tour"
             >

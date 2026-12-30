@@ -257,7 +257,7 @@ export function CodingBoardPanel({
                     type="button"
                     onClick={() => triggerWithFlash(btn.id)}
                     className={`group relative flex flex-col items-start justify-between rounded-lg border p-2 text-left transition-transform duration-100 active:scale-95 ${
-                      isFlashing ? "scale-[0.97] ring-2 ring-[var(--rl-accent-highlight)]" : ""
+                      isFlashing ? "scale-[0.97] ring-2 ring-(--rl-accent-highlight)" : ""
                     }`}
                     style={{
                       backgroundColor: isFlashing

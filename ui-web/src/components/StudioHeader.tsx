@@ -364,7 +364,7 @@ function MenuRow({
     <button
       type="button"
       onClick={onClick}
-      className="flex w-full cursor-pointer items-center justify-between rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--rl-bg-hover)]"
+      className="flex w-full cursor-pointer items-center justify-between rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-(--rl-bg-hover)"
     >
       <span>{label}</span>
       {shortcut && (

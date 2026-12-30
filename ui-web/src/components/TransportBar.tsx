@@ -449,7 +449,7 @@ export function TransportBar({
             step={0.05}
             value={muted ? 0 : volume}
             onChange={(e) => handleVolumeChange(Number(e.target.value))}
-            className="h-1 w-16 cursor-pointer accent-[var(--rl-accent)]"
+            className="h-1 w-16 cursor-pointer accent-(--rl-accent)"
             aria-label={t("transport.audio")}
           />
         </div>

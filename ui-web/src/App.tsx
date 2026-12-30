@@ -9,10 +9,11 @@ import { TaggingWorkspace } from "./features/tagging/TaggingWorkspace";
 import { I18nProvider } from "./i18n/useI18n";
 import { useAppStore } from "./stores/appStore";
 
-// Lazy-loaded heavy modals & Editor/Tactics workspaces (code-split chunks in ui-web/dist/assets/)
+// Lazy-loaded heavy modals & Editor/Tactics/Report workspaces (code-split chunks in ui-web/dist/assets/)
 const SettingsModal = lazy(() => import("./components/SettingsModal"));
 const EditorWorkspace = lazy(() => import("./features/editor/EditorWorkspace"));
 const TacticsWorkspace = lazy(() => import("./features/tactics/TacticsWorkspace"));
+const ReportWorkspace = lazy(() => import("./features/report/ReportWorkspace"));
 
 export function App() {
   const store = useAppStore();
@@ -191,20 +192,12 @@ export function App() {
             />
           </Suspense>
         ) : (
-          /* Non-video workspace (Report) hides GL cutout cleanly */
-          <main className="rl-canvas flex flex-1 flex-col items-center justify-center p-8 text-center">
-            <h2 className="text-lg font-bold">
-              PDF Tactical Report Studio
-            </h2>
-            <p
-              className="mt-1 max-w-md text-xs"
-              style={{ color: "var(--rl-text-secondary)" }}
-            >
-              Native OpenGL viewport is automatically hidden in non-video
-              workspaces to guarantee zero Child-HWND airspace overlap. Full
-              interactive panels arrive in Phase 4.
-            </p>
-          </main>
+          <Suspense fallback={null}>
+            <ReportWorkspace
+              projectId={store.activeProject.id}
+              onPushToast={store.pushToast}
+            />
+          </Suspense>
         )}
 
         {/* Global Overlays */}

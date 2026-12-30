@@ -170,7 +170,7 @@ export function StartScreen({
               {visibleRecents.map((item) => (
                 <div
                   key={item.path}
-                  className="rl-surface group flex items-center justify-between rounded-xl border p-3 transition-colors hover:border-[var(--rl-accent)]"
+                  className="rl-surface group flex items-center justify-between rounded-xl border p-3 transition-colors hover:border-(--rl-accent)"
                 >
                   <button
                     type="button"
