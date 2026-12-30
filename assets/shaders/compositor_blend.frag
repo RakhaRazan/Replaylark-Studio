@@ -18,6 +18,10 @@ uniform int uHasBurnoutTex;
 // Resolution in pixels for anti-aliased pixel-space feathering and loupe rims.
 uniform vec2 uVideoResolution;
 
+// Keyframed Tactical Camera Zoom/Pan normalized crop rect (x, y, w, h).
+// Default (0, 0, 1, 1) = identity; keeps 3D homography + turf keying + telestrations pixel-locked.
+uniform vec4 uCameraCropRect;
+
 // Clip Transition (0 = None, 1 = Crossfade, 2 = DipToBlack).
 uniform int uTransitionMode;
 uniform float uTransitionBlend;
@@ -59,11 +63,13 @@ void main() {
     // Strict Z-order:
     // Video -> Transition -> SceneDimming -> ColorMatte -> Telestration3D ->
     // Magnifiers -> Text/Logo Overlay -> LowerThird -> Watermark -> BurnoutText.
-    vec3 col = texture(uVideoTex, vTexCoord).rgb;
+    vec2 cropW = max(uCameraCropRect.zw, vec2(1.0e-4, 1.0e-4));
+    vec2 sceneUv = clamp(uCameraCropRect.xy + vTexCoord * cropW, vec2(0.0), vec2(1.0));
+    vec3 col = texture(uVideoTex, sceneUv).rgb;
 
     // 0. Clip Transition
     if (uTransitionMode == 1) {
-        vec3 otherCol = texture(uTransitionVideoTex, vTexCoord).rgb;
+        vec3 otherCol = texture(uTransitionVideoTex, sceneUv).rgb;
         col = mix(col, otherCol, clamp(uTransitionBlend, 0.0, 1.0));
     } else if (uTransitionMode == 2) {
         col *= (1.0 - clamp(uTransitionBlend, 0.0, 1.0));
@@ -80,7 +86,7 @@ void main() {
                 break;
             }
             vec4 c = uDimmingCutouts[i];
-            vec2 deltaPx = (vTexCoord - c.xy) * res;
+            vec2 deltaPx = (sceneUv - c.xy) * res;
             vec2 radPx = max(c.zw * res, vec2(2.0, 2.0));
             vec2 q = deltaPx / radPx;
             float d = length(q);
@@ -102,12 +108,12 @@ void main() {
     col = mix(col, uColorMatte.rgb, clamp(uColorMatte.a, 0.0, 1.0));
 
     // 2. Telestration3D (pre-keyed against turf mask in Pass 3)
-    vec4 tele = texture(uTelestrationTex, vTexCoord);
+    vec4 tele = texture(uTelestrationTex, sceneUv);
     col = mix(col, tele.rgb, clamp(tele.a, 0.0, 1.0));
 
     // 2.5 Magnifier / Zoom Loupes (sampling high-res uVideoTex BEFORE telestration burn-in)
     if (uMagnifierCount > 0) {
-        vec2 fragPx = vTexCoord * res;
+        vec2 fragPx = sceneUv * res;
         float minDim = min(res.x, res.y);
         for (int i = 0; i < 4; ++i) {
             if (i >= uMagnifierCount) {
@@ -148,7 +154,7 @@ void main() {
             // Loupe interior + crisp anti-aliased rim
             float outerMask = 1.0 - smoothstep(radiusPx - 1.0, radiusPx + 0.8, distDisp);
             if (outerMask > 0.001) {
-                vec2 zoomedUv = srcUv + (vTexCoord - dispUv) / zoom;
+                vec2 zoomedUv = srcUv + (sceneUv - dispUv) / zoom;
                 vec3 magCol = texture(uVideoTex, clamp(zoomedUv, vec2(0.0), vec2(1.0))).rgb;
 
                 if (showCrosshair) {

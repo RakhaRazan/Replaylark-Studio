@@ -101,6 +101,7 @@ add_library(ReplaylarkCoreLib STATIC
     src/media/VoiceOverRecorder.cpp
     src/media/ProxyGenerator.cpp
     src/media/ThumbnailStripGen.cpp
+    src/media/WaveformExtractor.cpp
     src/vision/PitchModel.cpp
     src/vision/HomographySolver.cpp
     src/vision/PitchAutoDetector.cpp
@@ -512,7 +513,24 @@ add_test(
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 )
 
-set_tests_properties(test_coding_board_xml test_packet_index_vfr test_tagging_engine test_homography_accuracy test_telestration_scene test_time_remapper_stopframe test_board2d_and_report test_onnx_bytetrack test_i18n_parity test_hw_fallback_probe test_v2_broadcast_visuals PROPERTIES
+add_executable(test_v2_time_camera_audio
+    tests/test_v2_time_camera_audio.cpp
+)
+
+replaylark_apply_common_options(test_v2_time_camera_audio)
+
+target_link_libraries(test_v2_time_camera_audio PRIVATE
+    ReplaylarkCoreLib
+    GTest::gtest_main
+)
+
+add_test(
+    NAME test_v2_time_camera_audio
+    COMMAND test_v2_time_camera_audio
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+)
+
+set_tests_properties(test_coding_board_xml test_packet_index_vfr test_tagging_engine test_homography_accuracy test_telestration_scene test_time_remapper_stopframe test_board2d_and_report test_onnx_bytetrack test_i18n_parity test_hw_fallback_probe test_v2_broadcast_visuals test_v2_time_camera_audio PROPERTIES
     ENVIRONMENT "PATH=${CMAKE_SOURCE_DIR}/runtime;$ENV{PATH}"
 )
 
@@ -537,6 +555,10 @@ if(REPLAYLARK_BUILD_V2)
     add_executable(ReplaylarkV2 WIN32
         src/bridge/RpcDispatcher.cpp
         src/bridge/V2SessionBridge.cpp
+        src/core/MatchMomentScanner.cpp
+        src/render/GlContextManager.cpp
+        src/render/ShaderLibrary.cpp
+        src/render/FrameCompositor.cpp
         src/v2/V2HostWindow.cpp
         src/v2/main_v2.cpp
         assets/app.rc
@@ -551,6 +573,7 @@ if(REPLAYLARK_BUILD_V2)
     target_link_libraries(ReplaylarkV2 PRIVATE
         ReplaylarkCoreLib
         glad::glad
+        glfw
         "${REPLAYLARK_WV2_STATIC_LIB}"
         dcomp
         d3d11

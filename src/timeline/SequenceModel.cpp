@@ -254,6 +254,177 @@ void ProjectWatermark::clamp() noexcept {
     margin_px = std::clamp(margin_px, kMinMarginPx, kMaxMarginPx);
 }
 
+void SpeedRampSegment::clamp() noexcept {
+    if (source_start_ms < 0) source_start_ms = 0;
+    if (source_end_ms < source_start_ms) source_end_ms = source_start_ms;
+    speed = std::clamp(speed, kMinSpeed, kMaxSpeed);
+    const TimecodeMs span = source_end_ms - source_start_ms;
+    ease_ms = std::clamp(ease_ms, TimecodeMs{0}, std::max<TimecodeMs>(0, span / 2));
+}
+
+nlohmann::json SpeedRampSegment::toJson() const {
+    SpeedRampSegment copy = *this;
+    copy.clamp();
+    return nlohmann::json{
+        {"source_start_ms", copy.source_start_ms},
+        {"source_end_ms", copy.source_end_ms},
+        {"speed", copy.speed},
+        {"ease_ms", copy.ease_ms},
+        {"mute_during_slowmo", copy.mute_during_slowmo}
+    };
+}
+
+SpeedRampSegment SpeedRampSegment::fromJson(const nlohmann::json& j) {
+    SpeedRampSegment seg;
+    if (!j.is_object()) {
+        return seg;
+    }
+    seg.source_start_ms = j.value("source_start_ms", TimecodeMs{0});
+    seg.source_end_ms = j.value("source_end_ms", TimecodeMs{0});
+    seg.speed = j.value("speed", 1.0f);
+    seg.ease_ms = j.value("ease_ms", TimecodeMs{200});
+    seg.mute_during_slowmo = j.value("mute_during_slowmo", false);
+    seg.clamp();
+    return seg;
+}
+
+void CameraKeyframe::clamp() noexcept {
+    if (timeline_ms < 0) timeline_ms = 0;
+    zoom = std::clamp(zoom, kMinZoom, kMaxZoom);
+    center_x = std::clamp(center_x, 0.0f, 1.0f);
+    center_y = std::clamp(center_y, 0.0f, 1.0f);
+}
+
+nlohmann::json CameraKeyframe::toJson() const {
+    CameraKeyframe copy = *this;
+    copy.clamp();
+    return nlohmann::json{
+        {"timeline_ms", copy.timeline_ms},
+        {"zoom", copy.zoom},
+        {"center_x", copy.center_x},
+        {"center_y", copy.center_y},
+        {"easing", telestration::easingToString(copy.easing)}
+    };
+}
+
+CameraKeyframe CameraKeyframe::fromJson(const nlohmann::json& j) {
+    CameraKeyframe kf;
+    if (!j.is_object()) {
+        return kf;
+    }
+    kf.timeline_ms = j.value("timeline_ms", TimecodeMs{0});
+    kf.zoom = j.value("zoom", 1.0f);
+    kf.center_x = j.value("center_x", 0.5f);
+    kf.center_y = j.value("center_y", 0.5f);
+    if (j.contains("easing") && j["easing"].is_string()) {
+        kf.easing = telestration::easingFromString(j["easing"].get<std::string>());
+    }
+    kf.clamp();
+    return kf;
+}
+
+RectF evaluateCameraTransform(
+    const std::vector<CameraKeyframe>& keyframes,
+    TimecodeMs timeline_ms
+) noexcept {
+    if (keyframes.empty()) {
+        return RectF{0.0f, 0.0f, 1.0f, 1.0f};
+    }
+
+    auto makeSafeRect = [](float zoom, float cx, float cy) noexcept -> RectF {
+        const float z = std::clamp(zoom, CameraKeyframe::kMinZoom, CameraKeyframe::kMaxZoom);
+        if (z <= 1.0001f) {
+            return RectF{0.0f, 0.0f, 1.0f, 1.0f};
+        }
+        const float w = 1.0f / z;
+        const float h = 1.0f / z;
+        const float half_w = 0.5f * w;
+        const float half_h = 0.5f * h;
+        const float safe_cx = std::clamp(cx, half_w, 1.0f - half_w);
+        const float safe_cy = std::clamp(cy, half_h, 1.0f - half_h);
+        return RectF{
+            std::clamp(safe_cx - half_w, 0.0f, 1.0f - w),
+            std::clamp(safe_cy - half_h, 0.0f, 1.0f - h),
+            w,
+            h
+        };
+    };
+
+    // Sort a lightweight copy by timeline_ms so unsorted caller input still works deterministically.
+    std::vector<CameraKeyframe> sorted = keyframes;
+    std::stable_sort(
+        sorted.begin(),
+        sorted.end(),
+        [](const CameraKeyframe& a, const CameraKeyframe& b) {
+            return a.timeline_ms < b.timeline_ms;
+        }
+    );
+
+    if (timeline_ms <= sorted.front().timeline_ms) {
+        const auto& k = sorted.front();
+        return makeSafeRect(k.zoom, k.center_x, k.center_y);
+    }
+    if (timeline_ms >= sorted.back().timeline_ms) {
+        const auto& k = sorted.back();
+        return makeSafeRect(k.zoom, k.center_x, k.center_y);
+    }
+
+    for (size_t i = 0; i + 1 < sorted.size(); ++i) {
+        const auto& k0 = sorted[i];
+        const auto& k1 = sorted[i + 1];
+        if (timeline_ms >= k0.timeline_ms && timeline_ms <= k1.timeline_ms) {
+            const TimecodeMs span = k1.timeline_ms - k0.timeline_ms;
+            if (span <= 0) {
+                return makeSafeRect(k1.zoom, k1.center_x, k1.center_y);
+            }
+            const float raw_t = static_cast<float>(timeline_ms - k0.timeline_ms) / static_cast<float>(span);
+            const float eased_t = telestration::AnimationEvaluator::applyEasing(raw_t, k1.easing);
+            const float zoom = k0.zoom + (k1.zoom - k0.zoom) * eased_t;
+            const float cx = k0.center_x + (k1.center_x - k0.center_x) * eased_t;
+            const float cy = k0.center_y + (k1.center_y - k0.center_y) * eased_t;
+            return makeSafeRect(zoom, cx, cy);
+        }
+    }
+
+    return RectF{0.0f, 0.0f, 1.0f, 1.0f};
+}
+
+void AudioDuckingConfig::clamp() noexcept {
+    duck_db = std::clamp(duck_db, -30.0f, 0.0f);
+    video_bed_duck_db = std::clamp(video_bed_duck_db, -24.0f, 0.0f);
+    attack_ms = std::clamp(attack_ms, 10, 1000);
+    release_ms = std::clamp(release_ms, 20, 2000);
+    voice_threshold_db = std::clamp(voice_threshold_db, -60.0f, -6.0f);
+}
+
+nlohmann::json AudioDuckingConfig::toJson() const {
+    AudioDuckingConfig copy = *this;
+    copy.clamp();
+    return nlohmann::json{
+        {"enabled", copy.enabled},
+        {"duck_db", copy.duck_db},
+        {"video_bed_duck_db", copy.video_bed_duck_db},
+        {"attack_ms", copy.attack_ms},
+        {"release_ms", copy.release_ms},
+        {"voice_threshold_db", copy.voice_threshold_db}
+    };
+}
+
+AudioDuckingConfig AudioDuckingConfig::fromJson(const nlohmann::json& j) {
+    AudioDuckingConfig cfg;
+    if (!j.is_object()) {
+        return cfg;
+    }
+    cfg.enabled = j.value("enabled", true);
+    cfg.duck_db = j.value("duck_db", -12.0f);
+    cfg.video_bed_duck_db = j.value("video_bed_duck_db", -6.0f);
+    cfg.attack_ms = j.value("attack_ms", 120);
+    cfg.release_ms = j.value("release_ms", 350);
+    cfg.voice_threshold_db = j.value("voice_threshold_db", -36.0f);
+    cfg.clamp();
+    return cfg;
+}
+
 nlohmann::json ProjectWatermark::toJson() const {
     ProjectWatermark copy = *this;
     copy.clamp();
@@ -489,6 +660,22 @@ std::string SequenceModel::serializeStripMetadata(const TimelineStrip& strip) {
         j["stop_frames"] = std::move(sf_arr);
     }
 
+    if (!strip.speed_ramps.empty()) {
+        nlohmann::json sr_arr = nlohmann::json::array();
+        for (const auto& sr : strip.speed_ramps) {
+            sr_arr.push_back(sr.toJson());
+        }
+        j["speed_ramps"] = std::move(sr_arr);
+    }
+
+    if (!strip.camera_keyframes.empty()) {
+        nlohmann::json ck_arr = nlohmann::json::array();
+        for (const auto& ck : strip.camera_keyframes) {
+            ck_arr.push_back(ck.toJson());
+        }
+        j["camera_keyframes"] = std::move(ck_arr);
+    }
+
     if (strip.type == StripType::ColorMatte) {
         j["color_matte"] = {
             {"color_hex", strip.color_matte.color_hex},
@@ -584,6 +771,22 @@ TimelineStrip SequenceModel::deserializeStripRow(const TimelineStripRow& row) {
                 }
             }
 
+            if (parsed.contains("speed_ramps") && parsed["speed_ramps"].is_array()) {
+                for (const auto& item : parsed["speed_ramps"]) {
+                    if (item.is_object()) {
+                        strip.speed_ramps.push_back(SpeedRampSegment::fromJson(item));
+                    }
+                }
+            }
+
+            if (parsed.contains("camera_keyframes") && parsed["camera_keyframes"].is_array()) {
+                for (const auto& item : parsed["camera_keyframes"]) {
+                    if (item.is_object()) {
+                        strip.camera_keyframes.push_back(CameraKeyframe::fromJson(item));
+                    }
+                }
+            }
+
             if (parsed.contains("color_matte") && parsed["color_matte"].is_object()) {
                 const auto& cm = parsed["color_matte"];
                 strip.color_matte.color_hex = cm.value("color_hex", std::string{"#331D8A"});
@@ -655,20 +858,43 @@ const LowerThirdSpec* SequenceModel::activeLowerThirdAt(TimecodeMs timeline_ms) 
     return nullptr;
 }
 
+RectF SequenceModel::evaluateCameraTransform(TimecodeMs timeline_ms) const noexcept {
+    // Prefer sequence-level camera keyframes; fall back to active video strip camera keyframes.
+    if (!camera_keyframes_.empty()) {
+        return timeline::evaluateCameraTransform(camera_keyframes_, timeline_ms);
+    }
+    for (const auto& strip : strips_) {
+        if ((strip.type == StripType::Video || strip.type == StripType::Board2d) &&
+            strip.containsTimelineMs(timeline_ms) &&
+            !strip.camera_keyframes.empty()) {
+            return timeline::evaluateCameraTransform(strip.camera_keyframes, timeline_ms);
+        }
+    }
+    return RectF{0.0f, 0.0f, 1.0f, 1.0f};
+}
+
 nlohmann::json SequenceModel::broadcastVisualsToJson() const {
     nlohmann::json lts = nlohmann::json::array();
     for (const auto& lt : lower_thirds_) {
         lts.push_back(lt.toJson());
     }
+    nlohmann::json cks = nlohmann::json::array();
+    for (const auto& ck : camera_keyframes_) {
+        cks.push_back(ck.toJson());
+    }
     return nlohmann::json{
         {"lower_thirds", std::move(lts)},
-        {"watermark", watermark_.toJson()}
+        {"watermark", watermark_.toJson()},
+        {"camera_keyframes", std::move(cks)},
+        {"audio_ducking", audio_ducking_.toJson()}
     };
 }
 
 void SequenceModel::loadBroadcastVisualsFromJson(const nlohmann::json& j) {
     lower_thirds_.clear();
     watermark_ = ProjectWatermark{};
+    camera_keyframes_.clear();
+    audio_ducking_ = AudioDuckingConfig{};
     if (!j.is_object()) {
         return;
     }
@@ -681,6 +907,16 @@ void SequenceModel::loadBroadcastVisualsFromJson(const nlohmann::json& j) {
     }
     if (j.contains("watermark") && j["watermark"].is_object()) {
         watermark_ = ProjectWatermark::fromJson(j["watermark"]);
+    }
+    if (j.contains("camera_keyframes") && j["camera_keyframes"].is_array()) {
+        for (const auto& item : j["camera_keyframes"]) {
+            if (item.is_object()) {
+                camera_keyframes_.push_back(CameraKeyframe::fromJson(item));
+            }
+        }
+    }
+    if (j.contains("audio_ducking") && j["audio_ducking"].is_object()) {
+        audio_ducking_ = AudioDuckingConfig::fromJson(j["audio_ducking"]);
     }
 }
 

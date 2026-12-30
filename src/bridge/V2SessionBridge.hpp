@@ -1,10 +1,15 @@
 #pragma once
 
 #include "bridge/RpcDispatcher.hpp"
+#include "core/CommandStack.hpp"
 #include "core/HardwareCapabilities.hpp"
+#include "core/MatchMomentScanner.hpp"
 #include "core/PortablePaths.hpp"
 #include "core/SettingsManager.hpp"
 #include "data/ProjectDatabase.hpp"
+#include "media/ThumbnailStripGen.hpp"
+#include "tagging/ClipManager.hpp"
+#include "tagging/CodingBoardModel.hpp"
 #include "telestration/SceneGraph.hpp"
 #include "telestration/objects/MagnifierObject.hpp"
 #include "timeline/SequenceModel.hpp"
@@ -12,11 +17,14 @@
 #include <Windows.h>
 #include <nlohmann/json.hpp>
 
+#include <atomic>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -42,6 +50,12 @@ struct V2HostCallbacks {
     std::function<bool()> is_force_cpu;
     std::function<bool()> toggle_presenter;
     std::function<nlohmann::json()> get_presenter_state;
+    std::function<void(const std::string&)> post_event_json;
+    std::function<void(const std::filesystem::path&)> load_video;
+    std::function<void()> unload_video;
+    std::function<int64_t()> get_playhead_ms;
+    std::function<int64_t()> get_duration_ms;
+    std::function<void(int64_t)> seek_to_ms;
 };
 
 struct ActiveProjectSummary {
@@ -88,8 +102,16 @@ private:
     nlohmann::json activeProjectToJson() const;
     nlohmann::json recentProjectsToJson() const;
     nlohmann::json broadcastVisualsToJson() const;
+    nlohmann::json taggingStateToJsonLocked();
+    nlohmann::json codingBoardToJsonLocked() const;
+    nlohmann::json clipsToJsonLocked();
+    nlohmann::json suggestionsToJsonLocked() const;
     void loadBroadcastVisualsFromDbLocked();
     void persistBroadcastVisualsToDbLocked();
+    void syncTaggingForActiveProjectLocked();
+    void flushReadyThumbnailsLocked();
+    void requestClipThumbnailsLocked();
+    std::string thumbnailUrlForTimeMsLocked(TimecodeMs time_ms) const;
 
     RpcResult openProjectInternal(const std::filesystem::path& db_or_dir_path);
     RpcResult createProjectInternal(
@@ -104,6 +126,14 @@ private:
         const wchar_t* filter_label,
         const wchar_t* filter_spec
     );
+    static std::optional<std::filesystem::path> showWin32SaveFileDialog(
+        HWND owner,
+        const wchar_t* title,
+        const wchar_t* filter_label,
+        const wchar_t* filter_spec,
+        const wchar_t* default_ext,
+        const wchar_t* default_filename
+    );
 
     const PortablePaths& paths_;
     HardwareCapabilities hw_caps_;
@@ -112,8 +142,22 @@ private:
     mutable std::mutex mutex_;
     SettingsManager settings_mgr_;
     ProjectDatabase project_db_;
+    CommandStack command_stack_;
+    CodingBoardModel coding_board_;
+    std::unique_ptr<ClipManager> clip_manager_;
     std::optional<ActiveProjectSummary> active_project_;
+    std::string active_media_id_;
     std::string ui_density_ = "comfortable"; // "compact" | "comfortable"
+
+    // Phase 3A Auto-Suggest Moment Scanner & Thumbnail cache state.
+    MatchScanResult scan_result_;
+    std::atomic<bool> scan_running_{false};
+    std::atomic<bool> scan_cancel_flag_{false};
+    float scan_progress_ = 0.0f;
+    std::string scan_stage_key_;
+    std::jthread scan_thread_;
+    media::ThumbnailStripGen thumb_gen_;
+    std::unordered_map<int64_t, std::string> thumb_url_cache_;
 
     // Phase 2A broadcast visuals state exposed via visuals.* JSON-RPC methods.
     telestration::SceneDimmingParams dimming_state_;
@@ -121,6 +165,11 @@ private:
     std::unordered_map<std::string, std::pair<timeline::TransitionSpec, timeline::TransitionSpec>> transitions_state_;
     std::vector<timeline::LowerThirdSpec> lower_thirds_state_;
     timeline::ProjectWatermark watermark_state_;
+
+    // Phase 2B timeline speed ramps, keyframed camera zoom/pan, and audio auto-ducking state.
+    std::unordered_map<std::string, std::vector<timeline::SpeedRampSegment>> speed_ramps_state_;
+    std::vector<timeline::CameraKeyframe> camera_keyframes_state_;
+    timeline::AudioDuckingConfig audio_ducking_state_;
 };
 
 } // namespace replaylark::bridge

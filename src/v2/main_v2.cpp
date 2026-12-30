@@ -127,14 +127,36 @@ int runHeadlessBridgeSelfTest(
                           qtest_resp["result"].value("passed", false) &&
                           qtest_resp["result"].contains("checks");
 
-    // 6. Verify METHOD_NOT_FOUND error handling
+    // 6. Verify Phase 3A tagging.getState + playback.setRate / playback.setVolume RPCs
+    const auto tag_state_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":10,"method":"tagging.getState","params":{}})")
+    );
+    const bool tagging_ok = tag_state_resp.value("ok", false) &&
+                            tag_state_resp["result"].contains("board") &&
+                            tag_state_resp["result"]["board"].contains("buttons") &&
+                            tag_state_resp["result"].contains("clips") &&
+                            tag_state_resp["result"].contains("suggestions");
+
+    const auto rate_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":11,"method":"playback.setRate","params":{"rate":1.5}})")
+    );
+    const auto vol_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":12,"method":"playback.setVolume","params":{"volume":0.5,"muted":true}})")
+    );
+    const bool playback_ok = rate_resp.value("ok", false) &&
+                             std::abs(rate_resp["result"].value("rate", 0.0) - 1.5) < 0.01 &&
+                             vol_resp.value("ok", false) &&
+                             std::abs(vol_resp["result"].value("volume", 0.0) - 0.5) < 0.02 &&
+                             vol_resp["result"].value("muted", false) == true;
+
+    // 7. Verify METHOD_NOT_FOUND error handling
     const auto err_resp = nlohmann::json::parse(
-        rpc.dispatchJson(R"({"id":10,"method":"nonexistent.method","params":{}})")
+        rpc.dispatchJson(R"({"id":13,"method":"nonexistent.method","params":{}})")
     );
     const bool err_ok = !err_resp.value("ok", true) &&
                         err_resp["error"].value("code", std::string{}) == "METHOD_NOT_FOUND";
 
-    // 7. Verify --force-child-hwnd fallback selection logic explicitly
+    // 8. Verify --force-child-hwnd fallback selection logic explicitly
     V2HostConfig fallback_cfg = config;
     fallback_cfg.force_child_hwnd = true;
     const CompositionMode fallback_mode = V2HostWindow::selectCompositionMode(hw_caps, fallback_cfg);
@@ -148,7 +170,8 @@ int runHeadlessBridgeSelfTest(
     }
 
     const bool all_ok = wv2_present && ping_ok && boot_ok && reset_lang_ok &&
-                        viewport_ok && diag_ok && qtest_ok && err_ok && fallback_ok;
+                        viewport_ok && diag_ok && qtest_ok && tagging_ok && playback_ok &&
+                        err_ok && fallback_ok;
     const auto total_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - t_start
     ).count();
@@ -173,6 +196,8 @@ int runHeadlessBridgeSelfTest(
                 {"viewport_rect_and_visible", viewport_ok},
                 {"diagnostics", diag_ok},
                 {"quick_system_test", qtest_ok},
+                {"tagging_get_state", tagging_ok},
+                {"playback_rate_and_volume", playback_ok},
                 {"method_not_found", err_ok}
             }}
         }}

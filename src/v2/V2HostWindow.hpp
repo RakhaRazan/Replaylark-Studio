@@ -4,6 +4,11 @@
 #include "bridge/V2SessionBridge.hpp"
 #include "core/HardwareCapabilities.hpp"
 #include "core/PortablePaths.hpp"
+#include "media/AudioEngine.hpp"
+#include "media/ProxyGenerator.hpp"
+#include "media/VideoDecoder.hpp"
+#include "render/FrameCompositor.hpp"
+#include "render/ShaderLibrary.hpp"
 
 #include <Windows.h>
 #include <d3d11.h>
@@ -19,6 +24,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace replaylark::v2 {
 
@@ -119,7 +125,25 @@ private:
     void finalizeWebView2Setup();
     void resizeWebView2ToClient();
     void postJsonToUi(const std::string& utf8_json);
+    void enqueueJsonToUiThreadSafe(const std::string& utf8_json);
+    void drainUiPostQueue();
     void emitPlayheadTelemetry();
+
+    // Real video playback & audio engine controls (Phase 3A)
+    void loadVideoForPlayback(const std::filesystem::path& media_path);
+    void unloadVideoForPlayback();
+    void setPlaying(bool play);
+    void togglePlayback();
+    void seekPlaybackToMs(int64_t time_ms);
+    void stepPlaybackFrames(int64_t delta);
+    void jumpPlaybackMs(int64_t delta_ms);
+    void setPlaybackRate(double rate);
+    void setPlaybackLoop(bool enabled, std::optional<int64_t> in_ms, std::optional<int64_t> out_ms);
+    void setPlaybackVolume(std::optional<float> volume, std::optional<bool> muted);
+    nlohmann::json playbackStateJson() const;
+    int64_t currentPlayheadMs() const;
+    int64_t currentDurationMs() const;
+    void renderBlitTexture(unsigned int tex_id, int video_w, int video_h, int vx, int vy, int vw, int vh);
 
     std::filesystem::path resolveUiDistDir() const;
 
@@ -141,10 +165,41 @@ private:
     HDC gl_dc_ = nullptr;
     HGLRC gl_rc_ = nullptr;
     unsigned int gl_program_ = 0;
+    unsigned int gl_blit_program_ = 0;
     unsigned int gl_vao_ = 0;
     bool gl_ready_ = false;
     bool shut_down_ = false;
     std::atomic<bool> viewport_visible_{false};
+
+    ShaderLibrary shaders_;
+    FrameCompositor compositor_;
+    bool compositor_ready_ = false;
+
+    // Native video decode + miniaudio playback + 720p Smart Proxy
+    media::VideoDecoder video_decoder_;
+    media::AudioEngine audio_engine_;
+    media::ProxyGenerator proxy_generator_;
+    bool audio_initialized_ = false;
+
+    mutable std::mutex playback_mutex_;
+    bool video_loaded_ = false;
+    bool force_test_pattern_ = false;
+    std::filesystem::path loaded_media_path_;
+    std::shared_ptr<const media::DecodedVideoFrame> current_frame_;
+    int64_t playhead_ms_ = 0;
+    int64_t duration_ms_ = 0;
+    double media_fps_ = 30.0;
+    int64_t current_frame_index_ = 0;
+    double playback_rate_ = 1.0;
+    bool loop_enabled_ = false;
+    int64_t loop_in_ms_ = 0;
+    int64_t loop_out_ms_ = 0;
+    float volume_ = 0.85f;
+    bool muted_ = false;
+    bool telemetry_dirty_ = true;
+
+    std::mutex ui_post_mutex_;
+    std::vector<std::string> pending_ui_posts_;
 
     Microsoft::WRL::ComPtr<ID3D11Device> d3d11_device_;
     Microsoft::WRL::ComPtr<IDCompositionDevice> dcomp_device_;
@@ -159,10 +214,11 @@ private:
     mutable std::mutex state_mutex_;
     ViewportRect viewport_rect_;
     std::atomic<int> pattern_mode_{0}; // 0 = animated_pitch, 1 = demo_bars
-    std::atomic<bool> playing_{true};
+    std::atomic<bool> playing_{false};
 
     std::chrono::steady_clock::time_point start_time_;
     std::chrono::steady_clock::time_point last_frame_time_;
+    std::chrono::steady_clock::time_point last_telemetry_time_;
     double smoothed_fps_ = 60.0;
     uint64_t frame_counter_ = 0;
 };

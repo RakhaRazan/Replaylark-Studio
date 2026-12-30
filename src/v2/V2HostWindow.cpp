@@ -20,6 +20,7 @@ constexpr UINT_PTR kRenderTimerId = 1001;
 constexpr UINT kRenderIntervalMs = 16; // ~60 Hz
 constexpr UINT kMsgSyncViewport = WM_APP + 101;
 constexpr UINT kMsgSyncViewportVisibility = WM_APP + 102;
+constexpr UINT kMsgPostUiQueue = WM_APP + 103;
 constexpr wchar_t kHostWindowClass[] = L"ReplaylarkV2HostWindowClass";
 constexpr wchar_t kGlChildWindowClass[] = L"ReplaylarkV2GlChildClass";
 constexpr wchar_t kPresenterWindowClass[] = L"ReplaylarkV2PresenterClass";
@@ -132,6 +133,17 @@ void main() {
 }
 )GLSL";
 
+// Blit shader for FrameCompositor RGBA output texture (FBO row 0 = video top row -> flip Y for screen).
+const char* kBlitFragmentShader = R"GLSL(
+#version 330 core
+in vec2 vUv;
+out vec4 FragColor;
+uniform sampler2D uTex;
+void main() {
+    FragColor = texture(uTex, vec2(vUv.x, 1.0 - vUv.y));
+}
+)GLSL";
+
 // Minimal WRL COM implementation of ICoreWebView2EnvironmentOptions to pass V8 heap limit cleanly.
 class WebView2EnvOptions final
     : public Microsoft::WRL::RuntimeClass<
@@ -209,7 +221,8 @@ V2HostWindow::V2HostWindow(
       composition_mode_(selectCompositionMode(hw_caps, config)),
       webview2_version_(detectWebView2Version()),
       start_time_(std::chrono::steady_clock::now()),
-      last_frame_time_(start_time_) {
+      last_frame_time_(start_time_),
+      last_telemetry_time_(start_time_) {
     bridge::V2HostCallbacks cb;
     cb.get_host_hwnd = [this]() { return host_hwnd_; };
     cb.get_viewport_mode = [this]() { return std::string(compositionModeToString(composition_mode_)); };
@@ -218,6 +231,12 @@ V2HostWindow::V2HostWindow(
     cb.is_force_cpu = [this]() { return config_.force_cpu; };
     cb.toggle_presenter = [this]() { return togglePresenterWindow(); };
     cb.get_presenter_state = [this]() { return presenterStateJson(); };
+    cb.post_event_json = [this](const std::string& json) { enqueueJsonToUiThreadSafe(json); };
+    cb.load_video = [this](const std::filesystem::path& p) { loadVideoForPlayback(p); };
+    cb.unload_video = [this]() { unloadVideoForPlayback(); };
+    cb.get_playhead_ms = [this]() { return currentPlayheadMs(); };
+    cb.get_duration_ms = [this]() { return currentDurationMs(); };
+    cb.seek_to_ms = [this](int64_t ms) { seekPlaybackToMs(ms); };
 
     session_bridge_ = std::make_unique<bridge::V2SessionBridge>(paths_, hw_caps_, std::move(cb));
     registerAllRpcMethods(dispatcher_);
@@ -307,11 +326,25 @@ void V2HostWindow::registerPhase0RpcMethods(bridge::RpcDispatcher& dispatcher) {
     });
 
     dispatcher.registerMethod("viewport.toggleTestPattern", [this](const nlohmann::json&) {
-        const int next = (pattern_mode_.load() == 0) ? 1 : 0;
-        pattern_mode_.store(next);
+        bool use_pattern = false;
+        int next_mode = 0;
+        {
+            std::lock_guard<std::mutex> lock(playback_mutex_);
+            if (video_loaded_) {
+                force_test_pattern_ = !force_test_pattern_;
+                use_pattern = force_test_pattern_;
+            } else {
+                next_mode = (pattern_mode_.load() == 0) ? 1 : 0;
+                pattern_mode_.store(next_mode);
+                use_pattern = true;
+            }
+            telemetry_dirty_ = true;
+        }
         return bridge::RpcResult::success({
-            {"pattern_mode", next == 0 ? "animated_pitch" : "demo_bars"},
-            {"label", next == 0 ? "Animated 60fps Tactical Pitch" : "SMPTE Demo Video Test Pattern"}
+            {"pattern_mode", !use_pattern ? "video" : (pattern_mode_.load() == 0 ? "animated_pitch" : "demo_bars")},
+            {"label", !use_pattern
+                ? "Live Video Playback"
+                : (pattern_mode_.load() == 0 ? "Animated 60fps Tactical Pitch" : "SMPTE Demo Video Test Pattern")}
         });
     });
 
@@ -322,6 +355,88 @@ void V2HostWindow::registerPhase0RpcMethods(bridge::RpcDispatcher& dispatcher) {
             {"visible", vis},
             {"composition_mode", compositionModeToString(composition_mode_)}
         });
+    });
+
+    // Phase 3A playback.* (and media.* transport aliases)
+    auto handle_play = [this](const nlohmann::json&) {
+        setPlaying(true);
+        return bridge::RpcResult::success(playbackStateJson());
+    };
+    auto handle_pause = [this](const nlohmann::json&) {
+        setPlaying(false);
+        return bridge::RpcResult::success(playbackStateJson());
+    };
+    auto handle_seek = [this](const nlohmann::json& params) {
+        int64_t t_ms = 0;
+        if (params.contains("timeMs")) {
+            t_ms = params.value("timeMs", int64_t{0});
+        } else if (params.contains("time_ms")) {
+            t_ms = params.value("time_ms", int64_t{0});
+        } else {
+            return bridge::RpcResult::failure("INVALID_PARAMS", "playback.seek requires 'timeMs'");
+        }
+        seekPlaybackToMs(t_ms);
+        return bridge::RpcResult::success(playbackStateJson());
+    };
+    auto handle_step = [this](const nlohmann::json& params) {
+        const int64_t delta = params.value("delta", int64_t{1});
+        stepPlaybackFrames(delta);
+        return bridge::RpcResult::success(playbackStateJson());
+    };
+
+    dispatcher.registerMethod("playback.getState", [this](const nlohmann::json&) {
+        return bridge::RpcResult::success(playbackStateJson());
+    });
+    dispatcher.registerMethod("playback.play", handle_play);
+    dispatcher.registerMethod("media.play", handle_play);
+    dispatcher.registerMethod("playback.pause", handle_pause);
+    dispatcher.registerMethod("media.pause", handle_pause);
+    dispatcher.registerMethod("playback.toggle", [this](const nlohmann::json&) {
+        togglePlayback();
+        return bridge::RpcResult::success(playbackStateJson());
+    });
+    dispatcher.registerMethod("playback.seek", handle_seek);
+    dispatcher.registerMethod("media.seek", handle_seek);
+    dispatcher.registerMethod("playback.stepFrame", handle_step);
+    dispatcher.registerMethod("media.stepFrame", handle_step);
+    dispatcher.registerMethod("playback.jump", [this](const nlohmann::json& params) {
+        const int64_t delta_ms = params.contains("deltaMs")
+            ? params.value("deltaMs", int64_t{0})
+            : params.value("delta_ms", int64_t{0});
+        jumpPlaybackMs(delta_ms);
+        return bridge::RpcResult::success(playbackStateJson());
+    });
+    dispatcher.registerMethod("playback.setRate", [this](const nlohmann::json& params) {
+        if (!params.contains("rate") || !params["rate"].is_number()) {
+            return bridge::RpcResult::failure("INVALID_PARAMS", "playback.setRate requires numeric 'rate'");
+        }
+        setPlaybackRate(params["rate"].get<double>());
+        return bridge::RpcResult::success(playbackStateJson());
+    });
+    dispatcher.registerMethod("playback.setLoop", [this](const nlohmann::json& params) {
+        const bool enabled = params.value("enabled", false);
+        std::optional<int64_t> in_ms;
+        std::optional<int64_t> out_ms;
+        if (params.contains("inMs") && params["inMs"].is_number()) {
+            in_ms = params["inMs"].get<int64_t>();
+        }
+        if (params.contains("outMs") && params["outMs"].is_number()) {
+            out_ms = params["outMs"].get<int64_t>();
+        }
+        setPlaybackLoop(enabled, in_ms, out_ms);
+        return bridge::RpcResult::success(playbackStateJson());
+    });
+    dispatcher.registerMethod("playback.setVolume", [this](const nlohmann::json& params) {
+        std::optional<float> vol;
+        std::optional<bool> muted;
+        if (params.contains("volume") && params["volume"].is_number()) {
+            vol = params["volume"].get<float>();
+        }
+        if (params.contains("muted") && params["muted"].is_boolean()) {
+            muted = params["muted"].get<bool>();
+        }
+        setPlaybackVolume(vol, muted);
+        return bridge::RpcResult::success(playbackStateJson());
     });
 }
 
@@ -657,6 +772,30 @@ bool V2HostWindow::initOpenGlSurface() {
     }
 
     glGenVertexArrays(1, &gl_vao_);
+
+    // Compile fullscreen blit shader for FrameCompositor RGBA output
+    {
+        const GLuint bvs = compileShader(GL_VERTEX_SHADER, kPoCVertexShader);
+        const GLuint bfs = compileShader(GL_FRAGMENT_SHADER, kBlitFragmentShader);
+        if (bvs != 0 && bfs != 0) {
+            gl_blit_program_ = glCreateProgram();
+            glAttachShader(gl_blit_program_, bvs);
+            glAttachShader(gl_blit_program_, bfs);
+            glLinkProgram(gl_blit_program_);
+            GLint blit_linked = 0;
+            glGetProgramiv(gl_blit_program_, GL_LINK_STATUS, &blit_linked);
+            if (!blit_linked) {
+                glDeleteProgram(gl_blit_program_);
+                gl_blit_program_ = 0;
+            }
+        }
+        if (bvs) glDeleteShader(bvs);
+        if (bfs) glDeleteShader(bfs);
+    }
+
+    shaders_.initialize(paths_.assetsDir() / L"shaders");
+    compositor_ready_ = compositor_.initialize(shaders_).ok();
+
     gl_ready_ = true;
     return true;
 }
@@ -664,9 +803,16 @@ bool V2HostWindow::initOpenGlSurface() {
 void V2HostWindow::shutdownOpenGlSurface() noexcept {
     if (gl_dc_ && gl_rc_) {
         wglMakeCurrent(gl_dc_, gl_rc_);
+        compositor_.shutdown();
+        compositor_ready_ = false;
+        shaders_.clear();
         if (gl_vao_ != 0) {
             glDeleteVertexArrays(1, &gl_vao_);
             gl_vao_ = 0;
+        }
+        if (gl_blit_program_ != 0) {
+            glDeleteProgram(gl_blit_program_);
+            gl_blit_program_ = 0;
         }
         if (gl_program_ != 0) {
             glDeleteProgram(gl_program_);
@@ -718,6 +864,308 @@ void V2HostWindow::syncGlViewportBounds() {
     }
 }
 
+void V2HostWindow::loadVideoForPlayback(const std::filesystem::path& media_path) {
+    unloadVideoForPlayback();
+    if (media_path.empty()) return;
+
+    std::error_code ec;
+    if (!std::filesystem::exists(media_path, ec)) {
+        return;
+    }
+
+    const auto probe_res = media::MediaProbe::probe(media_path);
+    std::filesystem::path decode_path = media_path;
+
+    std::string decode_mode = "auto";
+    size_t ring_frames = 20;
+    bool auto_proxy = true;
+    std::string proxy_policy = "gt_1080p_or_hevc";
+    std::string encode_pref = "auto";
+    double max_cache_gb = 10.0;
+    if (session_bridge_) {
+        const auto& s = session_bridge_->settings();
+        decode_mode = config_.force_cpu ? "sw" : s.decode_backend;
+        ring_frames = static_cast<size_t>(std::clamp(s.ring_buffer_frames, 16, 24));
+        auto_proxy = s.auto_proxy_enabled;
+        proxy_policy = s.auto_proxy_policy;
+        encode_pref = s.encode_backend;
+        max_cache_gb = s.max_cache_gb;
+    }
+
+    if (probe_res.ok() && auto_proxy &&
+        media::ProxyGenerator::shouldAutoProxy(probe_res.value(), hw_caps_, proxy_policy)) {
+        const auto expected_proxy = media::ProxyGenerator::resolveProxyPath(paths_.cacheDir(), media_path);
+        if (std::filesystem::exists(expected_proxy, ec)) {
+            decode_path = expected_proxy;
+        } else {
+            (void)proxy_generator_.startProxyBuild(
+                media_path,
+                paths_.cacheDir(),
+                hw_caps_,
+                encode_pref,
+                max_cache_gb
+            );
+        }
+    }
+
+    const auto open_res = video_decoder_.open(decode_path, hw_caps_, decode_mode, ring_frames);
+    if (!open_res.ok()) {
+        return;
+    }
+
+    if (!audio_initialized_) {
+        audio_initialized_ = audio_engine_.initialize().ok();
+    }
+    (void)audio_engine_.openMedia(media_path);
+
+    const auto first_frame_res = video_decoder_.seekToFrame(0);
+
+    {
+        std::lock_guard<std::mutex> lock(playback_mutex_);
+        video_loaded_ = true;
+        force_test_pattern_ = false;
+        loaded_media_path_ = media_path;
+        duration_ms_ = video_decoder_.mediaInfo().duration_ms;
+        const double fps = video_decoder_.mediaInfo().fps();
+        media_fps_ = (fps > 1.0 && fps <= 240.0) ? fps : 30.0;
+        playhead_ms_ = 0;
+        current_frame_index_ = 0;
+        loop_enabled_ = false;
+        loop_in_ms_ = 0;
+        loop_out_ms_ = duration_ms_;
+        if (first_frame_res.ok()) {
+            current_frame_ = first_frame_res.value();
+            current_frame_index_ = current_frame_->frame_index;
+            playhead_ms_ = current_frame_->time_ms;
+        } else {
+            current_frame_.reset();
+        }
+        audio_engine_.pause();
+        audio_engine_.seekToTimeMs(playhead_ms_);
+        audio_engine_.setRate(playback_rate_);
+        audio_engine_.setVolume(volume_);
+        audio_engine_.setMuted(muted_);
+        playing_.store(false);
+        telemetry_dirty_ = true;
+    }
+
+    video_decoder_.requestPrefetchFrom(1);
+    emitPlayheadTelemetry();
+}
+
+void V2HostWindow::unloadVideoForPlayback() {
+    proxy_generator_.cancel();
+    audio_engine_.pause();
+    audio_engine_.closeMedia();
+    video_decoder_.close();
+    {
+        std::lock_guard<std::mutex> lock(playback_mutex_);
+        video_loaded_ = false;
+        force_test_pattern_ = false;
+        loaded_media_path_.clear();
+        current_frame_.reset();
+        playhead_ms_ = 0;
+        duration_ms_ = 0;
+        current_frame_index_ = 0;
+        loop_enabled_ = false;
+        loop_in_ms_ = 0;
+        loop_out_ms_ = 0;
+        playing_.store(false);
+        telemetry_dirty_ = true;
+    }
+}
+
+void V2HostWindow::setPlaying(bool play) {
+    {
+        std::lock_guard<std::mutex> lock(playback_mutex_);
+        if (video_loaded_ && play && duration_ms_ > 0 && playhead_ms_ >= duration_ms_ - 20) {
+            playhead_ms_ = (loop_enabled_ && loop_out_ms_ > loop_in_ms_) ? loop_in_ms_ : 0;
+            audio_engine_.seekToTimeMs(playhead_ms_);
+        }
+        playing_.store(play);
+        if (video_loaded_) {
+            if (play) {
+                audio_engine_.seekToTimeMs(playhead_ms_);
+                audio_engine_.play();
+            } else {
+                audio_engine_.pause();
+            }
+        }
+        telemetry_dirty_ = true;
+    }
+    emitPlayheadTelemetry();
+}
+
+void V2HostWindow::togglePlayback() {
+    setPlaying(!playing_.load());
+}
+
+void V2HostWindow::seekPlaybackToMs(int64_t time_ms) {
+    {
+        std::lock_guard<std::mutex> lock(playback_mutex_);
+        const int64_t clamped = (duration_ms_ > 0)
+            ? std::clamp<int64_t>(time_ms, 0, duration_ms_)
+            : std::max<int64_t>(0, time_ms);
+        playhead_ms_ = clamped;
+        if (video_loaded_ && video_decoder_.isOpen()) {
+            audio_engine_.seekToTimeMs(clamped);
+            const auto res = video_decoder_.seekToTimeMs(clamped);
+            if (res.ok() && res.value()) {
+                current_frame_ = res.value();
+                current_frame_index_ = current_frame_->frame_index;
+                playhead_ms_ = current_frame_->time_ms;
+                video_decoder_.requestPrefetchFrom(current_frame_index_ + 1);
+            }
+        }
+        telemetry_dirty_ = true;
+    }
+    emitPlayheadTelemetry();
+}
+
+void V2HostWindow::stepPlaybackFrames(int64_t delta) {
+    {
+        std::lock_guard<std::mutex> lock(playback_mutex_);
+        playing_.store(false);
+        if (video_loaded_ && video_decoder_.isOpen()) {
+            audio_engine_.pause();
+            const auto res = video_decoder_.stepFrame(delta);
+            if (res.ok() && res.value()) {
+                current_frame_ = res.value();
+                current_frame_index_ = current_frame_->frame_index;
+                playhead_ms_ = current_frame_->time_ms;
+                audio_engine_.seekToTimeMs(playhead_ms_);
+                video_decoder_.requestPrefetchFrom(current_frame_index_ + 1);
+            }
+        } else {
+            const int64_t step_ms = static_cast<int64_t>(std::llround(1000.0 / std::max(1.0, media_fps_)));
+            playhead_ms_ = std::max<int64_t>(0, playhead_ms_ + delta * step_ms);
+            current_frame_index_ = std::max<int64_t>(0, current_frame_index_ + delta);
+        }
+        telemetry_dirty_ = true;
+    }
+    emitPlayheadTelemetry();
+}
+
+void V2HostWindow::jumpPlaybackMs(int64_t delta_ms) {
+    const int64_t target = currentPlayheadMs() + delta_ms;
+    seekPlaybackToMs(target);
+}
+
+void V2HostWindow::setPlaybackRate(double rate) {
+    const double clamped = std::clamp(rate, 0.25, 4.0);
+    {
+        std::lock_guard<std::mutex> lock(playback_mutex_);
+        playback_rate_ = clamped;
+        audio_engine_.setRate(clamped);
+        telemetry_dirty_ = true;
+    }
+    emitPlayheadTelemetry();
+}
+
+void V2HostWindow::setPlaybackLoop(bool enabled, std::optional<int64_t> in_ms, std::optional<int64_t> out_ms) {
+    {
+        std::lock_guard<std::mutex> lock(playback_mutex_);
+        loop_enabled_ = enabled;
+        if (in_ms.has_value()) {
+            loop_in_ms_ = std::max<int64_t>(0, *in_ms);
+        }
+        if (out_ms.has_value()) {
+            loop_out_ms_ = std::max<int64_t>(loop_in_ms_, *out_ms);
+        }
+        telemetry_dirty_ = true;
+    }
+    emitPlayheadTelemetry();
+}
+
+void V2HostWindow::setPlaybackVolume(std::optional<float> volume, std::optional<bool> muted) {
+    {
+        std::lock_guard<std::mutex> lock(playback_mutex_);
+        if (volume.has_value()) {
+            volume_ = std::clamp(*volume, 0.0f, 1.0f);
+            audio_engine_.setVolume(volume_);
+        }
+        if (muted.has_value()) {
+            muted_ = *muted;
+            audio_engine_.setMuted(muted_);
+        }
+        telemetry_dirty_ = true;
+    }
+    emitPlayheadTelemetry();
+}
+
+int64_t V2HostWindow::currentPlayheadMs() const {
+    std::lock_guard<std::mutex> lock(playback_mutex_);
+    return playhead_ms_;
+}
+
+int64_t V2HostWindow::currentDurationMs() const {
+    std::lock_guard<std::mutex> lock(playback_mutex_);
+    return duration_ms_;
+}
+
+nlohmann::json V2HostWindow::playbackStateJson() const {
+    std::lock_guard<std::mutex> lock(playback_mutex_);
+    return {
+        {"timeMs", playhead_ms_},
+        {"durationMs", duration_ms_},
+        {"playing", playing_.load()},
+        {"fps", smoothed_fps_},
+        {"mediaFps", media_fps_},
+        {"rate", playback_rate_},
+        {"frameIndex", current_frame_index_},
+        {"volume", volume_},
+        {"muted", muted_},
+        {"loopEnabled", loop_enabled_},
+        {"loopInMs", loop_in_ms_},
+        {"loopOutMs", loop_out_ms_},
+        {"videoLoaded", video_loaded_},
+        {"decoderBackend", video_loaded_ ? video_decoder_.activeDecoderLabel() : "none"}
+    };
+}
+
+void V2HostWindow::renderBlitTexture(
+    unsigned int tex_id,
+    int video_w,
+    int video_h,
+    int vx,
+    int vy,
+    int vw,
+    int vh
+) {
+    if (tex_id == 0 || gl_blit_program_ == 0 || video_w <= 0 || video_h <= 0 || vw <= 0 || vh <= 0) {
+        return;
+    }
+
+    // Aspect-fit letterbox inside (vx, vy, vw, vh)
+    const double video_aspect = static_cast<double>(video_w) / static_cast<double>(video_h);
+    const double view_aspect = static_cast<double>(vw) / static_cast<double>(vh);
+    int draw_w = vw;
+    int draw_h = vh;
+    if (view_aspect > video_aspect) {
+        draw_w = std::max(1, static_cast<int>(std::lround(vh * video_aspect)));
+    } else {
+        draw_h = std::max(1, static_cast<int>(std::lround(vw / video_aspect)));
+    }
+    const int draw_x = vx + (vw - draw_w) / 2;
+    const int draw_y = vy + (vh - draw_h) / 2;
+
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glViewport(draw_x, draw_y, draw_w, draw_h);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+
+    glUseProgram(gl_blit_program_);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, tex_id);
+    glUniform1i(glGetUniformLocation(gl_blit_program_, "uTex"), 0);
+
+    glBindVertexArray(gl_vao_);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glBindVertexArray(0);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glUseProgram(0);
+}
+
 void V2HostWindow::renderOpenGlFrame() {
     if (!gl_ready_ || !gl_dc_ || !gl_rc_) return;
 
@@ -732,6 +1180,57 @@ void V2HostWindow::renderOpenGlFrame() {
         std::chrono::duration<double>(now - start_time_).count()
     );
 
+    // Advance real video playback clock & decode next frame if needed
+    std::shared_ptr<const media::DecodedVideoFrame> frame_to_draw;
+    bool use_video = false;
+    bool should_push_telemetry = false;
+    {
+        std::lock_guard<std::mutex> lock(playback_mutex_);
+        if (video_loaded_ && !force_test_pattern_) {
+            use_video = true;
+            if (playing_.load() && video_decoder_.isOpen()) {
+                int64_t t_ms = audio_engine_.currentAudioTimeMs();
+                if (loop_enabled_ && loop_out_ms_ > loop_in_ms_ && t_ms >= loop_out_ms_) {
+                    t_ms = loop_in_ms_;
+                    audio_engine_.seekToTimeMs(t_ms);
+                } else if (duration_ms_ > 0 && t_ms >= duration_ms_) {
+                    if (loop_enabled_) {
+                        t_ms = 0;
+                        audio_engine_.seekToTimeMs(0);
+                    } else {
+                        t_ms = duration_ms_;
+                        playing_.store(false);
+                        audio_engine_.pause();
+                        telemetry_dirty_ = true;
+                    }
+                }
+                playhead_ms_ = t_ms;
+
+                const int64_t est_frame = static_cast<int64_t>(
+                    std::floor((static_cast<double>(t_ms) * media_fps_) / 1000.0)
+                );
+                if (!current_frame_ || est_frame != current_frame_index_) {
+                    const auto res = video_decoder_.seekToTimeMs(t_ms);
+                    if (res.ok() && res.value()) {
+                        current_frame_ = res.value();
+                        current_frame_index_ = current_frame_->frame_index;
+                        video_decoder_.requestPrefetchFrom(current_frame_index_ + 1);
+                    }
+                }
+            }
+            frame_to_draw = current_frame_;
+        }
+
+        const auto since_telem_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            now - last_telemetry_time_
+        ).count();
+        if (telemetry_dirty_ || (playing_.load() && since_telem_ms >= 15) || since_telem_ms >= 120) {
+            should_push_telemetry = true;
+            telemetry_dirty_ = false;
+            last_telemetry_time_ = now;
+        }
+    }
+
     wglMakeCurrent(gl_dc_, gl_rc_);
 
     RECT target_rc{};
@@ -739,60 +1238,124 @@ void V2HostWindow::renderOpenGlFrame() {
     const int fb_w = std::max<int>(1, target_rc.right - target_rc.left);
     const int fb_h = std::max<int>(1, target_rc.bottom - target_rc.top);
 
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, fb_w, fb_h);
     glClearColor(0.059f, 0.063f, 0.071f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
 
     if (!viewport_visible_.load()) {
         SwapBuffers(gl_dc_);
+        if (webview_ && should_push_telemetry) {
+            emitPlayheadTelemetry();
+        }
         return;
     }
 
+    int vx = 0;
+    int vy = 0;
+    int vw = fb_w;
+    int vh = fb_h;
     if (composition_mode_ == CompositionMode::DirectComposition) {
         ViewportRect rect;
         {
             std::lock_guard<std::mutex> lock(state_mutex_);
             rect = viewport_rect_;
         }
-        const int vx = static_cast<int>(std::lround(rect.x * rect.dpr));
-        const int vw = std::max(1, static_cast<int>(std::lround(rect.width * rect.dpr)));
-        const int vh = std::max(1, static_cast<int>(std::lround(rect.height * rect.dpr)));
-        const int vy = std::max(0, fb_h - static_cast<int>(std::lround((rect.y + rect.height) * rect.dpr)));
-        glViewport(vx, vy, vw, vh);
+        vx = static_cast<int>(std::lround(rect.x * rect.dpr));
+        vw = std::max(1, static_cast<int>(std::lround(rect.width * rect.dpr)));
+        vh = std::max(1, static_cast<int>(std::lround(rect.height * rect.dpr)));
+        vy = std::max(0, fb_h - static_cast<int>(std::lround((rect.y + rect.height) * rect.dpr)));
     }
 
-    glUseProgram(gl_program_);
-    glUniform1f(glGetUniformLocation(gl_program_, "uTime"), playing_.load() ? elapsed_sec : 0.0f);
-    glUniform2f(glGetUniformLocation(gl_program_, "uResolution"), static_cast<float>(fb_w), static_cast<float>(fb_h));
-    glUniform1i(glGetUniformLocation(gl_program_, "uPatternMode"), pattern_mode_.load());
+    if (use_video && frame_to_draw && compositor_ready_) {
+        CompositorVideoInput vin;
+        vin.width = frame_to_draw->width;
+        vin.height = frame_to_draw->height;
+        // FrameCompositor: 0 = NV12, 1 = YUV420P
+        vin.pixel_format = (frame_to_draw->pixel_format == media::VideoPixelFormat::NV12) ? 0 : 1;
+        vin.color_space = frame_to_draw->bt709 ? 1 : 0;
+        vin.full_range = frame_to_draw->full_range ? 1 : 0;
+        vin.plane_y = frame_to_draw->plane_y.data();
+        vin.plane_u = frame_to_draw->plane_u.data();
+        vin.plane_v = frame_to_draw->plane_v.empty() ? nullptr : frame_to_draw->plane_v.data();
+        vin.stride_y = frame_to_draw->stride_y;
+        vin.stride_u = frame_to_draw->stride_u;
+        vin.stride_v = frame_to_draw->stride_v;
 
-    glBindVertexArray(gl_vao_);
-    glDrawArrays(GL_TRIANGLES, 0, 3);
-    glBindVertexArray(0);
-    glUseProgram(0);
+        telestration::EvaluationContext eval_ctx;
+        eval_ctx.video_width = vin.width;
+        eval_ctx.video_height = vin.height;
+        CompositorOptions opts;
+        opts.turf_keying_enabled = false;
+
+        if (compositor_.renderFrame(vin, nullptr, frame_to_draw->time_ms, eval_ctx, opts).ok()) {
+            renderBlitTexture(
+                compositor_.outputTextureId(),
+                vin.width,
+                vin.height,
+                vx,
+                vy,
+                vw,
+                vh
+            );
+        }
+    } else {
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glViewport(vx, vy, vw, vh);
+        glUseProgram(gl_program_);
+        glUniform1f(glGetUniformLocation(gl_program_, "uTime"), playing_.load() ? elapsed_sec : 0.0f);
+        glUniform2f(glGetUniformLocation(gl_program_, "uResolution"), static_cast<float>(vw), static_cast<float>(vh));
+        glUniform1i(glGetUniformLocation(gl_program_, "uPatternMode"), pattern_mode_.load());
+
+        glBindVertexArray(gl_vao_);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glBindVertexArray(0);
+        glUseProgram(0);
+    }
 
     SwapBuffers(gl_dc_);
 
     ++frame_counter_;
-    if (webview_ && (frame_counter_ % 2 == 0)) {
+    if (webview_ && should_push_telemetry) {
         emitPlayheadTelemetry();
     }
 }
 
 void V2HostWindow::emitPlayheadTelemetry() {
-    const auto now = std::chrono::steady_clock::now();
-    const int64_t time_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-        now - start_time_
-    ).count();
+    if (!webview_ || shut_down_) return;
 
-    const std::string json = bridge::RpcDispatcher::makePushEventJson("telemetry.playhead", {
-        {"time_ms", time_ms},
-        {"fps", smoothed_fps_},
-        {"playing", playing_.load()},
-        {"composition_mode", compositionModeToString(composition_mode_)},
-        {"pattern_mode", pattern_mode_.load() == 0 ? "animated_pitch" : "demo_bars"}
-    });
-    postJsonToUi(json);
+    nlohmann::json payload;
+    {
+        std::lock_guard<std::mutex> lock(playback_mutex_);
+        const int64_t t_ms = video_loaded_
+            ? playhead_ms_
+            : std::chrono::duration_cast<std::chrono::milliseconds>(
+                  std::chrono::steady_clock::now() - start_time_
+              ).count();
+        payload = {
+            {"timeMs", t_ms},
+            {"durationMs", duration_ms_},
+            {"playing", playing_.load()},
+            {"fps", smoothed_fps_},
+            {"mediaFps", media_fps_},
+            {"rate", playback_rate_},
+            {"frameIndex", current_frame_index_},
+            {"volume", volume_},
+            {"muted", muted_},
+            {"loopEnabled", loop_enabled_},
+            {"loopInMs", loop_in_ms_},
+            {"loopOutMs", loop_out_ms_},
+            {"videoLoaded", video_loaded_},
+            {"time_ms", t_ms},
+            {"composition_mode", compositionModeToString(composition_mode_)},
+            {"pattern_mode", (video_loaded_ && !force_test_pattern_)
+                ? "video"
+                : (pattern_mode_.load() == 0 ? "animated_pitch" : "demo_bars")}
+        };
+    }
+
+    const std::string json = bridge::RpcDispatcher::makePushEventJson("telemetry.playhead", payload);
+    enqueueJsonToUiThreadSafe(json);
 }
 
 bool V2HostWindow::initWebView2() {
@@ -904,6 +1467,13 @@ void V2HostWindow::finalizeWebView2Setup() {
             paths_.assetsDir().c_str(),
             COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW
         );
+        std::error_code ec;
+        std::filesystem::create_directories(paths_.cacheDir(), ec);
+        webview3->SetVirtualHostNameToFolderMapping(
+            L"cache.replaylark.local",
+            paths_.cacheDir().c_str(),
+            COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW
+        );
     }
 
     // Wire incoming JSON-RPC messages + WebView2 native file drop AdditionalObjects (UI -> C++)
@@ -970,10 +1540,37 @@ void V2HostWindow::postJsonToUi(const std::string& utf8_json) {
     webview_->PostWebMessageAsJson(wide.c_str());
 }
 
+void V2HostWindow::enqueueJsonToUiThreadSafe(const std::string& utf8_json) {
+    if (shut_down_ || !host_hwnd_) return;
+    {
+        std::lock_guard<std::mutex> lock(ui_post_mutex_);
+        if (pending_ui_posts_.size() > 256) {
+            pending_ui_posts_.erase(pending_ui_posts_.begin());
+        }
+        pending_ui_posts_.push_back(utf8_json);
+    }
+    PostMessageW(host_hwnd_, kMsgPostUiQueue, 0, 0);
+}
+
+void V2HostWindow::drainUiPostQueue() {
+    std::vector<std::string> batch;
+    {
+        std::lock_guard<std::mutex> lock(ui_post_mutex_);
+        batch.swap(pending_ui_posts_);
+    }
+    for (const auto& msg : batch) {
+        postJsonToUi(msg);
+    }
+}
+
 void V2HostWindow::handleForwardedShortcut(WPARAM vk) {
     const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
     if (vk == VK_SPACE) {
-        playing_.store(!playing_.load());
+        togglePlayback();
+    } else if (vk == VK_LEFT) {
+        stepPlaybackFrames(-1);
+    } else if (vk == VK_RIGHT) {
+        stepPlaybackFrames(1);
     } else if (vk == VK_F11) {
         togglePresenterWindow();
     } else if (ctrl && vk == 'K') {
@@ -1045,6 +1642,10 @@ void V2HostWindow::shutdown() noexcept {
     if (host_hwnd_) {
         KillTimer(host_hwnd_, kRenderTimerId);
     }
+
+    proxy_generator_.cancel();
+    audio_engine_.shutdown();
+    video_decoder_.close();
 
     if (presenter_hwnd_ && IsWindow(presenter_hwnd_)) {
         DestroyWindow(presenter_hwnd_);
@@ -1149,6 +1750,10 @@ LRESULT V2HostWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             if (composition_mode_ == CompositionMode::ChildHwndFallback && gl_hwnd_) {
                 ShowWindow(gl_hwnd_, (wparam != 0) ? SW_SHOWNA : SW_HIDE);
             }
+            return 0;
+
+        case kMsgPostUiQueue:
+            drainUiPostQueue();
             return 0;
 
         case WM_DROPFILES:

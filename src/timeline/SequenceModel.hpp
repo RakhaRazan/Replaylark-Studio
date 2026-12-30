@@ -2,6 +2,7 @@
 
 #include "core/Types.hpp"
 #include "data/ProjectDatabase.hpp"
+#include "telestration/AnimationEvaluator.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -43,6 +44,56 @@ struct StopFrameSegment {
     std::string id;
     TimecodeMs anchor_src_ms = 0;
     TimecodeMs hold_duration_ms = 500;
+};
+
+struct SpeedRampSegment {
+    static constexpr float kMinSpeed = 0.20f;
+    static constexpr float kMaxSpeed = 4.0f;
+
+    TimecodeMs source_start_ms = 0;
+    TimecodeMs source_end_ms = 0;
+    float speed = 1.0f;
+    TimecodeMs ease_ms = 200;
+    bool mute_during_slowmo = false;
+
+    void clamp() noexcept;
+    nlohmann::json toJson() const;
+    static SpeedRampSegment fromJson(const nlohmann::json& j);
+};
+
+struct CameraKeyframe {
+    static constexpr float kMinZoom = 1.0f;
+    static constexpr float kMaxZoom = 3.5f;
+
+    TimecodeMs timeline_ms = 0;
+    float zoom = 1.0f;
+    float center_x = 0.5f;
+    float center_y = 0.5f;
+    telestration::EasingType easing = telestration::EasingType::EaseInOutCubic;
+
+    void clamp() noexcept;
+    nlohmann::json toJson() const;
+    static CameraKeyframe fromJson(const nlohmann::json& j);
+};
+
+// Evaluates smoothly interpolated, border-safe normalized crop rect (x, y, w, h) at timeline_ms.
+// Guarantees x >= 0, y >= 0, x + w <= 1, y + h <= 1 (zero black borders at any zoom/corner).
+RectF evaluateCameraTransform(
+    const std::vector<CameraKeyframe>& keyframes,
+    TimecodeMs timeline_ms
+) noexcept;
+
+struct AudioDuckingConfig {
+    bool enabled = true;
+    float duck_db = -12.0f;            // Music attenuation when voice-over is active
+    float video_bed_duck_db = -6.0f;   // Optional crowd bed attenuation on video track
+    int attack_ms = 120;
+    int release_ms = 350;
+    float voice_threshold_db = -36.0f;
+
+    void clamp() noexcept;
+    nlohmann::json toJson() const;
+    static AudioDuckingConfig fromJson(const nlohmann::json& j);
 };
 
 struct ColorMattePayload {
@@ -189,6 +240,8 @@ struct TimelineStrip {
     TransitionSpec transition_out;
 
     std::vector<StopFrameSegment> stop_frames;
+    std::vector<SpeedRampSegment> speed_ramps;
+    std::vector<CameraKeyframe> camera_keyframes;
     ColorMattePayload color_matte;
     TextOverlayPayload text_overlay;
     ImageOverlayPayload image_overlay;
@@ -242,6 +295,13 @@ public:
     const ProjectWatermark& watermark() const noexcept { return watermark_; }
     ProjectWatermark& mutableWatermark() noexcept { return watermark_; }
 
+    const std::vector<CameraKeyframe>& cameraKeyframes() const noexcept { return camera_keyframes_; }
+    std::vector<CameraKeyframe>& mutableCameraKeyframes() noexcept { return camera_keyframes_; }
+    RectF evaluateCameraTransform(TimecodeMs timeline_ms) const noexcept;
+
+    const AudioDuckingConfig& audioDucking() const noexcept { return audio_ducking_; }
+    AudioDuckingConfig& mutableAudioDucking() noexcept { return audio_ducking_; }
+
     nlohmann::json broadcastVisualsToJson() const;
     void loadBroadcastVisualsFromJson(const nlohmann::json& j);
 
@@ -258,6 +318,8 @@ private:
     std::vector<TimelineStrip> strips_;
     std::vector<LowerThirdSpec> lower_thirds_;
     ProjectWatermark watermark_;
+    std::vector<CameraKeyframe> camera_keyframes_;
+    AudioDuckingConfig audio_ducking_;
 };
 
 } // namespace replaylark::timeline

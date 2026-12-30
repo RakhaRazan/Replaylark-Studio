@@ -1,7 +1,9 @@
 #include "bridge/V2SessionBridge.hpp"
 
 #include "data/ProjectSession.hpp"
+#include "data/XmlInterchange.hpp"
 #include "media/MediaProbe.hpp"
+#include "media/WaveformExtractor.hpp"
 
 #include <psapi.h>
 #include <shellapi.h>
@@ -10,6 +12,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <cstring>
 #include <fstream>
 #include <sstream>
 
@@ -48,6 +52,66 @@ double queryProcessRssMb() {
     return 0.0;
 }
 
+SentimentFlag parseSentimentFlag(const std::string& raw) noexcept {
+    if (raw == "positive") return SentimentFlag::Positive;
+    if (raw == "negative") return SentimentFlag::Negative;
+    return SentimentFlag::Neutral;
+}
+
+const char* suggestionStatusToString(SuggestionStatus st) noexcept {
+    switch (st) {
+        case SuggestionStatus::Accepted: return "accepted";
+        case SuggestionStatus::Skipped: return "skipped";
+        case SuggestionStatus::Pending: return "pending";
+    }
+    return "pending";
+}
+
+// Writes a 160x90 RGBA buffer as a standard 24-bit BMP for zero-dependency WebView2 <img> loading.
+bool writeRgbaAsBmp(const std::filesystem::path& out_path, int width, int height, const std::vector<uint8_t>& rgba) {
+    if (width <= 0 || height <= 0 || rgba.size() < static_cast<size_t>(width) * static_cast<size_t>(height) * 4) {
+        return false;
+    }
+    const int row_stride = ((width * 3) + 3) & ~3;
+    const uint32_t pixel_bytes = static_cast<uint32_t>(row_stride * height);
+    const uint32_t file_size = 54u + pixel_bytes;
+
+    uint8_t header[54]{};
+    header[0] = 'B';
+    header[1] = 'M';
+    std::memcpy(header + 2, &file_size, 4);
+    const uint32_t data_offset = 54u;
+    std::memcpy(header + 10, &data_offset, 4);
+    const uint32_t dib_size = 40u;
+    std::memcpy(header + 14, &dib_size, 4);
+    std::memcpy(header + 18, &width, 4);
+    const int32_t neg_height = -height; // top-down DIB
+    std::memcpy(header + 22, &neg_height, 4);
+    const uint16_t planes = 1;
+    const uint16_t bpp = 24;
+    std::memcpy(header + 26, &planes, 2);
+    std::memcpy(header + 28, &bpp, 2);
+    std::memcpy(header + 34, &pixel_bytes, 4);
+
+    std::error_code ec;
+    std::filesystem::create_directories(out_path.parent_path(), ec);
+    std::ofstream ofs(out_path, std::ios::binary | std::ios::trunc);
+    if (!ofs.is_open()) return false;
+    ofs.write(reinterpret_cast<const char*>(header), sizeof(header));
+
+    std::vector<uint8_t> row(static_cast<size_t>(row_stride), 0);
+    for (int y = 0; y < height; ++y) {
+        const size_t src_row = static_cast<size_t>(y) * static_cast<size_t>(width) * 4;
+        for (int x = 0; x < width; ++x) {
+            row[static_cast<size_t>(x) * 3 + 0] = rgba[src_row + static_cast<size_t>(x) * 4 + 2]; // B
+            row[static_cast<size_t>(x) * 3 + 1] = rgba[src_row + static_cast<size_t>(x) * 4 + 1]; // G
+            row[static_cast<size_t>(x) * 3 + 2] = rgba[src_row + static_cast<size_t>(x) * 4 + 0]; // R
+        }
+        ofs.write(reinterpret_cast<const char*>(row.data()), row_stride);
+    }
+    return ofs.good();
+}
+
 } // namespace
 
 V2SessionBridge::V2SessionBridge(
@@ -57,14 +121,25 @@ V2SessionBridge::V2SessionBridge(
 )
     : paths_(paths),
       hw_caps_(hw_caps),
-      host_cb_(std::move(host_callbacks)) {
+      host_cb_(std::move(host_callbacks)),
+      clip_manager_(std::make_unique<ClipManager>(project_db_, command_stack_)) {
     const auto load_res = settings_mgr_.load(paths_.settingsPath());
     if (!load_res.ok()) {
         settings_mgr_.resetToDefaults();
     }
+    const std::filesystem::path boards_dir = paths_.assetsDir() / L"templates" / L"coding_boards";
+    const std::string preset = (settings_mgr_.settings().active_coding_board == "simple_youth")
+        ? "Simple_Youth.json"
+        : "Pro_Tactical.json";
+    (void)coding_board_.loadBuiltInTemplate(boards_dir, preset);
 }
 
 V2SessionBridge::~V2SessionBridge() {
+    scan_cancel_flag_.store(true);
+    if (scan_thread_.joinable()) {
+        scan_thread_.join();
+    }
+    thumb_gen_.cancel();
     project_db_.close();
 }
 
@@ -311,6 +386,64 @@ std::optional<std::filesystem::path> V2SessionBridge::showWin32OpenFileDialog(
     return result;
 }
 
+std::optional<std::filesystem::path> V2SessionBridge::showWin32SaveFileDialog(
+    HWND owner,
+    const wchar_t* title,
+    const wchar_t* filter_label,
+    const wchar_t* filter_spec,
+    const wchar_t* default_ext,
+    const wchar_t* default_filename
+) {
+    Microsoft::WRL::ComPtr<IFileSaveDialog> dlg;
+    HRESULT hr = CoCreateInstance(
+        CLSID_FileSaveDialog,
+        nullptr,
+        CLSCTX_INPROC_SERVER,
+        IID_PPV_ARGS(&dlg)
+    );
+    if (FAILED(hr) || !dlg) {
+        return std::nullopt;
+    }
+
+    dlg->SetTitle(title);
+    COMDLG_FILTERSPEC spec[] = {
+        {filter_label, filter_spec},
+        {L"All Files (*.*)", L"*.*"}
+    };
+    dlg->SetFileTypes(2, spec);
+    dlg->SetFileTypeIndex(1);
+    if (default_ext) {
+        dlg->SetDefaultExtension(default_ext);
+    }
+    if (default_filename) {
+        dlg->SetFileName(default_filename);
+    }
+
+    DWORD opts = 0;
+    if (SUCCEEDED(dlg->GetOptions(&opts))) {
+        dlg->SetOptions(opts | FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST);
+    }
+
+    hr = dlg->Show(owner);
+    if (FAILED(hr)) {
+        return std::nullopt;
+    }
+
+    Microsoft::WRL::ComPtr<IShellItem> item;
+    if (FAILED(dlg->GetResult(&item)) || !item) {
+        return std::nullopt;
+    }
+
+    PWSTR file_path = nullptr;
+    if (FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &file_path)) || !file_path) {
+        return std::nullopt;
+    }
+
+    std::filesystem::path result(file_path);
+    CoTaskMemFree(file_path);
+    return result;
+}
+
 RpcResult V2SessionBridge::openProjectInternal(const std::filesystem::path& db_or_dir_path) {
     std::filesystem::path project_dir = db_or_dir_path;
     if (project_dir.extension() == L".db") {
@@ -335,6 +468,7 @@ RpcResult V2SessionBridge::openProjectInternal(const std::filesystem::path& db_o
     summary.is_demo = (summary.id == "demo_session");
 
     if (sess.primary_media.has_value()) {
+        active_media_id_ = sess.primary_media->id;
         summary.media_name = sess.primary_media->display_name;
         summary.media_path = PortablePaths::wideToUtf8(sess.resolved_media_path.wstring());
         summary.media_width = sess.primary_media->width;
@@ -343,12 +477,19 @@ RpcResult V2SessionBridge::openProjectInternal(const std::filesystem::path& db_o
         summary.fps = (sess.primary_media->fps_den > 0)
             ? static_cast<double>(sess.primary_media->fps_num) / static_cast<double>(sess.primary_media->fps_den)
             : 30.0;
+    } else {
+        active_media_id_.clear();
     }
 
     active_project_ = summary;
     loadBroadcastVisualsFromDbLocked();
+    syncTaggingForActiveProjectLocked();
     settings_mgr_.addRecentProject(summary.project_dir);
     (void)settings_mgr_.save(paths_.settingsPath());
+
+    if (host_cb_.load_video && !summary.media_path.empty()) {
+        host_cb_.load_video(std::filesystem::path(PortablePaths::utf8ToWide(summary.media_path)));
+    }
 
     return RpcResult::success({
         {"activeProject", activeProjectToJson()},
@@ -468,6 +609,7 @@ RpcResult V2SessionBridge::openDemo3DInternal() {
     summary.clip_count = inserted_clips;
     summary.is_demo = true;
     if (sess.primary_media.has_value()) {
+        active_media_id_ = sess.primary_media->id;
         summary.media_name = sess.primary_media->display_name;
         summary.media_path = PortablePaths::wideToUtf8(demo_mp4.wstring());
         summary.media_width = sess.primary_media->width;
@@ -476,9 +618,15 @@ RpcResult V2SessionBridge::openDemo3DInternal() {
         summary.fps = (sess.primary_media->fps_den > 0)
             ? static_cast<double>(sess.primary_media->fps_num) / static_cast<double>(sess.primary_media->fps_den)
             : 30.0;
+    } else {
+        active_media_id_.clear();
     }
 
     active_project_ = summary;
+    syncTaggingForActiveProjectLocked();
+    if (host_cb_.load_video) {
+        host_cb_.load_video(demo_mp4);
+    }
     return RpcResult::success({
         {"activeProject", activeProjectToJson()},
         {"recentProjects", recentProjectsToJson()}
@@ -771,9 +919,20 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
     });
 
     dispatcher.registerMethod("project.close", [this](const nlohmann::json&) {
+        scan_cancel_flag_.store(true);
+        if (scan_thread_.joinable()) {
+            scan_thread_.join();
+        }
+        thumb_gen_.cancel();
+        if (host_cb_.unload_video) {
+            host_cb_.unload_video();
+        }
         std::lock_guard<std::mutex> lock(mutex_);
         project_db_.close();
         active_project_.reset();
+        active_media_id_.clear();
+        scan_result_ = MatchScanResult{};
+        thumb_url_cache_.clear();
         return RpcResult::success({{"closed", true}});
     });
 
@@ -1083,6 +1242,638 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
         }
         return RpcResult::success(watermark_state_.toJson());
     });
+
+    // -----------------------------------------------------------------------
+    // timeline.* (Phase 2B: Speed Ramping, Camera Keyframes, Audio Waveform, Auto-Ducking)
+    // -----------------------------------------------------------------------
+    dispatcher.registerMethod("timeline.setSpeedRamp", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string strip_id = params.value("stripId", std::string{});
+        if (strip_id.empty()) {
+            return RpcResult::failure("INVALID_PARAMS", "timeline.setSpeedRamp requires 'stripId'");
+        }
+        std::vector<timeline::SpeedRampSegment> segs;
+        if (params.contains("segments") && params["segments"].is_array()) {
+            for (const auto& item : params["segments"]) {
+                if (item.is_object()) {
+                    segs.push_back(timeline::SpeedRampSegment::fromJson(item));
+                }
+            }
+        }
+        speed_ramps_state_[strip_id] = std::move(segs);
+        persistBroadcastVisualsToDbLocked();
+
+        nlohmann::json out_arr = nlohmann::json::array();
+        for (const auto& s : speed_ramps_state_[strip_id]) {
+            out_arr.push_back(s.toJson());
+        }
+        return RpcResult::success({{"stripId", strip_id}, {"segments", out_arr}});
+    });
+
+    dispatcher.registerMethod("timeline.setCameraKeyframes", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        camera_keyframes_state_.clear();
+        if (params.contains("keyframes") && params["keyframes"].is_array()) {
+            for (const auto& item : params["keyframes"]) {
+                if (item.is_object()) {
+                    camera_keyframes_state_.push_back(timeline::CameraKeyframe::fromJson(item));
+                }
+            }
+        }
+        std::stable_sort(
+            camera_keyframes_state_.begin(),
+            camera_keyframes_state_.end(),
+            [](const timeline::CameraKeyframe& a, const timeline::CameraKeyframe& b) {
+                return a.timeline_ms < b.timeline_ms;
+            }
+        );
+        persistBroadcastVisualsToDbLocked();
+
+        nlohmann::json out_arr = nlohmann::json::array();
+        for (const auto& k : camera_keyframes_state_) {
+            out_arr.push_back(k.toJson());
+        }
+        return RpcResult::success({{"keyframes", out_arr}});
+    });
+
+    dispatcher.registerMethod("timeline.getAudioWaveform", [this](const nlohmann::json& params) {
+        std::string media_path_utf8 = params.value("mediaPath", std::string{});
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (media_path_utf8.empty() && active_project_.has_value()) {
+                media_path_utf8 = active_project_->media_path;
+            }
+        }
+        if (media_path_utf8.empty()) {
+            return RpcResult::failure("INVALID_PARAMS", "timeline.getAudioWaveform requires 'mediaPath' or an active project media");
+        }
+        const int buckets_per_sec = std::clamp(params.value("bucketsPerSecond", 20), 1, 200);
+        const TimecodeMs start_ms = params.value("startMs", TimecodeMs{0});
+        const TimecodeMs end_ms = params.value("endMs", TimecodeMs{0});
+        const int target_bins = std::clamp(params.value("targetBins", 256), 1, 4096);
+
+        const std::filesystem::path media_p(PortablePaths::utf8ToWide(media_path_utf8));
+        const auto wf_res = media::WaveformExtractor::extractFromFile(
+            media_p,
+            paths_.cacheDir(),
+            buckets_per_sec
+        );
+        if (!wf_res.ok()) {
+            return RpcResult::failure("WAVEFORM_EXTRACT_FAILED", wf_res.error().message);
+        }
+
+        const auto& wf = wf_res.value();
+        const TimecodeMs effective_end = (end_ms > start_ms) ? end_ms : wf.duration_ms;
+        const auto peaks = wf.getPeaksForRange(start_ms, effective_end, target_bins);
+
+        nlohmann::json peak_arr = nlohmann::json::array();
+        for (const auto& b : peaks) {
+            peak_arr.push_back({b.min_val, b.max_val});
+        }
+        return RpcResult::success({
+            {"durationMs", wf.duration_ms},
+            {"sampleRate", wf.sample_rate},
+            {"bucketsPerSecond", wf.buckets_per_second},
+            {"peaks", peak_arr}
+        });
+    });
+
+    dispatcher.registerMethod("timeline.setAudioDucking", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (params.is_object()) {
+            audio_ducking_state_ = timeline::AudioDuckingConfig::fromJson(params);
+            audio_ducking_state_.clamp();
+            persistBroadcastVisualsToDbLocked();
+        }
+        return RpcResult::success(audio_ducking_state_.toJson());
+    });
+
+    // -----------------------------------------------------------------------
+    // tagging.* (Phase 3A: Coding Board, Clips, Auto-Suggest, XML/CSV)
+    // -----------------------------------------------------------------------
+    dispatcher.registerMethod("tagging.getState", [this](const nlohmann::json&) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return RpcResult::success(taggingStateToJsonLocked());
+    });
+
+    dispatcher.registerMethod("tagging.selectBoardPreset", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string raw = params.value("presetName", std::string{"Pro_Tactical"});
+        std::string lower = raw;
+        std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) {
+            return static_cast<char>(std::tolower(c));
+        });
+        const bool is_youth = (lower.find("youth") != std::string::npos || lower.find("simple") != std::string::npos);
+        const std::string filename = is_youth ? "Simple_Youth.json" : "Pro_Tactical.json";
+        const std::filesystem::path boards_dir = paths_.assetsDir() / L"templates" / L"coding_boards";
+        const auto res = coding_board_.loadBuiltInTemplate(boards_dir, filename);
+        if (!res.ok()) {
+            return RpcResult::failure("BOARD_LOAD_FAILED", res.error().message);
+        }
+        if (project_db_.isOpen()) {
+            (void)coding_board_.saveToDatabase(project_db_, true);
+        }
+        settings_mgr_.mutableSettings().active_coding_board = is_youth ? "simple_youth" : "pro_tactical";
+        (void)settings_mgr_.save(paths_.settingsPath());
+        return RpcResult::success(taggingStateToJsonLocked());
+    });
+
+    dispatcher.registerMethod("tagging.updateRoll", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const double pre_sec = std::clamp(params.value("preSec", 4.0), 0.0, 60.0);
+        const double post_sec = std::clamp(params.value("postSec", 6.0), 0.0, 60.0);
+        const TimecodeMs pre_ms = static_cast<TimecodeMs>(std::llround(pre_sec * 1000.0));
+        const TimecodeMs post_ms = static_cast<TimecodeMs>(std::llround(post_sec * 1000.0));
+        coding_board_.setDefaultRollMs(pre_ms, post_ms);
+
+        const std::string target_button_id = params.value("buttonId", std::string{});
+        for (auto btn : coding_board_.buttons()) {
+            if (target_button_id.empty() || btn.id == target_button_id) {
+                btn.pre_roll_ms = pre_ms;
+                btn.post_roll_ms = post_ms;
+                (void)coding_board_.updateButton(btn);
+            }
+        }
+        if (project_db_.isOpen()) {
+            (void)coding_board_.saveToDatabase(project_db_, true);
+        }
+        return RpcResult::success(taggingStateToJsonLocked());
+    });
+
+    dispatcher.registerMethod("tagging.triggerTag", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string button_id = params.value("buttonId", std::string{});
+        if (button_id.empty()) {
+            return RpcResult::failure("INVALID_PARAMS", "tagging.triggerTag requires 'buttonId'");
+        }
+        const TimecodeMs playhead_ms = host_cb_.get_playhead_ms ? host_cb_.get_playhead_ms() : 0;
+        TimecodeMs duration_ms = host_cb_.get_duration_ms ? host_cb_.get_duration_ms() : 0;
+        if (duration_ms <= 0 && active_project_.has_value()) {
+            duration_ms = active_project_->duration_ms;
+        }
+        if (duration_ms <= 0) {
+            duration_ms = std::max<TimecodeMs>(playhead_ms + 10000, 60000);
+        }
+
+        const auto trig_res = coding_board_.triggerButton(button_id, playhead_ms, duration_ms);
+        if (!trig_res.ok()) {
+            return RpcResult::failure("TRIGGER_FAILED", trig_res.error().message);
+        }
+        const auto& tr = trig_res.value();
+        nlohmann::json out = {
+            {"completed", tr.completed},
+            {"openedPending", tr.opened_pending}
+        };
+
+        if (tr.completed && project_db_.isOpen() && clip_manager_) {
+            TaggedClip clip;
+            clip.media_id = active_media_id_;
+            clip.board_id = coding_board_.boardId();
+            clip.button_id = tr.button_id;
+            clip.category_id = tr.category_id;
+            clip.group_name = tr.group_name;
+            clip.event_code = tr.event_code;
+            clip.label = tr.label;
+            clip.in_ms = tr.in_ms;
+            clip.out_ms = tr.out_ms;
+            clip.color_hex = tr.color_hex;
+            clip.team_name = params.value("team", std::string{});
+            clip.sentiment_flag = parseSentimentFlag(params.value("sentiment", std::string{"neutral"}));
+
+            clip_manager_->setMediaDurationMs(duration_ms);
+            const auto add_res = clip_manager_->addClip(clip);
+            if (!add_res.ok()) {
+                return RpcResult::failure("ADD_CLIP_FAILED", add_res.error().message);
+            }
+            if (active_project_.has_value()) {
+                active_project_->clip_count = static_cast<int>(clip_manager_->clips().size());
+            }
+            requestClipThumbnailsLocked();
+            out["clipId"] = add_res.value();
+        }
+
+        out["state"] = taggingStateToJsonLocked();
+        return RpcResult::success(std::move(out));
+    });
+
+    dispatcher.registerMethod("tagging.updateClip", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string clip_id = params.value("clipId", std::string{});
+        if (clip_id.empty() || !clip_manager_) {
+            return RpcResult::failure("INVALID_PARAMS", "tagging.updateClip requires 'clipId'");
+        }
+        const auto existing = clip_manager_->findClipById(clip_id);
+        if (!existing.has_value()) {
+            return RpcResult::failure("CLIP_NOT_FOUND", "Clip not found: " + clip_id);
+        }
+
+        if (params.contains("inMs") || params.contains("outMs")) {
+            const TimecodeMs new_in = params.value("inMs", existing->in_ms);
+            const TimecodeMs new_out = params.value("outMs", existing->out_ms);
+            const auto trim_res = clip_manager_->trimClip(clip_id, new_in, new_out);
+            if (!trim_res.ok()) {
+                return RpcResult::failure("TRIM_FAILED", trim_res.error().message);
+            }
+        }
+        if (params.contains("sentiment") && params["sentiment"].is_string()) {
+            const auto flag_res = clip_manager_->setClipFlag(
+                clip_id,
+                parseSentimentFlag(params["sentiment"].get<std::string>())
+            );
+            if (!flag_res.ok()) {
+                return RpcResult::failure("FLAG_FAILED", flag_res.error().message);
+            }
+        }
+        ClipMetaPatch patch;
+        bool has_meta = false;
+        if (params.contains("label") && params["label"].is_string()) {
+            patch.label = params["label"].get<std::string>();
+            has_meta = true;
+        }
+        if (params.contains("notes") && params["notes"].is_string()) {
+            patch.notes = params["notes"].get<std::string>();
+            has_meta = true;
+        }
+        if (params.contains("teamName") && params["teamName"].is_string()) {
+            patch.team_name = params["teamName"].get<std::string>();
+            has_meta = true;
+        }
+        if (has_meta) {
+            const auto meta_res = clip_manager_->updateClipMeta(clip_id, patch);
+            if (!meta_res.ok()) {
+                return RpcResult::failure("META_UPDATE_FAILED", meta_res.error().message);
+            }
+        }
+        return RpcResult::success({
+            {"updated", true},
+            {"state", taggingStateToJsonLocked()}
+        });
+    });
+
+    dispatcher.registerMethod("tagging.deleteClip", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string clip_id = params.value("clipId", std::string{});
+        if (clip_id.empty() || !clip_manager_) {
+            return RpcResult::failure("INVALID_PARAMS", "tagging.deleteClip requires 'clipId'");
+        }
+        const auto del_res = clip_manager_->deleteClip(clip_id);
+        if (!del_res.ok()) {
+            return RpcResult::failure("DELETE_FAILED", del_res.error().message);
+        }
+        if (active_project_.has_value()) {
+            active_project_->clip_count = static_cast<int>(clip_manager_->clips().size());
+        }
+        return RpcResult::success({
+            {"deleted", true},
+            {"state", taggingStateToJsonLocked()}
+        });
+    });
+
+    dispatcher.registerMethod("tagging.sendToEditor", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!project_db_.isOpen() || !clip_manager_) {
+            return RpcResult::failure("NO_ACTIVE_PROJECT", "Open a project before sending clips to Editor");
+        }
+        std::vector<std::string> ids;
+        if (params.contains("clipIds") && params["clipIds"].is_array()) {
+            for (const auto& item : params["clipIds"]) {
+                if (item.is_string() && !item.get<std::string>().empty()) {
+                    ids.push_back(item.get<std::string>());
+                }
+            }
+        }
+        if (ids.empty()) {
+            for (const auto& c : clip_manager_->clips()) {
+                ids.push_back(c.id);
+            }
+        }
+        if (ids.empty()) {
+            return RpcResult::failure("NO_CLIPS_SELECTED", "No tagged clips to send to Editor");
+        }
+
+        // Cleanly replace untouched auto-full-video placeholder strip if present (matching v1.2 behavior)
+        std::string target_seq_name = "Main Sequence";
+        const auto seqs_res = project_db_.listSequences();
+        if (seqs_res.ok() && !seqs_res.value().empty()) {
+            const auto& first_seq = seqs_res.value().front();
+            target_seq_name = first_seq.name.empty() ? "Main Sequence" : first_seq.name;
+            const auto strips_res = project_db_.queryTimelineStrips(first_seq.id);
+            const auto scenes_res = project_db_.queryDrawingScenes(first_seq.id);
+            if (strips_res.ok() && strips_res.value().size() == 1 &&
+                (!scenes_res.ok() || scenes_res.value().empty())) {
+                const auto& only_strip = strips_res.value().front();
+                if (only_strip.tagged_clip_id.empty()) {
+                    (void)project_db_.deleteTimelineStrip(only_strip.id);
+                }
+            }
+        }
+
+        clip_manager_->setSelectedClipIds(ids);
+        const int w = (active_project_ && active_project_->media_width > 0) ? active_project_->media_width : 1920;
+        const int h = (active_project_ && active_project_->media_height > 0) ? active_project_->media_height : 1080;
+        const int fps_num = (active_project_ && active_project_->fps > 1.0)
+            ? static_cast<int>(std::llround(active_project_->fps))
+            : 30;
+        const auto seq_res = clip_manager_->buildEditorSequenceFromSelected(target_seq_name, w, h, fps_num, 1);
+        if (!seq_res.ok()) {
+            return RpcResult::failure("SEND_TO_EDITOR_FAILED", seq_res.error().message);
+        }
+        return RpcResult::success({
+            {"sequenceId", seq_res.value()},
+            {"clipCount", static_cast<int>(ids.size())}
+        });
+    });
+
+    dispatcher.registerMethod("tagging.startAutoSuggest", [this](const nlohmann::json&) {
+        std::filesystem::path video_path;
+        std::string decode_backend = "auto";
+        bool force_cpu = host_cb_.is_force_cpu ? host_cb_.is_force_cpu() : false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (scan_running_.load()) {
+                return RpcResult::success({{"started", true}, {"alreadyRunning", true}});
+            }
+            if (!active_project_.has_value() || active_project_->media_path.empty()) {
+                return RpcResult::failure("NO_VIDEO", "Load a match video before running Auto-Suggest Moments");
+            }
+            video_path = std::filesystem::path(PortablePaths::utf8ToWide(active_project_->media_path));
+            decode_backend = settings_mgr_.settings().decode_backend;
+            scan_running_.store(true);
+            scan_cancel_flag_.store(false);
+            scan_progress_ = 0.0f;
+            scan_stage_key_ = "auto_suggest.stage_audio";
+        }
+
+        if (scan_thread_.joinable()) {
+            scan_thread_.join();
+        }
+
+        const std::filesystem::path yolo_path = paths_.modelsDir() / L"yolo11n_football.onnx";
+        scan_thread_ = std::jthread([this, video_path, yolo_path, decode_backend, force_cpu]() {
+            MatchScanOptions opts;
+            opts.video_path = video_path;
+            std::error_code ec;
+            if (std::filesystem::exists(yolo_path, ec)) {
+                opts.optional_yolo_model_path = yolo_path;
+            }
+            opts.hw = hw_caps_;
+            opts.decode_backend = decode_backend;
+            opts.force_cpu = force_cpu;
+            opts.cancel_flag = &scan_cancel_flag_;
+            opts.progress_cb = [this](float progress, const std::string& stage_key) {
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    scan_progress_ = std::clamp(progress, 0.0f, 1.0f);
+                    scan_stage_key_ = stage_key;
+                }
+                if (host_cb_.post_event_json) {
+                    host_cb_.post_event_json(RpcDispatcher::makePushEventJson("tagging.scanProgress", {
+                        {"progress", std::clamp(progress, 0.0f, 1.0f)},
+                        {"stageKey", stage_key}
+                    }));
+                }
+            };
+
+            const auto scan_res = MatchMomentScanner::scan(opts);
+            nlohmann::json complete_payload;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                scan_running_.store(false);
+                if (scan_res.ok()) {
+                    scan_result_ = scan_res.value();
+                    scan_progress_ = scan_result_.cancelled ? scan_progress_ : 1.0f;
+                    scan_stage_key_ = "auto_suggest.stage_done";
+                    complete_payload = {
+                        {"ok", true},
+                        {"cancelled", scan_result_.cancelled},
+                        {"elapsedSec", scan_result_.elapsed_sec},
+                        {"pendingCount", scan_result_.pendingCount()},
+                        {"highConfidenceCount", scan_result_.pendingHighConfidenceCount(0.75f)},
+                        {"suggestions", suggestionsToJsonLocked()}
+                    };
+                } else {
+                    complete_payload = {
+                        {"ok", false},
+                        {"cancelled", false},
+                        {"error", scan_res.error().message},
+                        {"suggestions", nlohmann::json::array()}
+                    };
+                }
+            }
+
+            if (host_cb_.post_event_json) {
+                host_cb_.post_event_json(RpcDispatcher::makePushEventJson("tagging.scanComplete", complete_payload));
+            }
+        });
+
+        return RpcResult::success({{"started", true}});
+    });
+
+    dispatcher.registerMethod("tagging.cancelAutoSuggest", [this](const nlohmann::json&) {
+        scan_cancel_flag_.store(true);
+        return RpcResult::success({{"cancelling", true}});
+    });
+
+    dispatcher.registerMethod("tagging.acceptSuggestion", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string id = params.value("id", std::string{});
+        if (id.empty()) {
+            return RpcResult::failure("INVALID_PARAMS", "tagging.acceptSuggestion requires 'id'");
+        }
+        auto it = std::find_if(
+            scan_result_.suggestions.begin(),
+            scan_result_.suggestions.end(),
+            [&](const SuggestedMoment& s) { return s.id == id; }
+        );
+        if (it == scan_result_.suggestions.end()) {
+            return RpcResult::failure("SUGGESTION_NOT_FOUND", "Suggestion not found: " + id);
+        }
+        if (it->status == SuggestionStatus::Pending && project_db_.isOpen() && clip_manager_) {
+            TaggedClip clip;
+            clip.media_id = active_media_id_;
+            clip.board_id = coding_board_.boardId();
+            clip.category_id = it->group_name;
+            clip.group_name = it->group_name;
+            clip.event_code = it->suggested_label;
+            clip.label = it->suggested_label;
+            clip.in_ms = it->start_ms;
+            clip.out_ms = it->end_ms;
+            clip.color_hex = it->color_hex.empty() ? "#5B4CE6" : it->color_hex;
+            const auto add_res = clip_manager_->addClip(clip);
+            if (!add_res.ok()) {
+                return RpcResult::failure("ACCEPT_FAILED", add_res.error().message);
+            }
+            it->status = SuggestionStatus::Accepted;
+            if (active_project_.has_value()) {
+                active_project_->clip_count = static_cast<int>(clip_manager_->clips().size());
+            }
+            requestClipThumbnailsLocked();
+        }
+        return RpcResult::success({
+            {"accepted", true},
+            {"state", taggingStateToJsonLocked()}
+        });
+    });
+
+    dispatcher.registerMethod("tagging.skipSuggestion", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string id = params.value("id", std::string{});
+        for (auto& s : scan_result_.suggestions) {
+            if (s.id == id) {
+                s.status = SuggestionStatus::Skipped;
+                break;
+            }
+        }
+        return RpcResult::success({
+            {"skipped", true},
+            {"state", taggingStateToJsonLocked()}
+        });
+    });
+
+    dispatcher.registerMethod("tagging.acceptHighConfidence", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const float min_conf = std::clamp(params.value("minConfidence", 0.75f), 0.0f, 1.0f);
+        std::vector<TaggedClip> batch;
+        for (auto& s : scan_result_.suggestions) {
+            if (s.status == SuggestionStatus::Pending && s.confidence >= min_conf) {
+                TaggedClip clip;
+                clip.media_id = active_media_id_;
+                clip.board_id = coding_board_.boardId();
+                clip.category_id = s.group_name;
+                clip.group_name = s.group_name;
+                clip.event_code = s.suggested_label;
+                clip.label = s.suggested_label;
+                clip.in_ms = s.start_ms;
+                clip.out_ms = s.end_ms;
+                clip.color_hex = s.color_hex.empty() ? "#5B4CE6" : s.color_hex;
+                batch.push_back(std::move(clip));
+                s.status = SuggestionStatus::Accepted;
+            }
+        }
+        size_t accepted_count = 0;
+        if (!batch.empty() && project_db_.isOpen() && clip_manager_) {
+            const auto imp_res = clip_manager_->importClipsBatch(std::move(batch));
+            if (imp_res.ok()) {
+                accepted_count = imp_res.value();
+                if (active_project_.has_value()) {
+                    active_project_->clip_count = static_cast<int>(clip_manager_->clips().size());
+                }
+                requestClipThumbnailsLocked();
+            }
+        }
+        return RpcResult::success({
+            {"acceptedCount", static_cast<int>(accepted_count)},
+            {"state", taggingStateToJsonLocked()}
+        });
+    });
+
+    dispatcher.registerMethod("tagging.importXmlCsvDialog", [this](const nlohmann::json&) {
+        const HWND owner = host_cb_.get_host_hwnd ? host_cb_.get_host_hwnd() : nullptr;
+        const auto picked = showWin32OpenFileDialog(
+            owner,
+            L"Import Sportscode / LongoMatch XML",
+            L"XML Files (*.xml)",
+            L"*.xml"
+        );
+        if (!picked.has_value()) {
+            return RpcResult::success({{"canceled", true}});
+        }
+
+        const auto parse_res = XmlInterchange::importSportscodeXml(*picked);
+        if (!parse_res.ok()) {
+            return RpcResult::failure("XML_IMPORT_FAILED", parse_res.error().message);
+        }
+
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!project_db_.isOpen() || !clip_manager_) {
+            return RpcResult::failure("NO_ACTIVE_PROJECT", "Open a project before importing clips");
+        }
+        std::vector<TaggedClip> clips;
+        clips.reserve(parse_res.value().size());
+        for (auto row : parse_res.value()) {
+            row.media_id = active_media_id_;
+            clips.push_back(TaggedClip::fromRow(row));
+        }
+        const auto imp_res = clip_manager_->importClipsBatch(std::move(clips));
+        if (!imp_res.ok()) {
+            return RpcResult::failure("XML_IMPORT_FAILED", imp_res.error().message);
+        }
+        if (active_project_.has_value()) {
+            active_project_->clip_count = static_cast<int>(clip_manager_->clips().size());
+        }
+        requestClipThumbnailsLocked();
+        return RpcResult::success({
+            {"canceled", false},
+            {"importedCount", static_cast<int>(imp_res.value())},
+            {"state", taggingStateToJsonLocked()}
+        });
+    });
+
+    dispatcher.registerMethod("tagging.exportXmlDialog", [this](const nlohmann::json&) {
+        const HWND owner = host_cb_.get_host_hwnd ? host_cb_.get_host_hwnd() : nullptr;
+        const auto out_path = showWin32SaveFileDialog(
+            owner,
+            L"Export Sportscode XML",
+            L"Sportscode XML (*.xml)",
+            L"*.xml",
+            L"xml",
+            L"match_clips.xml"
+        );
+        if (!out_path.has_value()) {
+            return RpcResult::success({{"canceled", true}});
+        }
+        std::vector<TaggedClipRow> rows;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (clip_manager_) {
+                for (const auto& c : clip_manager_->clips()) {
+                    rows.push_back(c.toRow());
+                }
+            }
+        }
+        const auto exp_res = XmlInterchange::exportSportscodeXml(rows, *out_path);
+        if (!exp_res.ok()) {
+            return RpcResult::failure("XML_EXPORT_FAILED", exp_res.error().message);
+        }
+        return RpcResult::success({
+            {"canceled", false},
+            {"path", PortablePaths::wideToUtf8(out_path->wstring())},
+            {"count", static_cast<int>(rows.size())}
+        });
+    });
+
+    dispatcher.registerMethod("tagging.exportCsvDialog", [this](const nlohmann::json&) {
+        const HWND owner = host_cb_.get_host_hwnd ? host_cb_.get_host_hwnd() : nullptr;
+        const auto out_path = showWin32SaveFileDialog(
+            owner,
+            L"Export Clips CSV",
+            L"CSV Spreadsheet (*.csv)",
+            L"*.csv",
+            L"csv",
+            L"match_clips.csv"
+        );
+        if (!out_path.has_value()) {
+            return RpcResult::success({{"canceled", true}});
+        }
+        std::vector<TaggedClipRow> rows;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (clip_manager_) {
+                for (const auto& c : clip_manager_->clips()) {
+                    rows.push_back(c.toRow());
+                }
+            }
+        }
+        const auto exp_res = XmlInterchange::exportClipsCsv(rows, *out_path);
+        if (!exp_res.ok()) {
+            return RpcResult::failure("CSV_EXPORT_FAILED", exp_res.error().message);
+        }
+        return RpcResult::success({
+            {"canceled", false},
+            {"path", PortablePaths::wideToUtf8(out_path->wstring())},
+            {"count", static_cast<int>(rows.size())}
+        });
+    });
 }
 
 nlohmann::json V2SessionBridge::broadcastVisualsToJson() const {
@@ -1101,12 +1892,27 @@ nlohmann::json V2SessionBridge::broadcastVisualsToJson() const {
     for (const auto& lt : lower_thirds_state_) {
         lts.push_back(lt.toJson());
     }
+    nlohmann::json ramps = nlohmann::json::object();
+    for (const auto& [sid, segs] : speed_ramps_state_) {
+        nlohmann::json sarr = nlohmann::json::array();
+        for (const auto& s : segs) {
+            sarr.push_back(s.toJson());
+        }
+        ramps[sid] = std::move(sarr);
+    }
+    nlohmann::json cks = nlohmann::json::array();
+    for (const auto& ck : camera_keyframes_state_) {
+        cks.push_back(ck.toJson());
+    }
     return nlohmann::json{
         {"dimming", dimming_state_.toJson()},
         {"magnifiers", std::move(mags)},
         {"transitions", std::move(trans)},
         {"lower_thirds", std::move(lts)},
-        {"watermark", watermark_state_.toJson()}
+        {"watermark", watermark_state_.toJson()},
+        {"speed_ramps", std::move(ramps)},
+        {"camera_keyframes", std::move(cks)},
+        {"audio_ducking", audio_ducking_state_.toJson()}
     };
 }
 
@@ -1116,6 +1922,9 @@ void V2SessionBridge::loadBroadcastVisualsFromDbLocked() {
     transitions_state_.clear();
     lower_thirds_state_.clear();
     watermark_state_ = timeline::ProjectWatermark{};
+    speed_ramps_state_.clear();
+    camera_keyframes_state_.clear();
+    audio_ducking_state_ = timeline::AudioDuckingConfig{};
 
     if (!project_db_.isOpen()) {
         return;
@@ -1169,6 +1978,29 @@ void V2SessionBridge::loadBroadcastVisualsFromDbLocked() {
     if (parsed.contains("watermark") && parsed["watermark"].is_object()) {
         watermark_state_ = timeline::ProjectWatermark::fromJson(parsed["watermark"]);
     }
+    if (parsed.contains("speed_ramps") && parsed["speed_ramps"].is_object()) {
+        for (auto rit = parsed["speed_ramps"].begin(); rit != parsed["speed_ramps"].end(); ++rit) {
+            if (rit.value().is_array()) {
+                std::vector<timeline::SpeedRampSegment> segs;
+                for (const auto& item : rit.value()) {
+                    if (item.is_object()) {
+                        segs.push_back(timeline::SpeedRampSegment::fromJson(item));
+                    }
+                }
+                speed_ramps_state_[rit.key()] = std::move(segs);
+            }
+        }
+    }
+    if (parsed.contains("camera_keyframes") && parsed["camera_keyframes"].is_array()) {
+        for (const auto& item : parsed["camera_keyframes"]) {
+            if (item.is_object()) {
+                camera_keyframes_state_.push_back(timeline::CameraKeyframe::fromJson(item));
+            }
+        }
+    }
+    if (parsed.contains("audio_ducking") && parsed["audio_ducking"].is_object()) {
+        audio_ducking_state_ = timeline::AudioDuckingConfig::fromJson(parsed["audio_ducking"]);
+    }
 }
 
 void V2SessionBridge::persistBroadcastVisualsToDbLocked() {
@@ -1176,6 +2008,194 @@ void V2SessionBridge::persistBroadcastVisualsToDbLocked() {
         return;
     }
     (void)project_db_.updateProjectMeta("v2_broadcast_visuals", broadcastVisualsToJson().dump());
+}
+
+void V2SessionBridge::syncTaggingForActiveProjectLocked() {
+    scan_cancel_flag_.store(true);
+    scan_result_ = MatchScanResult{};
+    scan_progress_ = 0.0f;
+    scan_stage_key_.clear();
+    thumb_url_cache_.clear();
+
+    if (project_db_.isOpen()) {
+        const auto board_res = coding_board_.loadFromDatabase(project_db_);
+        if (!board_res.ok() || !board_res.value()) {
+            const std::filesystem::path boards_dir = paths_.assetsDir() / L"templates" / L"coding_boards";
+            const std::string preset = (settings_mgr_.settings().active_coding_board == "simple_youth")
+                ? "Simple_Youth.json"
+                : "Pro_Tactical.json";
+            (void)coding_board_.loadBuiltInTemplate(boards_dir, preset);
+            (void)coding_board_.saveToDatabase(project_db_, true);
+        }
+
+        if (clip_manager_) {
+            const TimecodeMs dur = active_project_.has_value() ? active_project_->duration_ms : 0;
+            (void)clip_manager_->loadFromDatabase(active_media_id_, dur);
+            if (active_project_.has_value()) {
+                active_project_->clip_count = static_cast<int>(clip_manager_->clips().size());
+            }
+        }
+        requestClipThumbnailsLocked();
+    }
+}
+
+void V2SessionBridge::flushReadyThumbnailsLocked() {
+    const auto ready = thumb_gen_.popReadyThumbnails();
+    if (ready.empty()) return;
+
+    const std::filesystem::path thumbs_dir = paths_.cacheDir() / L"v2_thumbs";
+    for (const auto& img : ready) {
+        const int64_t bucket_ms = (img.time_ms / 500) * 500;
+        const std::string fname = "t_" + std::to_string(bucket_ms) + ".bmp";
+        const std::filesystem::path bmp_path = thumbs_dir / PortablePaths::utf8ToWide(fname);
+        if (writeRgbaAsBmp(bmp_path, img.width, img.height, img.rgba_pixels)) {
+            thumb_url_cache_[bucket_ms] = "https://cache.replaylark.local/v2_thumbs/" + fname;
+        }
+    }
+}
+
+void V2SessionBridge::requestClipThumbnailsLocked() {
+    if (!active_project_.has_value() || active_project_->media_path.empty() || !clip_manager_) {
+        return;
+    }
+    std::vector<TimecodeMs> timestamps;
+    for (const auto& c : clip_manager_->clips()) {
+        const TimecodeMs mid = c.in_ms + (c.durationMs() / 2);
+        const int64_t bucket_ms = (mid / 500) * 500;
+        if (thumb_url_cache_.find(bucket_ms) == thumb_url_cache_.end()) {
+            timestamps.push_back(bucket_ms);
+        }
+    }
+    if (!timestamps.empty()) {
+        thumb_gen_.requestThumbnails(
+            std::filesystem::path(PortablePaths::utf8ToWide(active_project_->media_path)),
+            paths_.cacheDir(),
+            timestamps
+        );
+    }
+}
+
+std::string V2SessionBridge::thumbnailUrlForTimeMsLocked(TimecodeMs time_ms) const {
+    const int64_t bucket_ms = (time_ms / 500) * 500;
+    const auto it = thumb_url_cache_.find(bucket_ms);
+    if (it != thumb_url_cache_.end()) {
+        return it->second;
+    }
+    return {};
+}
+
+nlohmann::json V2SessionBridge::codingBoardToJsonLocked() const {
+    nlohmann::json btns = nlohmann::json::array();
+    for (const auto& b : coding_board_.buttons()) {
+        btns.push_back({
+            {"id", b.id},
+            {"categoryId", b.category_id},
+            {"groupName", b.group_name},
+            {"colorHex", b.color_hex},
+            {"eventId", b.event_id},
+            {"label", b.label},
+            {"hotkey", b.hotkey},
+            {"isToggleMode", b.is_toggle_mode},
+            {"preRollMs", b.pre_roll_ms},
+            {"postRollMs", b.post_roll_ms},
+            {"sortOrder", b.sort_order}
+        });
+    }
+    nlohmann::json pending = nlohmann::json::array();
+    for (const auto& [bid, p] : coding_board_.pendingClips()) {
+        pending.push_back({
+            {"buttonId", p.button_id},
+            {"label", p.label},
+            {"groupName", p.group_name},
+            {"colorHex", p.color_hex},
+            {"startMs", p.start_ms}
+        });
+    }
+    return {
+        {"boardId", coding_board_.boardId()},
+        {"templateId", coding_board_.templateId()},
+        {"name", coding_board_.name()},
+        {"columns", coding_board_.columns()},
+        {"preRollMs", coding_board_.defaultPreRollMs()},
+        {"postRollMs", coding_board_.defaultPostRollMs()},
+        {"liveToggleMode", coding_board_.isGlobalLiveToggleMode()},
+        {"phaseSortOrder", coding_board_.phaseSortOrder()},
+        {"buttons", std::move(btns)},
+        {"pendingClips", std::move(pending)}
+    };
+}
+
+nlohmann::json V2SessionBridge::clipsToJsonLocked() {
+    flushReadyThumbnailsLocked();
+    nlohmann::json arr = nlohmann::json::array();
+    if (!clip_manager_) return arr;
+
+    for (const auto& c : clip_manager_->clips()) {
+        const TimecodeMs mid = c.in_ms + (c.durationMs() / 2);
+        arr.push_back({
+            {"id", c.id},
+            {"mediaId", c.media_id},
+            {"boardId", c.board_id},
+            {"buttonId", c.button_id},
+            {"categoryId", c.category_id},
+            {"groupName", c.group_name},
+            {"eventCode", c.event_code},
+            {"label", c.label},
+            {"inMs", c.in_ms},
+            {"outMs", c.out_ms},
+            {"durationMs", c.durationMs()},
+            {"teamName", c.team_name},
+            {"playerLabel", c.player_label},
+            {"notes", c.notes},
+            {"colorHex", c.color_hex},
+            {"sentiment", sentimentFlagToString(c.sentiment_flag)},
+            {"customTags", c.custom_tags},
+            {"manualSortOrder", c.manual_sort_order},
+            {"thumbnailUrl", thumbnailUrlForTimeMsLocked(mid)}
+        });
+    }
+    return arr;
+}
+
+nlohmann::json V2SessionBridge::suggestionsToJsonLocked() const {
+    nlohmann::json arr = nlohmann::json::array();
+    for (const auto& s : scan_result_.suggestions) {
+        arr.push_back({
+            {"id", s.id},
+            {"timestampMs", s.timestamp_ms},
+            {"startMs", s.start_ms},
+            {"endMs", s.end_ms},
+            {"suggestedLabel", s.suggested_label},
+            {"groupName", s.group_name},
+            {"colorHex", s.color_hex},
+            {"confidence", s.confidence},
+            {"crowdPeakDb", s.crowd_peak_db},
+            {"activePlayers", s.active_players},
+            {"grassCoverage", s.grass_coverage},
+            {"continuity", s.continuity},
+            {"reasonCode", s.reason_code},
+            {"status", suggestionStatusToString(s.status)}
+        });
+    }
+    return arr;
+}
+
+nlohmann::json V2SessionBridge::taggingStateToJsonLocked() {
+    const TimecodeMs dur = active_project_.has_value() ? active_project_->duration_ms : 0;
+    return {
+        {"hasActiveProject", active_project_.has_value()},
+        {"mediaDurationMs", dur},
+        {"board", codingBoardToJsonLocked()},
+        {"clips", clipsToJsonLocked()},
+        {"suggestions", suggestionsToJsonLocked()},
+        {"scan", {
+            {"running", scan_running_.load()},
+            {"progress", scan_progress_},
+            {"stageKey", scan_stage_key_},
+            {"pendingCount", scan_result_.pendingCount()},
+            {"highConfidenceCount", scan_result_.pendingHighConfidenceCount(0.75f)}
+        }}
+    };
 }
 
 } // namespace replaylark::bridge

@@ -434,6 +434,14 @@ void FrameCompositor::runPass4Composite(
     );
     setUniformVec4(
         prog_compositor_blend_,
+        "uCameraCropRect",
+        options.camera_crop_rect.x,
+        options.camera_crop_rect.y,
+        options.camera_crop_rect.w,
+        options.camera_crop_rect.h
+    );
+    setUniformVec4(
+        prog_compositor_blend_,
         "uColorMatte",
         options.color_matte.r,
         options.color_matte.g,

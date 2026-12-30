@@ -105,6 +105,9 @@ struct CompositorOptions {
     GLuint watermark_tex = 0;
     RectF watermark_rect{0.0f, 0.0f, 0.0f, 0.0f};
     float watermark_opacity = 0.65f;
+
+    // Keyframed Tactical Camera Zoom/Pan normalized crop rect (default = full frame).
+    RectF camera_crop_rect{0.0f, 0.0f, 1.0f, 1.0f};
 };
 
 // 4-Pass OpenGL 3.3 Core Frame Compositor:

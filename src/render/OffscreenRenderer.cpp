@@ -1541,6 +1541,9 @@ Result<void> OffscreenRenderer::renderFrameRgba(
         options.watermark_opacity = clamped_wm.opacity;
     }
 
+    // Keyframed Tactical Camera Zoom/Pan normalized crop rect (pixel-locked with 3D homography + turf keying).
+    options.camera_crop_rect = sequence.evaluateCameraTransform(timeline_ms);
+
     // 6. Execute 4-pass GPU FrameCompositor.
     const auto render_res = compositor_.renderFrame(
         video_input,

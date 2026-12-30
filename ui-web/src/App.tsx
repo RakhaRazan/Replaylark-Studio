@@ -1,14 +1,12 @@
 import { lazy, Suspense, useEffect, useRef } from "react";
-import {
-  rpcBridge,
-  type FileDroppedEvent,
-  type PlayheadTelemetry,
-} from "./bridge/rpc";
+import { rpcBridge, type FileDroppedEvent } from "./bridge/rpc";
 import { CommandPalette } from "./components/CommandPalette";
 import { GuidedTour } from "./components/GuidedTour";
 import { StartScreen } from "./components/StartScreen";
 import { StudioHeader } from "./components/StudioHeader";
 import { ToastStack } from "./components/ToastStack";
+import { TransportBar } from "./components/TransportBar";
+import { TaggingWorkspace } from "./features/tagging/TaggingWorkspace";
 import { I18nProvider } from "./i18n/useI18n";
 import { useAppStore } from "./stores/appStore";
 
@@ -18,8 +16,7 @@ const SettingsModal = lazy(() => import("./components/SettingsModal"));
 export function App() {
   const store = useAppStore();
   const stageRef = useRef<HTMLDivElement | null>(null);
-  const fpsRef = useRef<HTMLSpanElement | null>(null);
-  const tcRef = useRef<HTMLSpanElement | null>(null);
+  const editorStageWrapRef = useRef<HTMLDivElement | null>(null);
 
   const isVideoWorkspace =
     store.workspace === "tagging" || store.workspace === "editor";
@@ -64,26 +61,7 @@ export function App() {
       obs.disconnect();
       window.removeEventListener("resize", sendRect);
     };
-  }, [shouldShowGlViewport]);
-
-  // 60 Hz imperative telemetry subscription (0 Hz React shell re-renders)
-  useEffect(() => {
-    return rpcBridge.subscribeTelemetry<PlayheadTelemetry>(
-      "telemetry.playhead",
-      (t) => {
-        if (fpsRef.current) {
-          fpsRef.current.textContent = `${t.fps.toFixed(1)} FPS`;
-        }
-        if (tcRef.current) {
-          const totalSec = Math.floor(t.time_ms / 1000);
-          const mins = String(Math.floor(totalSec / 60)).padStart(2, "0");
-          const secs = String(totalSec % 60).padStart(2, "0");
-          const ms = String(t.time_ms % 1000).padStart(3, "0");
-          tcRef.current.textContent = `${mins}:${secs}.${ms}`;
-        }
-      }
-    );
-  }, []);
+  }, [shouldShowGlViewport, store.workspace]);
 
   // Global keyboard shortcuts (Ctrl+K, F11, Esc) + native host drag-drop/shortcut events
   useEffect(() => {
@@ -186,14 +164,21 @@ export function App() {
             onOpenRecent={(p) => void store.openProjectByPath(p)}
             onRemoveRecent={(p) => void store.removeRecentProject(p)}
           />
-        ) : isVideoWorkspace ? (
+        ) : store.workspace === "tagging" ? (
+          <TaggingWorkspace
+            projectId={store.activeProject.id}
+            viewportMode={store.viewportMode}
+            hardwareTier={store.hardwareTier}
+            stageRef={stageRef}
+            onSwitchToEditor={() => store.setWorkspace("editor")}
+            onPushToast={store.pushToast}
+          />
+        ) : store.workspace === "editor" ? (
           <div className="flex min-h-0 flex-1 bg-transparent">
-            {/* Left Phase-1 Rail */}
+            {/* Left Editor Rail */}
             <aside className="rl-surface hidden w-60 shrink-0 flex-col border-r p-3 md:flex">
               <div className="text-xs font-bold uppercase tracking-wider">
-                {store.workspace === "tagging"
-                  ? "Coding Board (Phase 3)"
-                  : "3D Telestration Tools"}
+                3D Telestration Tools
               </div>
               <p
                 className="mt-2 text-xs"
@@ -219,46 +204,25 @@ export function App() {
                   void rpcBridge.invoke("viewport.toggleTestPattern")
                 }
               >
-                Switch GL Test Pattern
+                Toggle Video / Test Pattern
               </button>
             </aside>
 
-            {/* Transparent Zero-Copy OpenGL 3.3 Cutout Stage */}
-            <main className="relative flex-1 bg-transparent">
+            {/* Transparent Zero-Copy OpenGL 3.3 Cutout Stage + TransportBar */}
+            <main
+              ref={editorStageWrapRef}
+              className="relative flex min-w-0 flex-1 flex-col bg-transparent"
+            >
               <div
                 ref={stageRef}
-                className="h-full w-full bg-transparent"
+                className="min-h-0 w-full flex-1 bg-transparent"
                 data-tour="viewport-stage"
               />
-              <div className="pointer-events-none absolute inset-x-0 bottom-4 flex justify-center px-4">
-                <div className="rl-glass pointer-events-auto flex items-center gap-3 rounded-2xl px-4 py-2 text-xs">
-                  <span
-                    ref={fpsRef}
-                    className="tabular-nums font-mono font-semibold"
-                  >
-                    60.0 FPS
-                  </span>
-                  <span
-                    ref={tcRef}
-                    className="tabular-nums font-mono"
-                    style={{ color: "var(--rl-text-secondary)" }}
-                  >
-                    00:00.000
-                  </span>
-                  <span
-                    className="rounded px-2 py-0.5 text-[11px] font-semibold"
-                    style={{
-                      backgroundColor: "var(--rl-accent-soft)",
-                      color: "var(--rl-accent-highlight)",
-                    }}
-                  >
-                    Tier {store.hardwareTier} -{" "}
-                    {store.viewportMode === "child_hwnd_fallback"
-                      ? "Child-HWND"
-                      : "DirectComposition"}
-                  </span>
-                </div>
-              </div>
+              <TransportBar
+                viewportMode={store.viewportMode}
+                hardwareTier={store.hardwareTier}
+                stageContainerRef={editorStageWrapRef}
+              />
             </main>
           </div>
         ) : (
