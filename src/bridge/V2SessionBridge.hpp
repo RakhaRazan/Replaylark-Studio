@@ -8,12 +8,15 @@
 #include "core/SettingsManager.hpp"
 #include "data/ProjectDatabase.hpp"
 #include "media/ThumbnailStripGen.hpp"
+#include "media/VoiceOverRecorder.hpp"
+#include "render/ExportJobQueue.hpp"
 #include "render/FrameCompositor.hpp"
 #include "tagging/ClipManager.hpp"
 #include "tagging/CodingBoardModel.hpp"
 #include "telestration/SceneGraph.hpp"
 #include "telestration/objects/MagnifierObject.hpp"
 #include "timeline/SequenceModel.hpp"
+#include "timeline/TimelineOperations.hpp"
 #include "vision/HomographySolver.hpp"
 #include "vision/PitchModel.hpp"
 
@@ -118,6 +121,9 @@ private:
     ) const;
     nlohmann::json frameSceneToJsonLocked(int64_t time_ms) const;
     nlohmann::json brandingStateToJsonLocked() const;
+    nlohmann::json timelineSequenceToJsonLocked() const;
+    void syncSequenceModelFromDbLocked();
+    void syncSequenceBroadcastVisualsLocked();
     void pushSceneUndoSnapshotLocked(const std::string& coalesce_key = "");
     void restoreSceneSnapshotLocked(const nlohmann::json& snap);
     nlohmann::json captureSceneSnapshotLocked() const;
@@ -211,6 +217,17 @@ private:
     std::atomic<bool> track_running_{false};
     std::atomic<bool> track_cancel_{false};
     std::jthread track_thread_;
+
+    // Phase 3C 7-track Pro NLE Timeline, WASAPI Voice-Over Recorder, and Disk-Streaming Export Queue.
+    timeline::SequenceModel sequence_model_;
+    CommandStack timeline_cmd_stack_;
+    std::unique_ptr<timeline::TimelineOperations> timeline_ops_;
+    media::VoiceOverRecorder vo_recorder_;
+    TimecodeMs vo_start_timeline_ms_ = 0;
+    std::filesystem::path vo_pending_path_;
+    render::ExportJobQueue export_queue_;
+    std::atomic<bool> export_poll_stop_{false};
+    std::jthread export_poll_thread_;
 };
 
 } // namespace replaylark::bridge

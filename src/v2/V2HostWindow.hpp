@@ -160,6 +160,8 @@ private:
     HWND host_hwnd_ = nullptr;
     HWND gl_hwnd_ = nullptr;
     HWND presenter_hwnd_ = nullptr;
+    HDC presenter_dc_ = nullptr;
+    HGLRC presenter_rc_ = nullptr;
     std::string presenter_monitor_label_;
     bool presenter_borderless_ = true;
     HDC gl_dc_ = nullptr;

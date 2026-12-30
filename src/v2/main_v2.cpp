@@ -166,14 +166,32 @@ int runHeadlessBridgeSelfTest(
                            wm_resp.value("ok", false) &&
                            wm_resp["result"]["watermark"].value("enabled", false) == true;
 
-    // 8. Verify METHOD_NOT_FOUND error handling
+    // 8. Verify Phase 3C timeline.getSequence, timeline.setAudioDucking, timeline.setTransition
+    const auto tl_seq_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":16,"method":"timeline.getSequence","params":{}})")
+    );
+    const auto tl_duck_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":17,"method":"timeline.setAudioDucking","params":{"enabled":true,"duckDb":-14,"attackMs":100,"releaseMs":300}})")
+    );
+    const auto tl_trans_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":18,"method":"timeline.setTransition","params":{"clipId":"demo_strip","edge":"in","type":"crossfade","durationMs":400}})")
+    );
+    const bool timeline_ok = tl_seq_resp.value("ok", false) &&
+                             tl_seq_resp["result"].contains("tracks") &&
+                             tl_seq_resp["result"]["tracks"].size() == 7 &&
+                             tl_duck_resp.value("ok", false) &&
+                             tl_duck_resp["result"].value("enabled", false) == true &&
+                             tl_trans_resp.value("ok", false) &&
+                             tl_trans_resp["result"]["transition"].value("type", std::string{}) == "crossfade";
+
+    // 9. Verify METHOD_NOT_FOUND error handling
     const auto err_resp = nlohmann::json::parse(
-        rpc.dispatchJson(R"({"id":16,"method":"nonexistent.method","params":{}})")
+        rpc.dispatchJson(R"({"id":19,"method":"nonexistent.method","params":{}})")
     );
     const bool err_ok = !err_resp.value("ok", true) &&
                         err_resp["error"].value("code", std::string{}) == "METHOD_NOT_FOUND";
 
-    // 9. Verify --force-child-hwnd fallback selection logic explicitly
+    // 10. Verify --force-child-hwnd fallback selection logic explicitly
     V2HostConfig fallback_cfg = config;
     fallback_cfg.force_child_hwnd = true;
     const CompositionMode fallback_mode = V2HostWindow::selectCompositionMode(hw_caps, fallback_cfg);
@@ -188,7 +206,7 @@ int runHeadlessBridgeSelfTest(
 
     const bool all_ok = wv2_present && ping_ok && boot_ok && reset_lang_ok &&
                         viewport_ok && diag_ok && qtest_ok && tagging_ok && playback_ok &&
-                        editor_ok && err_ok && fallback_ok;
+                        editor_ok && timeline_ok && err_ok && fallback_ok;
     const auto total_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - t_start
     ).count();
@@ -216,6 +234,7 @@ int runHeadlessBridgeSelfTest(
                 {"tagging_get_state", tagging_ok},
                 {"playback_rate_and_volume", playback_ok},
                 {"editor_telestration_magnifier_dimming_branding", editor_ok},
+                {"timeline_sequence_ducking_transition", timeline_ok},
                 {"method_not_found", err_ok}
             }}
         }}

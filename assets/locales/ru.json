@@ -1057,5 +1057,38 @@
   "multi_select": {
     "selected_suffix": "objects selected",
     "shared_color": "Shared Color"
+  },
+  "timeline_v2": {
+    "split": "Split",
+    "add_menu": "Add",
+    "add_title_card": "Title Card",
+    "add_lower_third": "Lower-Third",
+    "add_music": "Background Music...",
+    "record_vo": "Record Voice-Over",
+    "stop_vo": "Stop Voice-Over",
+    "add_zoom_kf": "Camera Zoom Keyframe",
+    "remove_gaps": "Remove Gaps",
+    "auto_ducking": "Auto-Ducking",
+    "speed_ramps": "Speed Ramps",
+    "zoom_keyframes": "Zoom Keyframes",
+    "transitions": "Transitions",
+    "vo_saved_toast": "Voice-Over saved to timeline"
+  },
+  "export_v2": {
+    "render_video": "Render Video",
+    "title": "Render Tactical Analysis Video",
+    "subtitle": "Disk-streaming full-resolution GPU export with zero RAM bloat.",
+    "output_file": "Output File",
+    "container": "Container",
+    "resolution": "Resolution",
+    "hw_encoder": "Hardware GPU Encoder",
+    "sw_encoder": "CPU libopenh264 Encoder",
+    "rendering": "Rendering...",
+    "start_render": "Start Render",
+    "still_png": "Export Still PNG...",
+    "still_saved_toast": "Tactical PNG frame exported",
+    "open_folder": "Open Output Folder",
+    "complete_toast": "Video export complete",
+    "cancelled_toast": "Video export cancelled"
   }
 }

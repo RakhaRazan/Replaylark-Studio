@@ -78,7 +78,7 @@ export function EditorInspector({
   const is2D = pitchMode === "2d";
 
   return (
-    <aside className="rl-surface flex w-[310px] shrink-0 flex-col border-l text-xs">
+    <aside className="rl-surface flex w-77.5 shrink-0 flex-col border-l text-xs">
       {/* Top Active Layers List */}
       <div
         className="flex max-h-52 flex-col border-b"
@@ -226,7 +226,7 @@ export function EditorInspector({
                     "batch_opacity"
                   )
                 }
-                className="accent-[var(--rl-accent)]"
+                className="accent-(--rl-accent)"
               />
             </label>
 
@@ -306,7 +306,7 @@ export function EditorInspector({
                     `op_${single.id}`
                   )
                 }
-                className="accent-[var(--rl-accent)]"
+                className="accent-(--rl-accent)"
               />
             </label>
 
@@ -342,7 +342,7 @@ export function EditorInspector({
                         `mag_zoom_${single.id}`
                       )
                     }
-                    className="accent-[var(--rl-accent)]"
+                    className="accent-(--rl-accent)"
                   />
                 </label>
 
@@ -366,7 +366,7 @@ export function EditorInspector({
                         `mag_rad_${single.id}`
                       )
                     }
-                    className="accent-[var(--rl-accent)]"
+                    className="accent-(--rl-accent)"
                   />
                 </label>
 
@@ -380,7 +380,7 @@ export function EditorInspector({
                         show_crosshair: e.target.checked,
                       })
                     }
-                    className="accent-[var(--rl-accent)]"
+                    className="accent-(--rl-accent)"
                   />
                 </label>
               </div>
@@ -411,7 +411,7 @@ export function EditorInspector({
                       `sz_${single.id}`
                     )
                   }
-                  className="accent-[var(--rl-accent)]"
+                  className="accent-(--rl-accent)"
                 />
               </label>
             )}
@@ -426,7 +426,7 @@ export function EditorInspector({
                   onChange={(e) =>
                     onUpdateObjects([single.id], { dashed: e.target.checked })
                   }
-                  className="accent-[var(--rl-accent)]"
+                  className="accent-(--rl-accent)"
                 />
               </label>
             )}
@@ -503,7 +503,7 @@ export function EditorInspector({
                   onChange={(e) =>
                     onUpdateDimming({ enabled: e.target.checked })
                   }
-                  className="accent-[var(--rl-accent)]"
+                  className="accent-(--rl-accent)"
                 />
               </label>
               {dimming.enabled && (
@@ -524,7 +524,7 @@ export function EditorInspector({
                       onChange={(e) =>
                         onUpdateDimming({ opacity: Number(e.target.value) })
                       }
-                      className="accent-[var(--rl-accent)]"
+                      className="accent-(--rl-accent)"
                     />
                   </label>
                   <label className="flex flex-col gap-1">
@@ -543,7 +543,7 @@ export function EditorInspector({
                       onChange={(e) =>
                         onUpdateDimming({ feather_px: Number(e.target.value) })
                       }
-                      className="accent-[var(--rl-accent)]"
+                      className="accent-(--rl-accent)"
                     />
                   </label>
                 </>
@@ -572,7 +572,7 @@ export function EditorInspector({
                   onChange={(e) =>
                     onUpdateTurfKeying({ enabled: e.target.checked })
                   }
-                  className="accent-[var(--rl-accent)]"
+                  className="accent-(--rl-accent)"
                 />
               </div>
               {turfOpen && (
@@ -587,7 +587,7 @@ export function EditorInspector({
                       onChange={(e) =>
                         onUpdateTurfKeying({ hueMin: Number(e.target.value) })
                       }
-                      className="accent-[var(--rl-accent)]"
+                      className="accent-(--rl-accent)"
                     />
                   </label>
                   <label className="flex flex-col gap-1 text-[11px]">
@@ -600,7 +600,7 @@ export function EditorInspector({
                       onChange={(e) =>
                         onUpdateTurfKeying({ hueMax: Number(e.target.value) })
                       }
-                      className="accent-[var(--rl-accent)]"
+                      className="accent-(--rl-accent)"
                     />
                   </label>
                 </div>
@@ -623,7 +623,7 @@ export function EditorInspector({
                   onChange={(e) =>
                     onUpdateWatermark({ enabled: e.target.checked })
                   }
-                  className="accent-[var(--rl-accent)]"
+                  className="accent-(--rl-accent)"
                 />
               </label>
               <button
@@ -659,7 +659,7 @@ export function EditorInspector({
                   onChange={(e) =>
                     onUpdateWatermark({ opacity: Number(e.target.value) })
                   }
-                  className="accent-[var(--rl-accent)]"
+                  className="accent-(--rl-accent)"
                 />
               </div>
             </div>

@@ -559,6 +559,8 @@ if(REPLAYLARK_BUILD_V2)
         src/render/GlContextManager.cpp
         src/render/ShaderLibrary.cpp
         src/render/FrameCompositor.cpp
+        src/render/OffscreenRenderer.cpp
+        src/render/ExportJobQueue.cpp
         src/v2/V2HostWindow.cpp
         src/v2/main_v2.cpp
         assets/app.rc

@@ -605,7 +605,7 @@ export function CanvasHud({
             }}
             onBlur={() => void commitInlineText()}
             placeholder="Type callout text..."
-            className="rl-glass rounded-lg px-2.5 py-1 text-xs font-semibold outline-none ring-2 ring-[var(--rl-accent)]"
+            className="rl-glass rounded-lg px-2.5 py-1 text-xs font-semibold outline-none ring-2 ring-(--rl-accent)"
             style={{ color: "var(--rl-text-primary)" }}
           />
         </div>

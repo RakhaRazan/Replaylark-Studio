@@ -464,6 +464,15 @@ nlohmann::json V2HostWindow::presenterStateJson() const {
 
 bool V2HostWindow::togglePresenterWindow() {
     if (presenter_hwnd_ && IsWindow(presenter_hwnd_)) {
+        if (presenter_rc_) {
+            wglMakeCurrent(nullptr, nullptr);
+            wglDeleteContext(presenter_rc_);
+            presenter_rc_ = nullptr;
+        }
+        if (presenter_dc_) {
+            ReleaseDC(presenter_hwnd_, presenter_dc_);
+            presenter_dc_ = nullptr;
+        }
         DestroyWindow(presenter_hwnd_);
         presenter_hwnd_ = nullptr;
         postJsonToUi(bridge::RpcDispatcher::makePushEventJson("presenter.stateChanged", presenterStateJson()));
@@ -525,6 +534,30 @@ bool V2HostWindow::togglePresenterWindow() {
         instance_,
         this
     );
+
+    // Create shared OpenGL context for zero-copy live clean-feed mirroring on secondary display
+    if (presenter_hwnd_ && gl_ready_ && gl_rc_) {
+        presenter_dc_ = GetDC(presenter_hwnd_);
+        if (presenter_dc_) {
+            PIXELFORMATDESCRIPTOR pfd{};
+            pfd.nSize = sizeof(PIXELFORMATDESCRIPTOR);
+            pfd.nVersion = 1;
+            pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
+            pfd.iPixelType = PFD_TYPE_RGBA;
+            pfd.cColorBits = 32;
+            pfd.cDepthBits = 24;
+            pfd.iLayerType = PFD_MAIN_PLANE;
+            const int pf = ChoosePixelFormat(presenter_dc_, &pfd);
+            if (pf != 0 && SetPixelFormat(presenter_dc_, pf, &pfd)) {
+                presenter_rc_ = wglCreateContext(presenter_dc_);
+                if (presenter_rc_) {
+                    wglMakeCurrent(nullptr, nullptr);
+                    (void)wglShareLists(gl_rc_, presenter_rc_);
+                    wglMakeCurrent(gl_dc_, gl_rc_);
+                }
+            }
+        }
+    }
 
     postJsonToUi(bridge::RpcDispatcher::makePushEventJson("presenter.stateChanged", presenterStateJson()));
     return presenter_hwnd_ != nullptr;
@@ -1296,6 +1329,22 @@ void V2HostWindow::renderOpenGlFrame() {
                 vw,
                 vh
             );
+            // Mirror clean composited feed to Dual-Screen Presenter window (F11) with 0 ms CPU copy
+            if (presenter_hwnd_ && IsWindow(presenter_hwnd_) && presenter_dc_ && presenter_rc_) {
+                RECT prc{};
+                GetClientRect(presenter_hwnd_, &prc);
+                const int pw = std::max<int>(1, prc.right - prc.left);
+                const int ph = std::max<int>(1, prc.bottom - prc.top);
+                if (wglMakeCurrent(presenter_dc_, presenter_rc_)) {
+                    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+                    glViewport(0, 0, pw, ph);
+                    glClearColor(0.03f, 0.04f, 0.05f, 1.0f);
+                    glClear(GL_COLOR_BUFFER_BIT);
+                    renderBlitTexture(compositor_.outputTextureId(), vin.width, vin.height, 0, 0, pw, ph);
+                    SwapBuffers(presenter_dc_);
+                    wglMakeCurrent(gl_dc_, gl_rc_);
+                }
+            }
         }
     } else {
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -1646,6 +1695,15 @@ void V2HostWindow::shutdown() noexcept {
     video_decoder_.close();
 
     if (presenter_hwnd_ && IsWindow(presenter_hwnd_)) {
+        if (presenter_rc_) {
+            wglMakeCurrent(nullptr, nullptr);
+            wglDeleteContext(presenter_rc_);
+            presenter_rc_ = nullptr;
+        }
+        if (presenter_dc_) {
+            ReleaseDC(presenter_hwnd_, presenter_dc_);
+            presenter_dc_ = nullptr;
+        }
         DestroyWindow(presenter_hwnd_);
         presenter_hwnd_ = nullptr;
     }
@@ -1708,6 +1766,15 @@ LRESULT CALLBACK V2HostWindow::presenterWndProc(HWND hwnd, UINT msg, WPARAM wpar
         return 0;
     }
     if (msg == WM_DESTROY && self) {
+        if (self->presenter_rc_) {
+            wglMakeCurrent(nullptr, nullptr);
+            wglDeleteContext(self->presenter_rc_);
+            self->presenter_rc_ = nullptr;
+        }
+        if (self->presenter_dc_) {
+            ReleaseDC(hwnd, self->presenter_dc_);
+            self->presenter_dc_ = nullptr;
+        }
         self->presenter_hwnd_ = nullptr;
         self->postJsonToUi(bridge::RpcDispatcher::makePushEventJson("presenter.stateChanged", self->presenterStateJson()));
         return 0;

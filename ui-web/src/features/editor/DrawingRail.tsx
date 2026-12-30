@@ -134,7 +134,7 @@ export function DrawingRail({ activeTool, onSelectTool }: DrawingRailProps) {
 
   return (
     <aside
-      className="rl-surface flex w-[52px] shrink-0 flex-col items-center gap-1 border-r py-2"
+      className="rl-surface flex w-13 shrink-0 flex-col items-center gap-1 border-r py-2"
       aria-label="Telestration Tools"
     >
       {TOOLS.map((tool) => {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import {
   rpcBridge,
   type BrandingStatePayload,
@@ -6,6 +6,7 @@ import {
   type FrameScenePayload,
   type PitchModeId,
   type SceneDimmingState,
+  type TimelineSequencePayload,
   type TrackingCompleteEvent,
   type TrackingProgressEvent,
   type TurfKeyingState,
@@ -13,11 +14,43 @@ import {
 } from "../../bridge/rpc";
 import { TransportBar } from "../../components/TransportBar";
 import type { ToastKind } from "../../stores/appStore";
+import { ProTimeline } from "../timeline/ProTimeline";
 import { CanvasHud } from "./CanvasHud";
 import { DrawingRail } from "./DrawingRail";
 import { EditorInspector } from "./EditorInspector";
 import { MiniToolbar } from "./MiniToolbar";
 import { PitchModeHeader } from "./PitchModeHeader";
+
+const ExportModal = lazy(() => import("../timeline/ExportModal"));
+
+const EMPTY_SEQUENCE: TimelineSequencePayload = {
+  sequenceId: "seq_main",
+  name: "Main Sequence",
+  totalDurationMs: 60000,
+  tracks: [
+    { index: 0, id: "video", label: "Video" },
+    { index: 1, id: "stop_frame", label: "Stop-Frame" },
+    { index: 2, id: "matte_board2d", label: "Matte / Board2D" },
+    { index: 3, id: "telestration", label: "Telestration" },
+    { index: 4, id: "text_logo", label: "Text / Logo" },
+    { index: 5, id: "music", label: "Music" },
+    { index: 6, id: "voice_over", label: "Voice-Over" },
+  ],
+  strips: [],
+  cameraKeyframes: [],
+  excitementCurve: [],
+  audioDucking: {
+    enabled: true,
+    duck_db: -12,
+    video_bed_duck_db: -6,
+    attack_ms: 120,
+    release_ms: 350,
+    voice_threshold_db: -36,
+  },
+  canUndo: false,
+  canRedo: false,
+  voiceOverRecording: false,
+};
 
 const EMPTY_SCENE: FrameScenePayload = {
   timeMs: 0,
@@ -81,6 +114,8 @@ export default function EditorWorkspace({
 }: EditorWorkspaceProps) {
   const [scene, setScene] = useState<FrameScenePayload>(EMPTY_SCENE);
   const [branding, setBranding] = useState<BrandingStatePayload>(EMPTY_BRANDING);
+  const [sequence, setSequence] = useState<TimelineSequencePayload>(EMPTY_SEQUENCE);
+  const [exportOpen, setExportOpen] = useState(false);
   const [activeTool, setActiveTool] = useState<EditorToolId>("select");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [calibratingManual, setCalibratingManual] = useState(false);
@@ -97,14 +132,16 @@ export default function EditorWorkspace({
 
   const refreshScene = useCallback(async () => {
     try {
-      const [sc, br] = await Promise.all([
+      const [sc, br, seq] = await Promise.all([
         rpcBridge.invoke<FrameScenePayload>("telestration.getFrameScene", {
           timeMs: playheadMsRef.current,
         }),
         rpcBridge.invoke<BrandingStatePayload>("branding.getState"),
+        rpcBridge.invoke<TimelineSequencePayload>("timeline.getSequence"),
       ]);
       if (sc && Array.isArray(sc.objects)) setScene(sc);
       if (br && br.watermark) setBranding(br);
+      if (seq && Array.isArray(seq.tracks)) setSequence(seq);
     } catch {
       // Ignore
     }
@@ -552,7 +589,40 @@ export default function EditorWorkspace({
             playheadMsRef={playheadMsRef}
           />
         </main>
+
+        {/* 7-Track Pro NLE Timeline with Waveforms, Speed Ramps, Zoom Keyframes, Transitions, & VO */}
+        <ProTimeline
+          sequence={sequence}
+          playheadMsRef={playheadMsRef}
+          onSequenceChange={setSequence}
+          onSelectTelestrationId={(id) => setSelectedIds([id])}
+          onOpenExportModal={() => setExportOpen(true)}
+          onPushToast={onPushToast}
+        />
       </div>
+
+      {/* Lazy-Loaded Disk-Streaming Export Modal */}
+      {exportOpen && (
+        <Suspense fallback={null}>
+          <ExportModal
+            open={exportOpen}
+            hardwareTier={hardwareTier}
+            activeFeatures={{
+              hasSpeedRamps: sequence.strips.some((s) => s.speedRamps.length > 0),
+              hasZoomKeyframes: sequence.cameraKeyframes.length > 0,
+              hasTransitions: sequence.strips.some(
+                (s) =>
+                  (s.transitionIn?.type && s.transitionIn.type !== "none") ||
+                  (s.transitionOut?.type && s.transitionOut.type !== "none")
+              ),
+              hasAutoDucking: sequence.audioDucking.enabled,
+              hasWatermark: branding.watermark.enabled,
+            }}
+            onClose={() => setExportOpen(false)}
+            onPushToast={onPushToast}
+          />
+        </Suspense>
+      )}
 
       {/* Right 310px Adaptive Inspector */}
       <EditorInspector
