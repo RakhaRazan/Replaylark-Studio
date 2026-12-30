@@ -58,6 +58,230 @@ int defaultTrackForStripType(StripType type) noexcept {
     return kTrackVideo;
 }
 
+const char* transitionTypeToString(TransitionType type) noexcept {
+    switch (type) {
+        case TransitionType::None: return "none";
+        case TransitionType::Crossfade: return "crossfade";
+        case TransitionType::DipToBlack: return "dip_to_black";
+    }
+    return "none";
+}
+
+TransitionType transitionTypeFromString(const std::string& text) noexcept {
+    if (text == "crossfade") return TransitionType::Crossfade;
+    if (text == "dip_to_black") return TransitionType::DipToBlack;
+    return TransitionType::None;
+}
+
+TimecodeMs TransitionSpec::clampedDurationMs(TimecodeMs clip_duration_ms) const noexcept {
+    if (type == TransitionType::None || clip_duration_ms <= 0 || duration_ms <= 0) {
+        return 0;
+    }
+    const TimecodeMs max_allowed = static_cast<TimecodeMs>(
+        std::floor(static_cast<double>(clip_duration_ms) * 0.45)
+    );
+    return std::clamp(duration_ms, TimecodeMs{0}, std::max<TimecodeMs>(0, max_allowed));
+}
+
+nlohmann::json TransitionSpec::toJson() const {
+    return nlohmann::json{
+        {"type", transitionTypeToString(type)},
+        {"duration_ms", std::max<TimecodeMs>(0, duration_ms)}
+    };
+}
+
+TransitionSpec TransitionSpec::fromJson(const nlohmann::json& j) {
+    TransitionSpec spec;
+    if (!j.is_object()) {
+        return spec;
+    }
+    if (j.contains("type") && j["type"].is_string()) {
+        spec.type = transitionTypeFromString(j["type"].get<std::string>());
+    }
+    if (j.contains("duration_ms") && j["duration_ms"].is_number_integer()) {
+        spec.duration_ms = std::max<TimecodeMs>(0, j["duration_ms"].get<TimecodeMs>());
+    }
+    return spec;
+}
+
+TransitionEval evaluateTransitionWeight(TransitionType type, float t_norm) noexcept {
+    TransitionEval ev;
+    ev.type = type;
+    const float t = std::clamp(t_norm, 0.0f, 1.0f);
+    ev.progress = t;
+
+    auto smooth = [](float x) noexcept -> float {
+        const float c = std::clamp(x, 0.0f, 1.0f);
+        return c * c * (3.0f - 2.0f * c);
+    };
+
+    if (type == TransitionType::Crossfade) {
+        const float s = smooth(t);
+        ev.outgoing_weight = 1.0f - s;
+        ev.incoming_weight = s;
+        ev.black_fade = 0.0f;
+    } else if (type == TransitionType::DipToBlack) {
+        if (t <= 0.5f) {
+            const float s = smooth(t * 2.0f);
+            ev.outgoing_weight = 1.0f - s;
+            ev.incoming_weight = 0.0f;
+            ev.black_fade = s;
+        } else {
+            const float s = smooth((t - 0.5f) * 2.0f);
+            ev.outgoing_weight = 0.0f;
+            ev.incoming_weight = s;
+            ev.black_fade = 1.0f - s;
+        }
+    } else {
+        ev.outgoing_weight = 1.0f;
+        ev.incoming_weight = 0.0f;
+        ev.black_fade = 0.0f;
+    }
+    return ev;
+}
+
+const char* overlayCornerToString(OverlayCorner corner) noexcept {
+    switch (corner) {
+        case OverlayCorner::BottomLeft: return "bottom_left";
+        case OverlayCorner::BottomRight: return "bottom_right";
+        case OverlayCorner::TopLeft: return "top_left";
+        case OverlayCorner::TopRight: return "top_right";
+    }
+    return "bottom_left";
+}
+
+OverlayCorner overlayCornerFromString(const std::string& text) noexcept {
+    if (text == "bottom_right") return OverlayCorner::BottomRight;
+    if (text == "top_left") return OverlayCorner::TopLeft;
+    if (text == "top_right") return OverlayCorner::TopRight;
+    return OverlayCorner::BottomLeft;
+}
+
+bool LowerThirdSpec::isActiveAt(TimecodeMs timeline_ms) const noexcept {
+    return enabled && !title.empty() && timeline_ms >= start_ms && timeline_ms < end_ms;
+}
+
+float LowerThirdSpec::evaluateAnimProgress(TimecodeMs timeline_ms) const noexcept {
+    if (!isActiveAt(timeline_ms)) {
+        return 0.0f;
+    }
+    const TimecodeMs dur = std::max<TimecodeMs>(1, end_ms - start_ms);
+    const TimecodeMs anim_ms = std::clamp(animate_in_ms, TimecodeMs{0}, dur / 2);
+    if (anim_ms <= 0) {
+        return 1.0f;
+    }
+    const TimecodeMs rel_in = timeline_ms - start_ms;
+    const TimecodeMs rel_out = end_ms - timeline_ms;
+    float p = 1.0f;
+    if (rel_in < anim_ms) {
+        const float u = std::clamp(static_cast<float>(rel_in) / static_cast<float>(anim_ms), 0.0f, 1.0f);
+        const float inv = 1.0f - u;
+        p = std::min(p, 1.0f - inv * inv * inv); // Cubic ease-out
+    }
+    if (rel_out < anim_ms) {
+        const float u = std::clamp(static_cast<float>(rel_out) / static_cast<float>(anim_ms), 0.0f, 1.0f);
+        const float inv = 1.0f - u;
+        p = std::min(p, 1.0f - inv * inv * inv);
+    }
+    return std::clamp(p, 0.0f, 1.0f);
+}
+
+uint64_t LowerThirdSpec::contentHash(int target_width, int target_height) const noexcept {
+    uint64_t h = 14695981039346656037ULL;
+    auto mixBytes = [&h](const void* data, size_t len) noexcept {
+        const auto* bytes = static_cast<const uint8_t*>(data);
+        for (size_t i = 0; i < len; ++i) {
+            h ^= static_cast<uint64_t>(bytes[i]);
+            h *= 1099511628211ULL;
+        }
+    };
+    mixBytes(title.data(), title.size());
+    const uint8_t sep = 0x1F;
+    mixBytes(&sep, 1);
+    mixBytes(subtitle.data(), subtitle.size());
+    mixBytes(&sep, 1);
+    mixBytes(accent_color.data(), accent_color.size());
+    const int corner_i = static_cast<int>(corner);
+    mixBytes(&corner_i, sizeof(corner_i));
+    mixBytes(&target_width, sizeof(target_width));
+    mixBytes(&target_height, sizeof(target_height));
+    return h;
+}
+
+nlohmann::json LowerThirdSpec::toJson() const {
+    return nlohmann::json{
+        {"id", id},
+        {"title", title},
+        {"subtitle", subtitle},
+        {"accent_color", accent_color},
+        {"corner", overlayCornerToString(corner)},
+        {"start_ms", start_ms},
+        {"end_ms", end_ms},
+        {"animate_in_ms", std::max<TimecodeMs>(0, animate_in_ms)},
+        {"enabled", enabled}
+    };
+}
+
+LowerThirdSpec LowerThirdSpec::fromJson(const nlohmann::json& j) {
+    LowerThirdSpec lt;
+    if (!j.is_object()) {
+        return lt;
+    }
+    lt.id = j.value("id", std::string{});
+    lt.title = j.value("title", std::string{});
+    lt.subtitle = j.value("subtitle", std::string{});
+    lt.accent_color = j.value("accent_color", std::string{"#5B4CE6"});
+    if (lt.accent_color.size() < 7 || lt.accent_color[0] != '#') {
+        lt.accent_color = "#5B4CE6";
+    }
+    lt.corner = overlayCornerFromString(j.value("corner", std::string{"bottom_left"}));
+    if (lt.corner == OverlayCorner::TopRight) {
+        lt.corner = OverlayCorner::BottomLeft;
+    }
+    lt.start_ms = j.value("start_ms", TimecodeMs{0});
+    lt.end_ms = j.value("end_ms", TimecodeMs{4000});
+    if (lt.end_ms < lt.start_ms) {
+        lt.end_ms = lt.start_ms;
+    }
+    lt.animate_in_ms = std::max<TimecodeMs>(0, j.value("animate_in_ms", TimecodeMs{300}));
+    lt.enabled = j.value("enabled", true);
+    return lt;
+}
+
+void ProjectWatermark::clamp() noexcept {
+    opacity = std::clamp(opacity, kMinOpacity, kMaxOpacity);
+    scale_pct = std::clamp(scale_pct, kMinScalePct, kMaxScalePct);
+    margin_px = std::clamp(margin_px, kMinMarginPx, kMaxMarginPx);
+}
+
+nlohmann::json ProjectWatermark::toJson() const {
+    ProjectWatermark copy = *this;
+    copy.clamp();
+    return nlohmann::json{
+        {"enabled", copy.enabled},
+        {"image_path", copy.image_path},
+        {"corner", overlayCornerToString(copy.corner)},
+        {"opacity", copy.opacity},
+        {"scale_pct", copy.scale_pct},
+        {"margin_px", copy.margin_px}
+    };
+}
+
+ProjectWatermark ProjectWatermark::fromJson(const nlohmann::json& j) {
+    ProjectWatermark wm;
+    if (!j.is_object()) {
+        return wm;
+    }
+    wm.enabled = j.value("enabled", false);
+    wm.image_path = j.value("image_path", std::string{});
+    wm.corner = overlayCornerFromString(j.value("corner", std::string{"top_right"}));
+    wm.opacity = j.value("opacity", 0.65f);
+    wm.scale_pct = j.value("scale_pct", 12.0f);
+    wm.margin_px = j.value("margin_px", 24);
+    wm.clamp();
+    return wm;
+}
+
 SequenceModel::SequenceModel() {
     metadata_.id = "seq_main";
     metadata_.name = "Main Sequence";
@@ -305,6 +529,12 @@ std::string SequenceModel::serializeStripMetadata(const TimelineStrip& strip) {
     if (!strip.payload_json.empty() && strip.payload_json != "{}") {
         j["payload_json"] = strip.payload_json;
     }
+    if (strip.transition_in.type != TransitionType::None) {
+        j["transition_in"] = strip.transition_in.toJson();
+    }
+    if (strip.transition_out.type != TransitionType::None) {
+        j["transition_out"] = strip.transition_out.toJson();
+    }
 
     return j.dump();
 }
@@ -404,10 +634,54 @@ TimelineStrip SequenceModel::deserializeStripRow(const TimelineStripRow& row) {
                 strip.audio_clip.fade_in_ms = au.value("fade_in_ms", static_cast<TimecodeMs>(0));
                 strip.audio_clip.fade_out_ms = au.value("fade_out_ms", static_cast<TimecodeMs>(0));
             }
+            if (parsed.contains("transition_in") && parsed["transition_in"].is_object()) {
+                strip.transition_in = TransitionSpec::fromJson(parsed["transition_in"]);
+            }
+            if (parsed.contains("transition_out") && parsed["transition_out"].is_object()) {
+                strip.transition_out = TransitionSpec::fromJson(parsed["transition_out"]);
+            }
         }
     }
 
     return strip;
+}
+
+const LowerThirdSpec* SequenceModel::activeLowerThirdAt(TimecodeMs timeline_ms) const noexcept {
+    for (const auto& lt : lower_thirds_) {
+        if (lt.isActiveAt(timeline_ms)) {
+            return &lt;
+        }
+    }
+    return nullptr;
+}
+
+nlohmann::json SequenceModel::broadcastVisualsToJson() const {
+    nlohmann::json lts = nlohmann::json::array();
+    for (const auto& lt : lower_thirds_) {
+        lts.push_back(lt.toJson());
+    }
+    return nlohmann::json{
+        {"lower_thirds", std::move(lts)},
+        {"watermark", watermark_.toJson()}
+    };
+}
+
+void SequenceModel::loadBroadcastVisualsFromJson(const nlohmann::json& j) {
+    lower_thirds_.clear();
+    watermark_ = ProjectWatermark{};
+    if (!j.is_object()) {
+        return;
+    }
+    if (j.contains("lower_thirds") && j["lower_thirds"].is_array()) {
+        for (const auto& item : j["lower_thirds"]) {
+            if (item.is_object()) {
+                lower_thirds_.push_back(LowerThirdSpec::fromJson(item));
+            }
+        }
+    }
+    if (j.contains("watermark") && j["watermark"].is_object()) {
+        watermark_ = ProjectWatermark::fromJson(j["watermark"]);
+    }
 }
 
 Result<void> SequenceModel::saveToDatabase(ProjectDatabase& db) const {
@@ -472,14 +746,26 @@ Result<void> SequenceModel::saveToDatabase(ProjectDatabase& db) const {
         row.playback_rate = strip.playback_rate > 0.0 ? strip.playback_rate : 1.0;
         row.board2d_id = strip.board2d_id;
         row.tagged_clip_id = strip.tagged_clip_id;
-        row.transition_in_ms = strip.transition_in_ms;
-        row.transition_out_ms = strip.transition_out_ms;
+        row.transition_in_ms = (strip.transition_in.type != TransitionType::None)
+            ? strip.transition_in.clampedDurationMs(strip.timeline_duration_ms)
+            : strip.transition_in_ms;
+        row.transition_out_ms = (strip.transition_out.type != TransitionType::None)
+            ? strip.transition_out.clampedDurationMs(strip.timeline_duration_ms)
+            : strip.transition_out_ms;
         row.metadata_json = serializeStripMetadata(strip);
 
         const auto upsert_res = db.upsertTimelineStrip(row);
         if (!upsert_res) {
             return upsert_res;
         }
+    }
+
+    const auto bv_res = db.updateProjectMeta(
+        "sequence_broadcast_visuals_" + seq.id,
+        broadcastVisualsToJson().dump()
+    );
+    if (!bv_res) {
+        return bv_res;
     }
 
     return tx.commit();
@@ -518,6 +804,20 @@ Result<void> SequenceModel::loadFromDatabase(ProjectDatabase& db, const std::str
 
     for (const auto& row : rows_res.value()) {
         strips_.push_back(deserializeStripRow(row));
+    }
+
+    lower_thirds_.clear();
+    watermark_ = ProjectWatermark{};
+    const auto meta_res = db.loadProjectMeta();
+    if (meta_res.ok()) {
+        const auto& meta = meta_res.value();
+        const auto bv_it = meta.find("sequence_broadcast_visuals_" + sequence_id);
+        if (bv_it != meta.end() && !bv_it->second.empty()) {
+            const auto parsed = nlohmann::json::parse(bv_it->second, nullptr, false);
+            if (parsed.is_object()) {
+                loadBroadcastVisualsFromJson(parsed);
+            }
+        }
     }
 
     return Result<void>::success();

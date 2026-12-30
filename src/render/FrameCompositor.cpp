@@ -409,6 +409,9 @@ void FrameCompositor::runPass3Telestration(
 
 void FrameCompositor::runPass4Composite(
     GLuint video_rgb_tex,
+    const telestration::SceneGraph* scene,
+    int64_t scene_time_ms,
+    const telestration::EvaluationContext& eval_ctx,
     const CompositorOptions& options
 ) {
     glBindFramebuffer(GL_FRAMEBUFFER, final_output_fbo_.fboId());
@@ -420,6 +423,15 @@ void FrameCompositor::runPass4Composite(
     prog_compositor_blend_->setInt("uTelestrationTex", 1);
     prog_compositor_blend_->setInt("uOverlayTex", 2);
     prog_compositor_blend_->setInt("uBurnoutTex", 3);
+    prog_compositor_blend_->setInt("uTransitionVideoTex", 4);
+    prog_compositor_blend_->setInt("uLowerThirdTex", 5);
+    prog_compositor_blend_->setInt("uWatermarkTex", 6);
+    setUniformVec2(
+        prog_compositor_blend_,
+        "uVideoResolution",
+        static_cast<float>(width_),
+        static_cast<float>(height_)
+    );
     setUniformVec4(
         prog_compositor_blend_,
         "uColorMatte",
@@ -431,6 +443,111 @@ void FrameCompositor::runPass4Composite(
     prog_compositor_blend_->setInt("uHasOverlayTex", options.overlay_tex != 0 ? 1 : 0);
     prog_compositor_blend_->setInt("uHasBurnoutTex", options.burnout_tex != 0 ? 1 : 0);
 
+    // Clip transition uniforms
+    const int trans_mode = (options.transition_mode == 1 && options.transition_video_tex == 0)
+        ? 0
+        : options.transition_mode;
+    prog_compositor_blend_->setInt("uTransitionMode", trans_mode);
+    prog_compositor_blend_->setFloat("uTransitionBlend", std::clamp(options.transition_blend, 0.0f, 1.0f));
+
+    // Scene Dimming uniforms (auto-populated from SceneGraph unless overridden)
+    telestration::SceneDimmingParams dim_params;
+    std::vector<telestration::DimmingCutout> cutouts;
+    if (options.override_dimming) {
+        dim_params = options.dimming;
+        cutouts = options.dimming_cutouts;
+    } else if (scene != nullptr) {
+        dim_params = scene->scene().dimming;
+        if (dim_params.enabled) {
+            cutouts = scene->collectDimmingCutouts(scene_time_ms, eval_ctx, 8);
+        }
+    }
+    dim_params.clamp();
+    prog_compositor_blend_->setInt("uDimmingEnabled", dim_params.enabled ? 1 : 0);
+    prog_compositor_blend_->setFloat("uDimmingOpacity", dim_params.opacity);
+    prog_compositor_blend_->setFloat("uDimmingFeatherPx", dim_params.feather_px);
+    const int cutout_count = std::min(static_cast<int>(cutouts.size()), 8);
+    prog_compositor_blend_->setInt("uDimmingCutoutCount", cutout_count);
+    if (cutout_count > 0) {
+        std::array<float, 8 * 4> cutout_data{};
+        for (int i = 0; i < cutout_count; ++i) {
+            cutout_data[static_cast<size_t>(i * 4 + 0)] = cutouts[static_cast<size_t>(i)].cx;
+            cutout_data[static_cast<size_t>(i * 4 + 1)] = cutouts[static_cast<size_t>(i)].cy;
+            cutout_data[static_cast<size_t>(i * 4 + 2)] = cutouts[static_cast<size_t>(i)].rx;
+            cutout_data[static_cast<size_t>(i * 4 + 3)] = cutouts[static_cast<size_t>(i)].ry;
+        }
+        const GLint loc = prog_compositor_blend_->uniformLocation("uDimmingCutouts");
+        if (loc >= 0) {
+            glUniform4fv(loc, cutout_count, cutout_data.data());
+        }
+    }
+
+    // Magnifier / Zoom Loupes uniforms (up to 4 active loupes)
+    std::vector<telestration::MagnifierRenderParams> mags = options.magnifiers;
+    if (scene != nullptr && mags.size() < 4) {
+        auto scene_mags = scene->collectMagnifiers(scene_time_ms, 4 - static_cast<int>(mags.size()));
+        for (auto& m : scene_mags) {
+            mags.push_back(m);
+        }
+    }
+    const int mag_count = std::min(static_cast<int>(mags.size()), 4);
+    prog_compositor_blend_->setInt("uMagnifierCount", mag_count);
+    if (mag_count > 0) {
+        std::array<float, 4 * 4> pos_data{};
+        std::array<float, 4 * 4> param_data{};
+        std::array<float, 4 * 4> border_data{};
+        for (int i = 0; i < mag_count; ++i) {
+            const auto& m = mags[static_cast<size_t>(i)];
+            pos_data[static_cast<size_t>(i * 4 + 0)] = m.source_pos.x;
+            pos_data[static_cast<size_t>(i * 4 + 1)] = m.source_pos.y;
+            pos_data[static_cast<size_t>(i * 4 + 2)] = m.display_pos.x;
+            pos_data[static_cast<size_t>(i * 4 + 3)] = m.display_pos.y;
+
+            param_data[static_cast<size_t>(i * 4 + 0)] = m.radius_norm;
+            param_data[static_cast<size_t>(i * 4 + 1)] = m.zoom_factor;
+            param_data[static_cast<size_t>(i * 4 + 2)] = m.border_width_px;
+            param_data[static_cast<size_t>(i * 4 + 3)] = m.show_crosshair ? 1.0f : 0.0f;
+
+            border_data[static_cast<size_t>(i * 4 + 0)] = m.border_color.r;
+            border_data[static_cast<size_t>(i * 4 + 1)] = m.border_color.g;
+            border_data[static_cast<size_t>(i * 4 + 2)] = m.border_color.b;
+            border_data[static_cast<size_t>(i * 4 + 3)] = m.opacity;
+        }
+        if (const GLint loc = prog_compositor_blend_->uniformLocation("uMagPos"); loc >= 0) {
+            glUniform4fv(loc, mag_count, pos_data.data());
+        }
+        if (const GLint loc = prog_compositor_blend_->uniformLocation("uMagParams"); loc >= 0) {
+            glUniform4fv(loc, mag_count, param_data.data());
+        }
+        if (const GLint loc = prog_compositor_blend_->uniformLocation("uMagBorderColor"); loc >= 0) {
+            glUniform4fv(loc, mag_count, border_data.data());
+        }
+    }
+
+    // Cached Broadcast Lower-Third uniforms
+    prog_compositor_blend_->setInt("uHasLowerThirdTex", options.lower_third_tex != 0 ? 1 : 0);
+    setUniformVec4(
+        prog_compositor_blend_,
+        "uLowerThirdRect",
+        options.lower_third_rect.x,
+        options.lower_third_rect.y,
+        options.lower_third_rect.w,
+        options.lower_third_rect.h
+    );
+    prog_compositor_blend_->setFloat("uLowerThirdOpacity", std::clamp(options.lower_third_opacity, 0.0f, 1.0f));
+
+    // Cached Club Watermark uniforms
+    prog_compositor_blend_->setInt("uHasWatermarkTex", options.watermark_tex != 0 ? 1 : 0);
+    setUniformVec4(
+        prog_compositor_blend_,
+        "uWatermarkRect",
+        options.watermark_rect.x,
+        options.watermark_rect.y,
+        options.watermark_rect.w,
+        options.watermark_rect.h
+    );
+    prog_compositor_blend_->setFloat("uWatermarkOpacity", std::clamp(options.watermark_opacity, 0.0f, 1.0f));
+
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, video_rgb_tex);
     glActiveTexture(GL_TEXTURE1);
@@ -439,6 +556,12 @@ void FrameCompositor::runPass4Composite(
     glBindTexture(GL_TEXTURE_2D, options.overlay_tex != 0 ? options.overlay_tex : white_1x1_tex_.id());
     glActiveTexture(GL_TEXTURE3);
     glBindTexture(GL_TEXTURE_2D, options.burnout_tex != 0 ? options.burnout_tex : white_1x1_tex_.id());
+    glActiveTexture(GL_TEXTURE4);
+    glBindTexture(GL_TEXTURE_2D, options.transition_video_tex != 0 ? options.transition_video_tex : white_1x1_tex_.id());
+    glActiveTexture(GL_TEXTURE5);
+    glBindTexture(GL_TEXTURE_2D, options.lower_third_tex != 0 ? options.lower_third_tex : white_1x1_tex_.id());
+    glActiveTexture(GL_TEXTURE6);
+    glBindTexture(GL_TEXTURE_2D, options.watermark_tex != 0 ? options.watermark_tex : white_1x1_tex_.id());
 
     glBindVertexArray(fullscreen_vao_);
     glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -486,7 +609,7 @@ Result<void> FrameCompositor::renderFrame(
     runPass3Telestration(scene, scene_time_ms, eval_ctx, use_turf_key);
 
     // Pass 4: Final Z-order Composite.
-    runPass4Composite(active_video_tex, options);
+    runPass4Composite(active_video_tex, scene, scene_time_ms, eval_ctx, options);
 
     // Restore caller GL state.
     glActiveTexture(GL_TEXTURE0);

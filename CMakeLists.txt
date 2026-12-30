@@ -121,6 +121,7 @@ add_library(ReplaylarkCoreLib STATIC
     src/telestration/objects/OffsideLineObject.cpp
     src/telestration/objects/ConnectedLineObject.cpp
     src/telestration/objects/TextCalloutObject.cpp
+    src/telestration/objects/MagnifierObject.cpp
     src/timeline/SequenceModel.cpp
     src/timeline/TimeRemapper.cpp
     src/timeline/TimelineOperations.cpp
@@ -494,7 +495,24 @@ add_test(
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 )
 
-set_tests_properties(test_coding_board_xml test_packet_index_vfr test_tagging_engine test_homography_accuracy test_telestration_scene test_time_remapper_stopframe test_board2d_and_report test_onnx_bytetrack test_i18n_parity test_hw_fallback_probe PROPERTIES
+add_executable(test_v2_broadcast_visuals
+    tests/test_v2_broadcast_visuals.cpp
+)
+
+replaylark_apply_common_options(test_v2_broadcast_visuals)
+
+target_link_libraries(test_v2_broadcast_visuals PRIVATE
+    ReplaylarkCoreLib
+    GTest::gtest_main
+)
+
+add_test(
+    NAME test_v2_broadcast_visuals
+    COMMAND test_v2_broadcast_visuals
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+)
+
+set_tests_properties(test_coding_board_xml test_packet_index_vfr test_tagging_engine test_homography_accuracy test_telestration_scene test_time_remapper_stopframe test_board2d_and_report test_onnx_bytetrack test_i18n_parity test_hw_fallback_probe test_v2_broadcast_visuals PROPERTIES
     ENVIRONMENT "PATH=${CMAKE_SOURCE_DIR}/runtime;$ENV{PATH}"
 )
 

@@ -346,6 +346,7 @@ RpcResult V2SessionBridge::openProjectInternal(const std::filesystem::path& db_o
     }
 
     active_project_ = summary;
+    loadBroadcastVisualsFromDbLocked();
     settings_mgr_.addRecentProject(summary.project_dir);
     (void)settings_mgr_.save(paths_.settingsPath());
 
@@ -880,6 +881,301 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
         }
         return RpcResult::success({{"open", false}});
     });
+
+    // -----------------------------------------------------------------------
+    // visuals.* (Phase 2A: Scene Dimming, Magnifier, Transitions, Lower-Third, Watermark)
+    // -----------------------------------------------------------------------
+    dispatcher.registerMethod("visuals.getDimming", [this](const nlohmann::json&) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return RpcResult::success(dimming_state_.toJson());
+    });
+
+    dispatcher.registerMethod("visuals.setDimming", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (params.is_object()) {
+            if (params.contains("enabled") && params["enabled"].is_boolean()) {
+                dimming_state_.enabled = params["enabled"].get<bool>();
+            }
+            if (params.contains("opacity") && params["opacity"].is_number()) {
+                dimming_state_.opacity = params["opacity"].get<float>();
+            }
+            if (params.contains("feather_px") && params["feather_px"].is_number()) {
+                dimming_state_.feather_px = params["feather_px"].get<float>();
+            }
+            dimming_state_.clamp();
+            persistBroadcastVisualsToDbLocked();
+        }
+        return RpcResult::success(dimming_state_.toJson());
+    });
+
+    dispatcher.registerMethod("visuals.listMagnifiers", [this](const nlohmann::json&) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        nlohmann::json arr = nlohmann::json::array();
+        for (const auto& m : magnifiers_state_) {
+            arr.push_back(m.toJson());
+        }
+        return RpcResult::success({{"magnifiers", arr}});
+    });
+
+    dispatcher.registerMethod("visuals.upsertMagnifier", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!params.is_object()) {
+            return RpcResult::failure("INVALID_PARAMS", "visuals.upsertMagnifier expects an object");
+        }
+        telestration::MagnifierObject mag;
+        mag.id = params.value("id", std::string{});
+        if (mag.id.empty()) {
+            mag.id = "mag_" + std::to_string(magnifiers_state_.size() + 1);
+        }
+        mag.start_offset_ms = params.value("start_offset_ms", int64_t{0});
+        mag.duration_ms = params.value("duration_ms", int64_t{4000});
+        mag.is_visible = params.value("is_visible", true);
+        const nlohmann::json& geom = params.contains("geometry") && params["geometry"].is_object()
+            ? params["geometry"]
+            : params;
+        (void)mag.deserializeGeometry(geom);
+        mag.clampProperties();
+
+        auto it = std::find_if(
+            magnifiers_state_.begin(),
+            magnifiers_state_.end(),
+            [&](const telestration::MagnifierObject& existing) { return existing.id == mag.id; }
+        );
+        if (it != magnifiers_state_.end()) {
+            *it = mag;
+        } else {
+            magnifiers_state_.push_back(mag);
+        }
+        persistBroadcastVisualsToDbLocked();
+        return RpcResult::success({{"magnifier", mag.toJson()}});
+    });
+
+    dispatcher.registerMethod("visuals.removeMagnifier", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string id = params.value("id", std::string{});
+        const auto prev = magnifiers_state_.size();
+        magnifiers_state_.erase(
+            std::remove_if(
+                magnifiers_state_.begin(),
+                magnifiers_state_.end(),
+                [&](const telestration::MagnifierObject& m) { return m.id == id; }
+            ),
+            magnifiers_state_.end()
+        );
+        const bool removed = magnifiers_state_.size() != prev;
+        if (removed) {
+            persistBroadcastVisualsToDbLocked();
+        }
+        return RpcResult::success({{"removed", removed}});
+    });
+
+    dispatcher.registerMethod("visuals.getTransitions", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string strip_id = params.value("stripId", std::string{});
+        if (!strip_id.empty()) {
+            const auto it = transitions_state_.find(strip_id);
+            if (it != transitions_state_.end()) {
+                return RpcResult::success({
+                    {"stripId", strip_id},
+                    {"transitionIn", it->second.first.toJson()},
+                    {"transitionOut", it->second.second.toJson()}
+                });
+            }
+            return RpcResult::success({
+                {"stripId", strip_id},
+                {"transitionIn", timeline::TransitionSpec{}.toJson()},
+                {"transitionOut", timeline::TransitionSpec{}.toJson()}
+            });
+        }
+        nlohmann::json map_j = nlohmann::json::object();
+        for (const auto& [sid, pair] : transitions_state_) {
+            map_j[sid] = {
+                {"transitionIn", pair.first.toJson()},
+                {"transitionOut", pair.second.toJson()}
+            };
+        }
+        return RpcResult::success({{"transitions", map_j}});
+    });
+
+    dispatcher.registerMethod("visuals.setTransition", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string strip_id = params.value("stripId", std::string{});
+        if (strip_id.empty()) {
+            return RpcResult::failure("INVALID_PARAMS", "visuals.setTransition requires 'stripId'");
+        }
+        auto& entry = transitions_state_[strip_id];
+        if (params.contains("transitionIn") && params["transitionIn"].is_object()) {
+            entry.first = timeline::TransitionSpec::fromJson(params["transitionIn"]);
+        }
+        if (params.contains("transitionOut") && params["transitionOut"].is_object()) {
+            entry.second = timeline::TransitionSpec::fromJson(params["transitionOut"]);
+        }
+        persistBroadcastVisualsToDbLocked();
+        return RpcResult::success({
+            {"stripId", strip_id},
+            {"transitionIn", entry.first.toJson()},
+            {"transitionOut", entry.second.toJson()}
+        });
+    });
+
+    dispatcher.registerMethod("visuals.listLowerThirds", [this](const nlohmann::json&) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        nlohmann::json arr = nlohmann::json::array();
+        for (const auto& lt : lower_thirds_state_) {
+            arr.push_back(lt.toJson());
+        }
+        return RpcResult::success({{"lowerThirds", arr}});
+    });
+
+    dispatcher.registerMethod("visuals.upsertLowerThird", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!params.is_object()) {
+            return RpcResult::failure("INVALID_PARAMS", "visuals.upsertLowerThird expects an object");
+        }
+        timeline::LowerThirdSpec lt = timeline::LowerThirdSpec::fromJson(params);
+        if (lt.id.empty()) {
+            lt.id = "lt_" + std::to_string(lower_thirds_state_.size() + 1);
+        }
+        auto it = std::find_if(
+            lower_thirds_state_.begin(),
+            lower_thirds_state_.end(),
+            [&](const timeline::LowerThirdSpec& existing) { return existing.id == lt.id; }
+        );
+        if (it != lower_thirds_state_.end()) {
+            *it = lt;
+        } else {
+            lower_thirds_state_.push_back(lt);
+        }
+        persistBroadcastVisualsToDbLocked();
+        return RpcResult::success({{"lowerThird", lt.toJson()}});
+    });
+
+    dispatcher.registerMethod("visuals.removeLowerThird", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string id = params.value("id", std::string{});
+        const auto prev = lower_thirds_state_.size();
+        lower_thirds_state_.erase(
+            std::remove_if(
+                lower_thirds_state_.begin(),
+                lower_thirds_state_.end(),
+                [&](const timeline::LowerThirdSpec& lt) { return lt.id == id; }
+            ),
+            lower_thirds_state_.end()
+        );
+        const bool removed = lower_thirds_state_.size() != prev;
+        if (removed) {
+            persistBroadcastVisualsToDbLocked();
+        }
+        return RpcResult::success({{"removed", removed}});
+    });
+
+    dispatcher.registerMethod("visuals.getWatermark", [this](const nlohmann::json&) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return RpcResult::success(watermark_state_.toJson());
+    });
+
+    dispatcher.registerMethod("visuals.setWatermark", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (params.is_object()) {
+            watermark_state_ = timeline::ProjectWatermark::fromJson(params);
+            watermark_state_.clamp();
+            persistBroadcastVisualsToDbLocked();
+        }
+        return RpcResult::success(watermark_state_.toJson());
+    });
+}
+
+nlohmann::json V2SessionBridge::broadcastVisualsToJson() const {
+    nlohmann::json mags = nlohmann::json::array();
+    for (const auto& m : magnifiers_state_) {
+        mags.push_back(m.toJson());
+    }
+    nlohmann::json trans = nlohmann::json::object();
+    for (const auto& [sid, pair] : transitions_state_) {
+        trans[sid] = {
+            {"transitionIn", pair.first.toJson()},
+            {"transitionOut", pair.second.toJson()}
+        };
+    }
+    nlohmann::json lts = nlohmann::json::array();
+    for (const auto& lt : lower_thirds_state_) {
+        lts.push_back(lt.toJson());
+    }
+    return nlohmann::json{
+        {"dimming", dimming_state_.toJson()},
+        {"magnifiers", std::move(mags)},
+        {"transitions", std::move(trans)},
+        {"lower_thirds", std::move(lts)},
+        {"watermark", watermark_state_.toJson()}
+    };
+}
+
+void V2SessionBridge::loadBroadcastVisualsFromDbLocked() {
+    dimming_state_ = telestration::SceneDimmingParams{};
+    magnifiers_state_.clear();
+    transitions_state_.clear();
+    lower_thirds_state_.clear();
+    watermark_state_ = timeline::ProjectWatermark{};
+
+    if (!project_db_.isOpen()) {
+        return;
+    }
+    const auto meta_res = project_db_.loadProjectMeta();
+    if (!meta_res.ok()) {
+        return;
+    }
+    const auto it = meta_res.value().find("v2_broadcast_visuals");
+    if (it == meta_res.value().end() || it->second.empty()) {
+        return;
+    }
+    const auto parsed = nlohmann::json::parse(it->second, nullptr, false);
+    if (!parsed.is_object()) {
+        return;
+    }
+    if (parsed.contains("dimming") && parsed["dimming"].is_object()) {
+        dimming_state_ = telestration::SceneDimmingParams::fromJson(parsed["dimming"]);
+    }
+    if (parsed.contains("magnifiers") && parsed["magnifiers"].is_array()) {
+        for (const auto& mj : parsed["magnifiers"]) {
+            if (auto obj = telestration::GraphicObject::fromJson(mj)) {
+                if (obj->object_type == telestration::GraphicObjectType::Magnifier) {
+                    magnifiers_state_.push_back(*static_cast<const telestration::MagnifierObject*>(obj.get()));
+                }
+            }
+        }
+    }
+    if (parsed.contains("transitions") && parsed["transitions"].is_object()) {
+        for (auto tit = parsed["transitions"].begin(); tit != parsed["transitions"].end(); ++tit) {
+            if (tit.value().is_object()) {
+                timeline::TransitionSpec tin;
+                timeline::TransitionSpec tout;
+                if (tit.value().contains("transitionIn")) {
+                    tin = timeline::TransitionSpec::fromJson(tit.value()["transitionIn"]);
+                }
+                if (tit.value().contains("transitionOut")) {
+                    tout = timeline::TransitionSpec::fromJson(tit.value()["transitionOut"]);
+                }
+                transitions_state_[tit.key()] = {tin, tout};
+            }
+        }
+    }
+    if (parsed.contains("lower_thirds") && parsed["lower_thirds"].is_array()) {
+        for (const auto& lj : parsed["lower_thirds"]) {
+            if (lj.is_object()) {
+                lower_thirds_state_.push_back(timeline::LowerThirdSpec::fromJson(lj));
+            }
+        }
+    }
+    if (parsed.contains("watermark") && parsed["watermark"].is_object()) {
+        watermark_state_ = timeline::ProjectWatermark::fromJson(parsed["watermark"]);
+    }
+}
+
+void V2SessionBridge::persistBroadcastVisualsToDbLocked() {
+    if (!project_db_.isOpen()) {
+        return;
+    }
+    (void)project_db_.updateProjectMeta("v2_broadcast_visuals", broadcastVisualsToJson().dump());
 }
 
 } // namespace replaylark::bridge

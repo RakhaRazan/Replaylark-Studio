@@ -27,7 +27,8 @@ enum class GraphicObjectType : int {
     RulerMeasure = 4,
     OffsideLine = 5,
     ConnectedLine = 6,
-    TextCallout = 7
+    TextCallout = 7,
+    Magnifier = 8
 };
 
 inline const char* objectTypeToString(GraphicObjectType t) noexcept {
@@ -40,6 +41,7 @@ inline const char* objectTypeToString(GraphicObjectType t) noexcept {
         case GraphicObjectType::OffsideLine: return "offside_line";
         case GraphicObjectType::ConnectedLine: return "connected_line";
         case GraphicObjectType::TextCallout: return "text_callout";
+        case GraphicObjectType::Magnifier: return "magnifier";
     }
     return "player_ring";
 }
@@ -53,6 +55,7 @@ inline std::optional<GraphicObjectType> objectTypeFromString(const std::string& 
     if (s == "offside_line") return GraphicObjectType::OffsideLine;
     if (s == "connected_line") return GraphicObjectType::ConnectedLine;
     if (s == "text_callout") return GraphicObjectType::TextCallout;
+    if (s == "magnifier") return GraphicObjectType::Magnifier;
     return std::nullopt;
 }
 

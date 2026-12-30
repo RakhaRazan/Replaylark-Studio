@@ -5,6 +5,9 @@
 #include "core/PortablePaths.hpp"
 #include "core/SettingsManager.hpp"
 #include "data/ProjectDatabase.hpp"
+#include "telestration/SceneGraph.hpp"
+#include "telestration/objects/MagnifierObject.hpp"
+#include "timeline/SequenceModel.hpp"
 
 #include <Windows.h>
 #include <nlohmann/json.hpp>
@@ -14,6 +17,8 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace replaylark::bridge {
@@ -82,6 +87,9 @@ private:
     void applySettingsFromJson(const nlohmann::json& j);
     nlohmann::json activeProjectToJson() const;
     nlohmann::json recentProjectsToJson() const;
+    nlohmann::json broadcastVisualsToJson() const;
+    void loadBroadcastVisualsFromDbLocked();
+    void persistBroadcastVisualsToDbLocked();
 
     RpcResult openProjectInternal(const std::filesystem::path& db_or_dir_path);
     RpcResult createProjectInternal(
@@ -106,6 +114,13 @@ private:
     ProjectDatabase project_db_;
     std::optional<ActiveProjectSummary> active_project_;
     std::string ui_density_ = "comfortable"; // "compact" | "comfortable"
+
+    // Phase 2A broadcast visuals state exposed via visuals.* JSON-RPC methods.
+    telestration::SceneDimmingParams dimming_state_;
+    std::vector<telestration::MagnifierObject> magnifiers_state_;
+    std::unordered_map<std::string, std::pair<timeline::TransitionSpec, timeline::TransitionSpec>> transitions_state_;
+    std::vector<timeline::LowerThirdSpec> lower_thirds_state_;
+    timeline::ProjectWatermark watermark_state_;
 };
 
 } // namespace replaylark::bridge

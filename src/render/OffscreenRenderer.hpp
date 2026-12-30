@@ -105,6 +105,17 @@ private:
     Result<void> readbackOutputRgba(std::vector<uint8_t>& out_rgba);
 
     void uploadRgbaTexture(GlTexture& tex, const uint8_t* rgba, int w, int h);
+    bool decodeStripFrameToRgba(
+        const timeline::TimelineStrip& strip,
+        TimecodeMs timeline_ms,
+        const OffscreenRenderContext& ctx,
+        cv::Mat& out_rgba
+    );
+    void ensureLowerThirdTexture(const timeline::LowerThirdSpec& lt);
+    bool ensureWatermarkTexture(
+        const timeline::ProjectWatermark& wm,
+        const OffscreenRenderContext& ctx
+    );
     media::VideoDecoder* getOrOpenDecoder(
         const std::string& media_id,
         const std::filesystem::path& path,
@@ -136,11 +147,18 @@ private:
     size_t pbo_byte_size_ = 0;
     GLuint readback_fbo_ = 0;
 
-    // Reusable RGBA textures for synthetic/blank video, Track 4 overlays, and burnout text.
+    // Reusable RGBA textures for synthetic/blank video, Track 4 overlays, burnout, transitions, lower-third & watermark.
     GlTexture blank_video_tex_;
     GlTexture synthetic_video_tex_;
+    GlTexture transition_video_tex_;
     GlTexture overlay_tex_;
     GlTexture burnout_tex_;
+    GlTexture lower_third_tex_;
+    uint64_t cached_lower_third_hash_ = 0;
+    GlTexture watermark_tex_;
+    std::string cached_watermark_path_;
+    int cached_watermark_w_ = 0;
+    int cached_watermark_h_ = 0;
 
     // Cached original-resolution VideoDecoders and RGBA logos for the render session.
     std::unordered_map<std::string, std::unique_ptr<media::VideoDecoder>> decoders_;

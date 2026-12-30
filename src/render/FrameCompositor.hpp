@@ -82,6 +82,29 @@ struct CompositorOptions {
     telestration::ColorRgba color_matte{0.0f, 0.0f, 0.0f, 0.0f};
     GLuint overlay_tex = 0;
     GLuint burnout_tex = 0;
+
+    // Clip transition (0 = None, 1 = Crossfade, 2 = DipToBlack).
+    GLuint transition_video_tex = 0;
+    int transition_mode = 0;
+    float transition_blend = 0.0f;
+
+    // Optional explicit dimming override (if enabled, overrides scene->scene().dimming).
+    bool override_dimming = false;
+    telestration::SceneDimmingParams dimming;
+    std::vector<telestration::DimmingCutout> dimming_cutouts;
+
+    // Optional explicit magnifiers override (if non-empty, appended/used alongside scene magnifiers).
+    std::vector<telestration::MagnifierRenderParams> magnifiers;
+
+    // Cached Broadcast Lower-Third texture & normalized destination rect (x, y, w, h).
+    GLuint lower_third_tex = 0;
+    RectF lower_third_rect{0.0f, 0.0f, 0.0f, 0.0f};
+    float lower_third_opacity = 1.0f;
+
+    // Cached Club / Channel Watermark texture & normalized destination rect (x, y, w, h).
+    GLuint watermark_tex = 0;
+    RectF watermark_rect{0.0f, 0.0f, 0.0f, 0.0f};
+    float watermark_opacity = 0.65f;
 };
 
 // 4-Pass OpenGL 3.3 Core Frame Compositor:
@@ -129,6 +152,9 @@ private:
     );
     void runPass4Composite(
         GLuint video_rgb_tex,
+        const telestration::SceneGraph* scene,
+        int64_t scene_time_ms,
+        const telestration::EvaluationContext& eval_ctx,
         const CompositorOptions& options
     );
 

@@ -3,6 +3,10 @@
 #include "core/Types.hpp"
 #include "data/ProjectDatabase.hpp"
 
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -76,6 +80,85 @@ struct AudioClipPayload {
     TimecodeMs fade_out_ms = 0;
 };
 
+enum class TransitionType : int {
+    None = 0,
+    Crossfade = 1,
+    DipToBlack = 2
+};
+
+const char* transitionTypeToString(TransitionType type) noexcept;
+TransitionType transitionTypeFromString(const std::string& text) noexcept;
+
+struct TransitionSpec {
+    TransitionType type = TransitionType::None;
+    TimecodeMs duration_ms = 350;
+
+    // Clamps transition duration safely to <= 45% of clip_duration_ms.
+    TimecodeMs clampedDurationMs(TimecodeMs clip_duration_ms) const noexcept;
+    nlohmann::json toJson() const;
+    static TransitionSpec fromJson(const nlohmann::json& j);
+};
+
+struct TransitionEval {
+    TransitionType type = TransitionType::None;
+    float progress = 0.0f;        // [0..1]
+    float outgoing_weight = 1.0f; // [0..1] video/audio weight of outgoing clip
+    float incoming_weight = 0.0f; // [0..1] video/audio weight of incoming clip
+    float black_fade = 0.0f;      // [0..1] dip-to-black darkness factor (1.0 = full black)
+};
+
+// Pure smoothstep transition curve evaluator for both video compositing and audio crossfade/fade-out.
+TransitionEval evaluateTransitionWeight(TransitionType type, float t_norm) noexcept;
+
+enum class OverlayCorner : int {
+    BottomLeft = 0,
+    BottomRight = 1,
+    TopLeft = 2,
+    TopRight = 3
+};
+
+const char* overlayCornerToString(OverlayCorner corner) noexcept;
+OverlayCorner overlayCornerFromString(const std::string& text) noexcept;
+
+struct LowerThirdSpec {
+    std::string id;
+    std::string title;
+    std::string subtitle;
+    std::string accent_color = "#5B4CE6";
+    OverlayCorner corner = OverlayCorner::BottomLeft; // BottomLeft | BottomRight | TopLeft
+    TimecodeMs start_ms = 0;
+    TimecodeMs end_ms = 4000;
+    TimecodeMs animate_in_ms = 300; // 300 ms cubic ease-out slide + accent bar
+    bool enabled = true;
+
+    bool isActiveAt(TimecodeMs timeline_ms) const noexcept;
+    // Returns [0..1] cubic ease-out slide/fade progress at timeline_ms.
+    float evaluateAnimProgress(TimecodeMs timeline_ms) const noexcept;
+    uint64_t contentHash(int target_width, int target_height) const noexcept;
+    nlohmann::json toJson() const;
+    static LowerThirdSpec fromJson(const nlohmann::json& j);
+};
+
+struct ProjectWatermark {
+    static constexpr float kMinOpacity = 0.15f;
+    static constexpr float kMaxOpacity = 1.0f;
+    static constexpr float kMinScalePct = 5.0f;
+    static constexpr float kMaxScalePct = 25.0f;
+    static constexpr int kMinMarginPx = 0;
+    static constexpr int kMaxMarginPx = 200;
+
+    bool enabled = false;
+    std::string image_path;
+    OverlayCorner corner = OverlayCorner::TopRight; // TopRight | TopLeft | BottomRight | BottomLeft
+    float opacity = 0.65f;   // [0.15..1.0]
+    float scale_pct = 12.0f; // [5.0..25.0] (% of frame width)
+    int margin_px = 24;      // [0..200]
+
+    void clamp() noexcept;
+    nlohmann::json toJson() const;
+    static ProjectWatermark fromJson(const nlohmann::json& j);
+};
+
 struct TimelineStrip {
     std::string id;
     std::string sequence_id;
@@ -102,6 +185,8 @@ struct TimelineStrip {
 
     TimecodeMs transition_in_ms = 0;
     TimecodeMs transition_out_ms = 0;
+    TransitionSpec transition_in;
+    TransitionSpec transition_out;
 
     std::vector<StopFrameSegment> stop_frames;
     ColorMattePayload color_matte;
@@ -149,6 +234,17 @@ public:
 
     std::string generateUniqueStripId(const std::string& prefix = "strip") const;
 
+    // Broadcast Lower-Third overlays & Club/Channel Watermark.
+    const std::vector<LowerThirdSpec>& lowerThirds() const noexcept { return lower_thirds_; }
+    std::vector<LowerThirdSpec>& mutableLowerThirds() noexcept { return lower_thirds_; }
+    const LowerThirdSpec* activeLowerThirdAt(TimecodeMs timeline_ms) const noexcept;
+
+    const ProjectWatermark& watermark() const noexcept { return watermark_; }
+    ProjectWatermark& mutableWatermark() noexcept { return watermark_; }
+
+    nlohmann::json broadcastVisualsToJson() const;
+    void loadBroadcastVisualsFromJson(const nlohmann::json& j);
+
     // Transactional persistence with ProjectDatabase (sequences + timeline_strips).
     Result<void> saveToDatabase(ProjectDatabase& db) const;
     Result<void> loadFromDatabase(ProjectDatabase& db, const std::string& sequence_id);
@@ -160,6 +256,8 @@ private:
 
     SequenceRow metadata_;
     std::vector<TimelineStrip> strips_;
+    std::vector<LowerThirdSpec> lower_thirds_;
+    ProjectWatermark watermark_;
 };
 
 } // namespace replaylark::timeline
