@@ -594,9 +594,9 @@ void AppShell::renderTopBar(float width) {
         );
 
         // ---------------------------------------------------------------------
-        // LEFT: Logo mark (rendered once) + lowercase "replaylark" + 28 px menus
+        // LEFT: Logo mark (rendered once) + lowercase "replaylark" + menus
         // ---------------------------------------------------------------------
-        float cur_x = m.sp_12;
+        float cur_x = m.topbar_inset_x;
         const ImTextureID logo_id = theme_.activeLogoTextureId();
         if (logo_id != 0) {
             const float logo_sz = std::round(22.0f * theme_.dpiScale());
@@ -610,14 +610,23 @@ void AppShell::renderTopBar(float width) {
         ImGui::SetCursorPos(ImVec2(cur_x, (bar_h - wm_sz.y) * 0.5f));
         ImGui::TextColored(pal.text_primary, "replaylark");
         ImGui::PopFont();
-        cur_x += wm_sz.x + m.sp_16;
+        cur_x += wm_sz.x + m.sp_12;
+
+        // Subtle vertical divider between brand mark and menu bar items
+        dl->AddLine(
+            ImVec2(cur_x, bar_h * 0.28f),
+            ImVec2(cur_x, bar_h * 0.72f),
+            ThemePalette::toU32(pal.border),
+            1.0f
+        );
+        cur_x += m.sp_12;
 
         const float menu_h = m.control_h_sm;
         const float menu_y = (bar_h - menu_h) * 0.5f;
         auto menuButton = [&](const std::string& text, const char* id_suffix, const char* popup_id) {
             const float btn_w = ImGui::CalcTextSize(text.c_str()).x + m.sp_16;
             ImGui::SetCursorPos(ImVec2(cur_x, menu_y));
-            ImGui::PushStyleColor(ImGuiCol_Button, pal.bg_panel);
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal.bg_control_hover);
             ImGui::PushStyleColor(ImGuiCol_ButtonActive, pal.bg_control);
             ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
@@ -839,11 +848,14 @@ void AppShell::renderTopBar(float width) {
 
         const float ctrl_h = m.control_h;
         const float ctrl_y = (bar_h - ctrl_h) * 0.5f;
-        const float tab_gap = m.sp_4;
+        const float seg_pad = 3.0f;
+        const float seg_tab_h = std::max(24.0f, ctrl_h - seg_pad * 2.0f);
+        const float seg_tab_y = ctrl_y + seg_pad;
+        const float tab_gap = 3.0f;
 
         std::array<std::string, 4> tab_texts;
         std::array<float, 4> tab_widths{};
-        float total_tabs_w = 0.0f;
+        float total_tabs_w = seg_pad * 2.0f;
         for (size_t i = 0; i < 4; ++i) {
             tab_texts[i] = std::string(kTabs[i].icon) + "  " + i18n_->tr(kTabs[i].label_key);
             tab_widths[i] = ImGui::CalcTextSize(tab_texts[i].c_str()).x + m.sp_24;
@@ -852,44 +864,72 @@ void AppShell::renderTopBar(float width) {
         }
 
         // ---------------------------------------------------------------------
-        // RIGHT: 32 px Dual-Screen & Settings buttons (8 px right margin, 0 px Y delta)
+        // RIGHT: Dual-Screen & Settings buttons with generous horizontal inset
         // ---------------------------------------------------------------------
         const std::string dual_txt = std::string(icons::kMonitor) + "  " + i18n_->tr("toolbar.dual_screen");
         const std::string set_txt = std::string(icons::kSettings) + "  " + i18n_->tr("toolbar.settings");
         const float dual_w = ImGui::CalcTextSize(dual_txt.c_str()).x + m.sp_24;
         const float set_w = ImGui::CalcTextSize(set_txt.c_str()).x + m.sp_24;
-        const float right_total_w = dual_w + m.sp_8 + set_w;
-        const float right_start_x = width - m.sp_8 - right_total_w;
+        const float right_gap = m.sp_8;
+        const float right_total_w = dual_w + right_gap + set_w;
+        const float right_start_x = width - m.topbar_inset_x - right_total_w;
 
-        float tab_x = std::clamp(
+        const float seg_track_x = std::clamp(
             (width - total_tabs_w) * 0.5f,
-            cur_x + m.sp_8,
-            std::max(cur_x + m.sp_8, right_start_x - m.sp_8 - total_tabs_w)
+            cur_x + m.sp_12,
+            std::max(cur_x + m.sp_12, right_start_x - m.sp_12 - total_tabs_w)
         );
 
+        // Rounded segmented workspace tab container
+        dl->AddRectFilled(
+            ImVec2(seg_track_x, ctrl_y),
+            ImVec2(seg_track_x + total_tabs_w, ctrl_y + ctrl_h),
+            ThemePalette::toU32(pal.bg_app),
+            m.radius_panel
+        );
+        dl->AddRect(
+            ImVec2(seg_track_x, ctrl_y),
+            ImVec2(seg_track_x + total_tabs_w, ctrl_y + ctrl_h),
+            ThemePalette::toU32(pal.border),
+            m.radius_panel,
+            0,
+            1.0f
+        );
+
+        float tab_x = seg_track_x + seg_pad;
         for (size_t i = 0; i < 4; ++i) {
             const bool active = (static_cast<int>(active_tab_) == static_cast<int>(i));
-            ImGui::SetCursorPos(ImVec2(tab_x, ctrl_y));
+            ImGui::SetCursorPos(ImVec2(tab_x, seg_tab_y));
             ImGui::PushID(static_cast<int>(i + 100));
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, std::max(4.0f, m.radius_control - 1.0f));
             if (active) {
                 pushAccentButton(pal);
                 ImGui::PushStyleColor(ImGuiCol_Border, pal.accent);
             } else {
-                ImGui::PushStyleColor(ImGuiCol_Button, pal.bg_panel);
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
                 ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal.bg_control_hover);
                 ImGui::PushStyleColor(ImGuiCol_ButtonActive, pal.bg_control);
                 ImGui::PushStyleColor(ImGuiCol_Text, pal.text_secondary);
-                ImGui::PushStyleColor(ImGuiCol_Border, pal.border);
+                ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
             }
-            if (ImGui::Button(tab_texts[i].c_str(), ImVec2(tab_widths[i], ctrl_h))) {
+            if (ImGui::Button(tab_texts[i].c_str(), ImVec2(tab_widths[i], seg_tab_h))) {
                 active_tab_ = static_cast<WorkspaceTab>(i);
             }
             if (active) {
+                // Crisp unmistakable active bottom indicator pill inside the segmented tab
+                const float ind_inset = 10.0f;
+                dl->AddRectFilled(
+                    ImVec2(tab_x + ind_inset, seg_tab_y + seg_tab_h - 2.5f),
+                    ImVec2(tab_x + tab_widths[i] - ind_inset, seg_tab_y + seg_tab_h - 0.5f),
+                    ThemePalette::toU32(ImVec4(1.0f, 1.0f, 1.0f, 0.72f)),
+                    2.0f
+                );
                 ImGui::PopStyleColor();
                 popAccentButton();
             } else {
                 ImGui::PopStyleColor(5);
             }
+            ImGui::PopStyleVar();
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
                 ImGui::SetTooltip("%s (%s)", i18n_->tr(kTabs[i].full_key).c_str(), kTabs[i].shortcut);
             }
@@ -897,11 +937,15 @@ void AppShell::renderTopBar(float width) {
             tab_x += tab_widths[i] + tab_gap;
         }
 
-        // Right buttons locked to exact ctrl_y
+        // Right buttons locked to exact ctrl_y with clean borders
         ImGui::SetCursorPos(ImVec2(right_start_x, ctrl_y));
         if (dual_screen_active_) {
             pushAccentButton(pal);
             ImGui::PushStyleColor(ImGuiCol_Border, pal.accent);
+        } else {
+            ImGui::PushStyleColor(ImGuiCol_Button, pal.bg_card);
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal.bg_control_hover);
+            ImGui::PushStyleColor(ImGuiCol_Border, pal.border);
         }
         if (ImGui::Button((dual_txt + "##TopDual").c_str(), ImVec2(dual_w, ctrl_h))) {
             (void)toggleDualScreenPresenter();
@@ -909,6 +953,8 @@ void AppShell::renderTopBar(float width) {
         if (dual_screen_active_) {
             ImGui::PopStyleColor();
             popAccentButton();
+        } else {
+            ImGui::PopStyleColor(3);
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
             if (dual_screen_active_) {
@@ -922,10 +968,14 @@ void AppShell::renderTopBar(float width) {
             }
         }
 
-        ImGui::SetCursorPos(ImVec2(right_start_x + dual_w + m.sp_8, ctrl_y));
+        ImGui::SetCursorPos(ImVec2(right_start_x + dual_w + right_gap, ctrl_y));
+        ImGui::PushStyleColor(ImGuiCol_Button, pal.bg_card);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal.bg_control_hover);
+        ImGui::PushStyleColor(ImGuiCol_Border, pal.border);
         if (ImGui::Button((set_txt + "##TopSettings").c_str(), ImVec2(set_w, ctrl_h))) {
             settings_modal_.open();
         }
+        ImGui::PopStyleColor(3);
     }
     ImGui::End();
 
@@ -939,7 +989,7 @@ void AppShell::renderWorkspaceTagging(float x, float y, float w, float h) {
 
     ImGui::SetNextWindowPos(ImVec2(x, y));
     ImGui::SetNextWindowSize(ImVec2(w, h));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(m.sp_8, m.sp_8));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(m.outer_margin, m.outer_margin));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
     ImGui::PushStyleColor(ImGuiCol_WindowBg, pal.bg_app);
@@ -947,11 +997,11 @@ void AppShell::renderWorkspaceTagging(float x, float y, float w, float h) {
     constexpr ImGuiWindowFlags kHostFlags =
         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
         ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
-        ImGuiWindowFlags_NoSavedSettings;
+        ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoSavedSettings;
 
     if (ImGui::Begin("##WorkspaceTagging", nullptr, kHostFlags)) {
         const ImVec2 avail = ImGui::GetContentRegionAvail();
-        const float gap = m.sp_8;
+        const float gap = m.panel_gap;
         const float inner_h = avail.y;
         const float left_w = show_coding_panel_ ? m.left_panel_w : 0.0f;
         const float right_w = show_clip_panel_ ? m.right_panel_w : 0.0f;
@@ -1091,7 +1141,7 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
 
     ImGui::SetNextWindowPos(ImVec2(x, y));
     ImGui::SetNextWindowSize(ImVec2(w, h));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(m.sp_8, m.sp_8));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(m.outer_margin, m.outer_margin));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
     ImGui::PushStyleColor(ImGuiCol_WindowBg, pal.bg_app);
@@ -1099,11 +1149,11 @@ void AppShell::renderWorkspaceEditor(float x, float y, float w, float h) {
     constexpr ImGuiWindowFlags kHostFlags =
         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
         ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
-        ImGuiWindowFlags_NoSavedSettings;
+        ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoSavedSettings;
 
     if (ImGui::Begin("##WorkspaceEditor", nullptr, kHostFlags)) {
         const ImVec2 avail = ImGui::GetContentRegionAvail();
-        const float kGap = m.sp_8;
+        const float kGap = m.panel_gap;
         const float top_h = std::max(200.0f, avail.y - timeline_height_ - kGap);
         const float rail_w = m.tool_rail_w;
         const float insp_w = m.right_panel_w;
@@ -1429,7 +1479,7 @@ void AppShell::renderWorkspaceBoard2D(float x, float y, float w, float h) {
 
     ImGui::SetNextWindowPos(ImVec2(x, y));
     ImGui::SetNextWindowSize(ImVec2(w, h));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(m.sp_8, m.sp_8));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(m.outer_margin, m.outer_margin));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
     ImGui::PushStyleColor(ImGuiCol_WindowBg, pal.bg_app);
@@ -1437,7 +1487,7 @@ void AppShell::renderWorkspaceBoard2D(float x, float y, float w, float h) {
     constexpr ImGuiWindowFlags kHostFlags =
         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
         ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
-        ImGuiWindowFlags_NoSavedSettings;
+        ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoSavedSettings;
 
     if (ImGui::Begin("##WorkspaceBoard2D", nullptr, kHostFlags)) {
         Board2DPanelCallbacks bcb;
@@ -1544,7 +1594,7 @@ void AppShell::renderWorkspaceReport(float x, float y, float w, float h) {
 
     ImGui::SetNextWindowPos(ImVec2(x, y));
     ImGui::SetNextWindowSize(ImVec2(w, h));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(m.sp_8, m.sp_8));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(m.outer_margin, m.outer_margin));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
     ImGui::PushStyleColor(ImGuiCol_WindowBg, pal.bg_app);
@@ -1552,7 +1602,7 @@ void AppShell::renderWorkspaceReport(float x, float y, float w, float h) {
     constexpr ImGuiWindowFlags kHostFlags =
         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
         ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
-        ImGuiWindowFlags_NoSavedSettings;
+        ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoSavedSettings;
 
     if (ImGui::Begin("##WorkspaceReport", nullptr, kHostFlags)) {
         PdfReportPanelCallbacks rcb;

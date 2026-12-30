@@ -1303,51 +1303,53 @@ board2d::BoardDocument buildTacticalMidBlockBoard(
         return tokens.empty() ? nullptr : &tokens[0];
     };
 
-    // Position Step 1 setup clearly in attacking half against compact Away 4-4-2 mid-block.
-    // Space Red #4, #5, #6, #8, #2 cleanly (>= 7.5 m apart) so zero tokens ever overlap.
-    if (auto* h8 = findToken(doc.keyframes[0].players, TeamSide::Home, "8", 7)) {
-        h8->x_m = 47.0f;
-        h8->y_m = 30.0f;
-    }
-    if (auto* h9 = findToken(doc.keyframes[0].players, TeamSide::Home, "9", 8)) {
-        h9->x_m = 67.0f;
-        h9->y_m = 33.5f;
-    }
-    if (auto* h11 = findToken(doc.keyframes[0].players, TeamSide::Home, "11", 10)) {
-        h11->x_m = 55.0f;
-        h11->y_m = 12.5f;
-    }
-    if (auto* a2 = findToken(doc.keyframes[0].players, TeamSide::Away, "2", 1)) {
-        a2->x_m = 73.5f;
-        a2->y_m = 13.0f;
-    }
-    if (auto* a4 = findToken(doc.keyframes[0].players, TeamSide::Away, "4", 3)) {
-        a4->x_m = 74.5f;
-        a4->y_m = 27.5f;
-    }
-    if (auto* a5 = findToken(doc.keyframes[0].players, TeamSide::Away, "5", 4)) {
-        a5->x_m = 74.5f;
-        a5->y_m = 41.5f;
-    }
-    if (auto* a6 = findToken(doc.keyframes[0].players, TeamSide::Away, "6", 5)) {
-        a6->x_m = 60.5f;
-        a6->y_m = 26.0f;
-    }
-    if (auto* a8 = findToken(doc.keyframes[0].players, TeamSide::Away, "8", 7)) {
-        a8->x_m = 60.5f;
-        a8->y_m = 42.5f;
-    }
-    // Offset ball 1.8 m beside #8 so jersey number remains 100% legible.
-    doc.keyframes[0].ball.x_m = 48.9f;
-    doc.keyframes[0].ball.y_m = 30.8f;
+    // Position Step 1 setup with realistic pitch spacing (>= 7.0 m between every pair of tokens)
+    // so Red #9 ST, #10 ST, #6 CM, #8 CM, #2 RB, and #7 RM never crowd or touch white rims.
+    auto setPos = [&](std::vector<BoardPlayerToken>& tokens, TeamSide side, const std::string& num, size_t fb, float x, float y) {
+        if (auto* tok = findToken(tokens, side, num, fb)) {
+            tok->x_m = x;
+            tok->y_m = y;
+        }
+    };
 
-    // Step 1 annotations: Away midfield trap zone + compact line.
+    // Home (Blue 4-3-3 attacking left -> right)
+    setPos(doc.keyframes[0].players, TeamSide::Home, "1",  0,  8.0f, 34.0f);
+    setPos(doc.keyframes[0].players, TeamSide::Home, "3",  2, 35.0f, 10.5f);
+    setPos(doc.keyframes[0].players, TeamSide::Home, "4",  3, 27.0f, 24.0f);
+    setPos(doc.keyframes[0].players, TeamSide::Home, "5",  4, 27.0f, 44.0f);
+    setPos(doc.keyframes[0].players, TeamSide::Home, "2",  1, 35.0f, 57.5f);
+    setPos(doc.keyframes[0].players, TeamSide::Home, "6",  5, 38.0f, 34.0f);
+    setPos(doc.keyframes[0].players, TeamSide::Home, "8",  7, 46.5f, 25.5f);
+    setPos(doc.keyframes[0].players, TeamSide::Home, "10", 9, 46.5f, 44.5f);
+    setPos(doc.keyframes[0].players, TeamSide::Home, "11",10, 55.0f,  8.5f);
+    setPos(doc.keyframes[0].players, TeamSide::Home, "9",  8, 70.5f, 34.0f);
+    setPos(doc.keyframes[0].players, TeamSide::Home, "7",  6, 56.5f, 59.5f);
+
+    // Away (Red 4-4-2 compact mid-block defending right -> left, clean lines >= 10 m apart)
+    setPos(doc.keyframes[0].players, TeamSide::Away, "1",  0, 97.0f, 34.0f);
+    setPos(doc.keyframes[0].players, TeamSide::Away, "2",  1, 78.5f, 11.5f);
+    setPos(doc.keyframes[0].players, TeamSide::Away, "4",  3, 80.0f, 26.5f);
+    setPos(doc.keyframes[0].players, TeamSide::Away, "5",  4, 80.0f, 41.5f);
+    setPos(doc.keyframes[0].players, TeamSide::Away, "3",  2, 78.5f, 56.5f);
+    setPos(doc.keyframes[0].players, TeamSide::Away, "7",  6, 64.5f, 11.5f);
+    setPos(doc.keyframes[0].players, TeamSide::Away, "6",  5, 63.5f, 26.5f);
+    setPos(doc.keyframes[0].players, TeamSide::Away, "8",  7, 63.5f, 41.5f);
+    setPos(doc.keyframes[0].players, TeamSide::Away, "11",10, 64.5f, 56.5f);
+    setPos(doc.keyframes[0].players, TeamSide::Away, "9",  8, 53.5f, 26.5f);
+    setPos(doc.keyframes[0].players, TeamSide::Away, "10", 9, 53.5f, 41.5f);
+    BoardDocument::enforceMinimumTokenSpacing(doc.keyframes[0], 105.0f, 68.0f, 6.2f);
+
+    // Offset ball 2.6 m beside #8 so jersey number remains 100% legible.
+    doc.keyframes[0].ball.x_m = 48.9f;
+    doc.keyframes[0].ball.y_m = 26.8f;
+
+    // Step 1 annotations: Away midfield trap zone framing Red #9, #10, #6, #8 + compact back-4 chain.
     BoardAnnotation trap_zone;
     trap_zone.id = "ann_step1_trap";
     trap_zone.type = BoardAnnotationType::ZonePolygon;
     trap_zone.points_m = {
-        Vec2{54.0f, 19.0f}, Vec2{66.0f, 19.0f},
-        Vec2{66.0f, 49.0f}, Vec2{54.0f, 49.0f}
+        Vec2{50.5f, 20.5f}, Vec2{67.0f, 20.5f},
+        Vec2{67.0f, 47.5f}, Vec2{50.5f, 47.5f}
     };
     trap_zone.color_hex = "#D9525A";
     trap_zone.opacity = 0.22f;
@@ -1357,8 +1359,8 @@ board2d::BoardDocument buildTacticalMidBlockBoard(
     def_chain.id = "ann_step1_chain";
     def_chain.type = BoardAnnotationType::ConnectedLine;
     def_chain.points_m = {
-        Vec2{73.5f, 13.0f}, Vec2{74.5f, 27.5f},
-        Vec2{74.5f, 41.5f}, Vec2{73.5f, 54.5f}
+        Vec2{78.5f, 11.5f}, Vec2{80.0f, 26.5f},
+        Vec2{80.0f, 41.5f}, Vec2{78.5f, 56.5f}
     };
     def_chain.color_hex = "#F8B4CB";
     def_chain.opacity = 0.85f;
@@ -1371,53 +1373,36 @@ board2d::BoardDocument buildTacticalMidBlockBoard(
     doc.keyframes[s2].annotations.clear();
 
     if (auto* h9 = findToken(doc.keyframes[s2].players, TeamSide::Home, "9", 8)) {
-        h9->x_m = 55.0f;
-        h9->y_m = 36.5f;
-        h9->curve_ctrl = Vec2{61.5f, 41.0f};
+        h9->x_m = 57.5f;
+        h9->y_m = 34.5f;
+        h9->curve_ctrl = Vec2{64.5f, 39.5f};
     }
     if (auto* a4 = findToken(doc.keyframes[s2].players, TeamSide::Away, "4", 3)) {
-        a4->x_m = 63.0f;
-        a4->y_m = 34.5f;
-        a4->curve_ctrl = Vec2{69.0f, 33.0f};
+        a4->x_m = 68.5f;
+        a4->y_m = 34.0f;
+        a4->curve_ctrl = Vec2{74.5f, 31.5f};
     }
-    if (auto* a5 = findToken(doc.keyframes[s2].players, TeamSide::Away, "5", 4)) {
-        a5->x_m = 75.5f;
-        a5->y_m = 43.5f;
-    }
-    if (auto* a6 = findToken(doc.keyframes[s2].players, TeamSide::Away, "6", 5)) {
-        a6->x_m = 59.5f;
-        a6->y_m = 22.0f;
-    }
-    if (auto* a8 = findToken(doc.keyframes[s2].players, TeamSide::Away, "8", 7)) {
-        a8->x_m = 60.5f;
-        a8->y_m = 46.5f;
-    }
-    if (auto* a2 = findToken(doc.keyframes[s2].players, TeamSide::Away, "2", 1)) {
-        a2->x_m = 74.5f;
-        a2->y_m = 12.0f;
-    }
-    if (auto* a7 = findToken(doc.keyframes[s2].players, TeamSide::Away, "7", 6)) {
-        a7->x_m = 67.5f;
-        a7->y_m = 9.5f;
-    }
-    if (auto* h8 = findToken(doc.keyframes[s2].players, TeamSide::Home, "8", 7)) {
-        h8->x_m = 49.5f;
-        h8->y_m = 26.5f;
-    }
-    if (auto* h11 = findToken(doc.keyframes[s2].players, TeamSide::Home, "11", 10)) {
-        h11->x_m = 61.0f;
-        h11->y_m = 14.5f;
-    }
-    // Offset ball 2.4 m beside #8 so jersey number remains 100% legible.
-    doc.keyframes[s2].ball.x_m = 51.8f;
-    doc.keyframes[s2].ball.y_m = 27.5f;
+    setPos(doc.keyframes[s2].players, TeamSide::Away, "5",  4, 80.5f, 43.0f);
+    setPos(doc.keyframes[s2].players, TeamSide::Away, "6",  5, 64.5f, 22.0f);
+    setPos(doc.keyframes[s2].players, TeamSide::Away, "8",  7, 64.5f, 46.5f);
+    setPos(doc.keyframes[s2].players, TeamSide::Away, "9",  8, 52.5f, 22.0f);
+    setPos(doc.keyframes[s2].players, TeamSide::Away, "10", 9, 52.5f, 46.0f);
+    setPos(doc.keyframes[s2].players, TeamSide::Away, "2",  1, 79.0f, 11.5f);
+    setPos(doc.keyframes[s2].players, TeamSide::Away, "7",  6, 67.0f, 10.0f);
+    setPos(doc.keyframes[s2].players, TeamSide::Home, "8",  7, 48.0f, 25.0f);
+    setPos(doc.keyframes[s2].players, TeamSide::Home, "11",10, 60.0f, 10.5f);
+    BoardDocument::enforceMinimumTokenSpacing(doc.keyframes[s2], 105.0f, 68.0f, 6.2f);
+
+    // Offset ball 2.5 m beside #8 so jersey number remains 100% legible.
+    doc.keyframes[s2].ball.x_m = 50.4f;
+    doc.keyframes[s2].ball.y_m = 26.2f;
 
     // End tip cleanly outside #9's token rim so the solid yellow triangular arrowhead is 100% visible.
     BoardAnnotation drop_arrow;
     drop_arrow.id = "ann_step2_drop";
     drop_arrow.type = BoardAnnotationType::ArrowPath;
-    drop_arrow.points_m = {Vec2{67.0f, 33.5f}, Vec2{57.6f, 36.1f}};
-    drop_arrow.curve_ctrl = Vec2{62.5f, 40.5f};
+    drop_arrow.points_m = {Vec2{70.5f, 34.0f}, Vec2{60.2f, 34.5f}};
+    drop_arrow.curve_ctrl = Vec2{65.5f, 39.5f};
     drop_arrow.color_hex = "#FFD166";
     drop_arrow.dashed = true;
     drop_arrow.opacity = 0.94f;
@@ -1427,18 +1412,18 @@ board2d::BoardDocument buildTacticalMidBlockBoard(
     vacated_space.id = "ann_step2_vacated";
     vacated_space.type = BoardAnnotationType::ZonePolygon;
     vacated_space.points_m = {
-        Vec2{70.0f, 19.5f}, Vec2{86.0f, 19.5f},
-        Vec2{86.0f, 33.5f}, Vec2{70.0f, 33.5f}
+        Vec2{73.5f, 19.0f}, Vec2{90.5f, 19.0f},
+        Vec2{90.5f, 33.5f}, Vec2{73.5f, 33.5f}
     };
     vacated_space.color_hex = "#2EA06C";
     vacated_space.opacity = 0.30f;
     doc.keyframes[s2].annotations.push_back(vacated_space);
 
-    // Centered in open green channel completely clear of Away #2 (y=12) and Away #4 (x=63, y=34.5).
+    // Centered in open green channel completely clear of Away #2 and Away #4.
     BoardAnnotation step2_callout;
     step2_callout.id = "ann_step2_text";
     step2_callout.type = BoardAnnotationType::TextCallout;
-    step2_callout.points_m = {Vec2{78.0f, 26.5f}};
+    step2_callout.points_m = {Vec2{82.0f, 26.2f}};
     step2_callout.color_hex = "#FFFFFF";
     step2_callout.text = "VACATED CHANNEL";
     doc.keyframes[s2].annotations.push_back(step2_callout);
@@ -1450,24 +1435,25 @@ board2d::BoardDocument buildTacticalMidBlockBoard(
     doc.keyframes[s3].annotations.clear();
 
     if (auto* h11 = findToken(doc.keyframes[s3].players, TeamSide::Home, "11", 10)) {
-        h11->x_m = 83.2f;
+        h11->x_m = 85.5f;
         h11->y_m = 25.5f;
-        h11->curve_ctrl = Vec2{74.0f, 14.5f};
+        h11->curve_ctrl = Vec2{75.0f, 12.5f};
     }
     if (auto* a2 = findToken(doc.keyframes[s3].players, TeamSide::Away, "2", 1)) {
-        a2->x_m = 78.0f;
-        a2->y_m = 16.0f;
+        a2->x_m = 81.0f;
+        a2->y_m = 15.5f;
     }
-    // Offset ball ~3.4 m from #11 center so the ball never touches #11's digits.
-    doc.keyframes[s3].ball.x_m = 79.8f;
+    BoardDocument::enforceMinimumTokenSpacing(doc.keyframes[s3], 105.0f, 68.0f, 6.2f);
+    // Offset ball ~3.8 m from #11 center so the ball never touches #11's digits.
+    doc.keyframes[s3].ball.x_m = 81.8f;
     doc.keyframes[s3].ball.y_m = 26.8f;
-    doc.keyframes[s3].ball.curve_ctrl = Vec2{66.0f, 23.0f};
+    doc.keyframes[s3].ball.curve_ctrl = Vec2{66.5f, 22.5f};
 
     BoardAnnotation run_arrow;
     run_arrow.id = "ann_step3_run";
     run_arrow.type = BoardAnnotationType::ArrowPath;
-    run_arrow.points_m = {Vec2{61.0f, 14.5f}, Vec2{81.0f, 24.3f}};
-    run_arrow.curve_ctrl = Vec2{73.0f, 14.5f};
+    run_arrow.points_m = {Vec2{60.0f, 10.5f}, Vec2{83.2f, 24.1f}};
+    run_arrow.curve_ctrl = Vec2{74.5f, 12.5f};
     run_arrow.color_hex = "#00E5FF";
     run_arrow.dashed = true;
     run_arrow.opacity = 0.95f;
@@ -1476,8 +1462,8 @@ board2d::BoardDocument buildTacticalMidBlockBoard(
     BoardAnnotation pass_arrow;
     pass_arrow.id = "ann_step3_pass";
     pass_arrow.type = BoardAnnotationType::ArrowPath;
-    pass_arrow.points_m = {Vec2{51.8f, 27.5f}, Vec2{79.4f, 26.8f}};
-    pass_arrow.curve_ctrl = Vec2{66.0f, 23.0f};
+    pass_arrow.points_m = {Vec2{50.4f, 26.2f}, Vec2{81.2f, 26.8f}};
+    pass_arrow.curve_ctrl = Vec2{66.5f, 22.5f};
     pass_arrow.color_hex = "#FFD166";
     pass_arrow.dashed = false;
     pass_arrow.opacity = 0.98f;
@@ -1487,8 +1473,8 @@ board2d::BoardDocument buildTacticalMidBlockBoard(
     target_zone.id = "ann_step3_zone";
     target_zone.type = BoardAnnotationType::ZonePolygon;
     target_zone.points_m = {
-        Vec2{76.0f, 20.0f}, Vec2{88.0f, 20.0f},
-        Vec2{88.0f, 33.0f}, Vec2{76.0f, 33.0f}
+        Vec2{78.5f, 19.5f}, Vec2{91.0f, 19.5f},
+        Vec2{91.0f, 33.0f}, Vec2{78.5f, 33.0f}
     };
     target_zone.color_hex = "#FFD166";
     target_zone.opacity = 0.25f;
@@ -1557,7 +1543,10 @@ board2d::BoardDocument buildCounterPressSwitchBoard(const std::string& doc_id) {
     if (auto* a6 = findToken(doc.keyframes[0].players, TeamSide::Away, "6", 5)) { a6->x_m = 62.0f; a6->y_m = 41.0f; }
     if (auto* a8 = findToken(doc.keyframes[0].players, TeamSide::Away, "8", 7)) { a8->x_m = 56.5f; a8->y_m = 57.5f; }
     if (auto* a7 = findToken(doc.keyframes[0].players, TeamSide::Away, "7", 6)) { a7->x_m = 59.5f; a7->y_m = 21.5f; }
-    if (auto* a11 = findToken(doc.keyframes[0].players, TeamSide::Away, "11", 10)) { a11->x_m = 48.0f; a11->y_m = 60.5f; }
+    if (auto* a11 = findToken(doc.keyframes[0].players, TeamSide::Away, "11", 10)) { a11->x_m = 56.5f; a11->y_m = 60.5f; }
+    if (auto* a9 = findToken(doc.keyframes[0].players, TeamSide::Away, "9", 8)) { a9->x_m = 48.0f; a9->y_m = 25.5f; }
+    if (auto* a10 = findToken(doc.keyframes[0].players, TeamSide::Away, "10", 9)) { a10->x_m = 49.0f; a10->y_m = 46.5f; }
+    BoardDocument::enforceMinimumTokenSpacing(doc.keyframes[0], 105.0f, 68.0f, 6.2f);
     // Offset ball 2.6m from #7 so digits remain 100% crisp.
     doc.keyframes[0].ball.x_m = 57.8f;
     doc.keyframes[0].ball.y_m = 48.6f;
@@ -1601,6 +1590,7 @@ board2d::BoardDocument buildCounterPressSwitchBoard(const std::string& doc_id) {
     if (auto* a5 = findToken(doc.keyframes[s2].players, TeamSide::Away, "5", 4)) { a5->x_m = 76.0f; a5->y_m = 46.0f; }
     if (auto* a2 = findToken(doc.keyframes[s2].players, TeamSide::Away, "2", 1)) { a2->x_m = 74.5f; a2->y_m = 23.0f; }
     if (auto* a7 = findToken(doc.keyframes[s2].players, TeamSide::Away, "7", 6)) { a7->x_m = 62.0f; a7->y_m = 24.5f; }
+    BoardDocument::enforceMinimumTokenSpacing(doc.keyframes[s2], 105.0f, 68.0f, 6.2f);
     doc.keyframes[s2].ball.x_m = 51.8f;
     doc.keyframes[s2].ball.y_m = 36.9f;
 
@@ -1669,6 +1659,7 @@ board2d::BoardDocument buildCounterPressSwitchBoard(const std::string& doc_id) {
         a2->x_m = 77.5f;
         a2->y_m = 24.5f;
     }
+    BoardDocument::enforceMinimumTokenSpacing(doc.keyframes[s3], 105.0f, 68.0f, 6.2f);
     // Offset ball 3.6m from #11 so jersey digits remain 100% legible.
     doc.keyframes[s3].ball.x_m = 80.5f;
     doc.keyframes[s3].ball.y_m = 15.8f;

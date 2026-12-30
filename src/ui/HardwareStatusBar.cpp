@@ -46,6 +46,7 @@ void HardwareStatusBar::render(
         ImGuiWindowFlags_NoResize |
         ImGuiWindowFlags_NoMove |
         ImGuiWindowFlags_NoScrollbar |
+        ImGuiWindowFlags_NoScrollWithMouse |
         ImGuiWindowFlags_NoSavedSettings |
         ImGuiWindowFlags_NoBringToFrontOnFocus;
 
@@ -62,30 +63,32 @@ void HardwareStatusBar::render(
         ImGui::PushFont(theme.fontCaption());
         const float text_h = ImGui::GetTextLineHeight();
         const float text_y = (bar_h - text_h) * 0.5f;
+        const float inset_x = m.topbar_inset_x;
 
-        // Left: Tabular timecode only
-        ImGui::SetCursorPos(ImVec2(m.sp_12, text_y));
+        // Left: Tabular timecode with breathable left inset
+        ImGui::SetCursorPos(ImVec2(inset_x, text_y));
         ImGui::TextColored(pal.text_secondary, "%s", timecode_text.c_str());
 
-        // Right: Proxy status (clickable pill when proxy is ready)
+        // Right: Proxy status (clickable rounded pill when proxy is ready)
         if (can_toggle_proxy) {
-            const float pill_h = bar_h - 6.0f;
+            const float pill_h = std::max(18.0f, bar_h - 8.0f);
             const float pill_w = ImGui::CalcTextSize(proxy_status.c_str()).x + m.sp_16;
-            ImGui::SetCursorPos(ImVec2(window_width - m.sp_12 - pill_w, (bar_h - pill_h) * 0.5f));
-            ImGui::PushStyleColor(ImGuiCol_Button, using_proxy ? pal.accent : pal.bg_control);
+            ImGui::SetCursorPos(ImVec2(window_width - inset_x - pill_w, (bar_h - pill_h) * 0.5f));
+            ImGui::PushStyleColor(ImGuiCol_Button, using_proxy ? pal.accent : pal.bg_card);
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, using_proxy ? pal.accent_hover : pal.bg_control_hover);
             ImGui::PushStyleColor(ImGuiCol_ButtonActive, pal.accent_active);
             ImGui::PushStyleColor(ImGuiCol_Text, using_proxy ? pal.accent_text : pal.text_primary);
+            ImGui::PushStyleColor(ImGuiCol_Border, using_proxy ? pal.accent : pal.border);
             ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(m.sp_8, 0.0f));
             const std::string pill = proxy_status + "##ProxyTogglePill";
             if (ImGui::Button(pill.c_str(), ImVec2(pill_w, pill_h)) && on_toggle_proxy) {
                 on_toggle_proxy();
             }
             ImGui::PopStyleVar();
-            ImGui::PopStyleColor(4);
+            ImGui::PopStyleColor(5);
         } else {
             const float proxy_w = ImGui::CalcTextSize(proxy_status.c_str()).x;
-            ImGui::SetCursorPos(ImVec2(window_width - m.sp_12 - proxy_w, text_y));
+            ImGui::SetCursorPos(ImVec2(window_width - inset_x - proxy_w, text_y));
             ImGui::TextColored(pal.text_secondary, "%s", proxy_status.c_str());
         }
 

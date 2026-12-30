@@ -7,6 +7,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -134,6 +136,52 @@ public:
         const std::string& preset_id,
         size_t step_index = 0
     );
+
+    // Deterministic relaxation ensuring every pair of player tokens in a keyframe
+    // maintains realistic pitch spacing (>= min_dist_m center-to-center) so white
+    // token rims never overlap or obscure jersey numbers.
+    static void enforceMinimumTokenSpacing(
+        BoardKeyframe& kf,
+        float pitch_len_m,
+        float pitch_wid_m,
+        float min_dist_m = 6.0f
+    ) noexcept {
+        if (kf.players.size() < 2 || min_dist_m <= 0.1f) {
+            return;
+        }
+        const float margin_x = std::min(3.0f, pitch_len_m * 0.08f);
+        const float margin_y = std::min(3.0f, pitch_wid_m * 0.08f);
+        const float max_x = std::max(margin_x, pitch_len_m - margin_x);
+        const float max_y = std::max(margin_y, pitch_wid_m - margin_y);
+        for (int iter = 0; iter < 12; ++iter) {
+            bool moved = false;
+            for (size_t i = 0; i < kf.players.size(); ++i) {
+                for (size_t j = i + 1; j < kf.players.size(); ++j) {
+                    float dx = kf.players[j].x_m - kf.players[i].x_m;
+                    float dy = kf.players[j].y_m - kf.players[i].y_m;
+                    float dist = std::hypot(dx, dy);
+                    if (dist < min_dist_m) {
+                        if (dist < 0.05f) {
+                            dx = (kf.players[i].team == kf.players[j].team) ? 0.0f : 1.0f;
+                            dy = (kf.players[i].team == kf.players[j].team) ? 1.0f : 0.35f;
+                            dist = std::hypot(dx, dy);
+                        }
+                        const float push = (min_dist_m - dist) * 0.52f;
+                        const float ux = dx / dist;
+                        const float uy = dy / dist;
+                        kf.players[i].x_m = std::clamp(kf.players[i].x_m - ux * push, margin_x, max_x);
+                        kf.players[i].y_m = std::clamp(kf.players[i].y_m - uy * push, margin_y, max_y);
+                        kf.players[j].x_m = std::clamp(kf.players[j].x_m + ux * push, margin_x, max_x);
+                        kf.players[j].y_m = std::clamp(kf.players[j].y_m + uy * push, margin_y, max_y);
+                        moved = true;
+                    }
+                }
+            }
+            if (!moved) {
+                break;
+            }
+        }
+    }
 
     // Clones last keyframe positions (clearing curve_ctrl for clean choreography).
     size_t addKeyframe(int64_t duration_ms = kDefaultStepDurationMs);

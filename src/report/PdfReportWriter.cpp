@@ -12,8 +12,11 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <ctime>
 #include <fstream>
 #include <sstream>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -489,6 +492,47 @@ HPDF_Image loadLogoImageToPdf(
     return HPDF_LoadJpegImageFromMem(pdf, jpg.data(), static_cast<HPDF_UINT>(jpg.size()));
 }
 
+std::string formatCurrentIsoDate() {
+    const std::time_t now = std::time(nullptr);
+    std::tm tm_now{};
+    ::localtime_s(&tm_now, &now);
+    char buf[32] = {};
+    std::snprintf(
+        buf,
+        sizeof(buf),
+        "%04d-%02d-%02d",
+        tm_now.tm_year + 1900,
+        tm_now.tm_mon + 1,
+        tm_now.tm_mday
+    );
+    return std::string(buf);
+}
+
+std::filesystem::path resolveCoverLogoPath(
+    const PdfReportConfig& config,
+    bool prefer_light_icon
+) {
+    std::error_code ec;
+    if (!config.club_logo_path.empty() && std::filesystem::exists(config.club_logo_path, ec) && !ec) {
+        return config.club_logo_path;
+    }
+    const std::wstring primary_name = prefer_light_icon ? L"logo_dark_256.png" : L"logo_light_256.png";
+    const std::wstring fallback_name = prefer_light_icon ? L"logo_light_256.png" : L"logo_dark_256.png";
+    std::vector<std::filesystem::path> candidates;
+    if (!config.assets_dir.empty()) {
+        candidates.push_back(config.assets_dir / L"icons" / primary_name);
+        candidates.push_back(config.assets_dir / L"icons" / fallback_name);
+    }
+    candidates.emplace_back(std::filesystem::path(L"assets") / L"icons" / primary_name);
+    candidates.emplace_back(std::filesystem::path(L"assets") / L"icons" / fallback_name);
+    for (const auto& c : candidates) {
+        if (std::filesystem::exists(c, ec) && !ec) {
+            return c;
+        }
+    }
+    return {};
+}
+
 } // namespace
 
 PdfTemplateTheme PdfTemplateTheme::createMinimalistLight() {
@@ -678,64 +722,154 @@ Result<PdfExportResult> PdfReportWriter::generatePdf(
 
     int page_count = 0;
 
+    // Gather included storyboard items & snapshot options upfront so Page 1 hero preview
+    // and Page 3+ storyboard cards reuse identical embedded HPDF_Image handles.
+    std::vector<const ReportItem*> included_items;
+    for (const auto& item : model.items) {
+        if (item.included) {
+            included_items.push_back(&item);
+        }
+    }
+
+    SnapshotOptions snap_opts = config.snapshot_options;
+    if (snap_opts.snapshot_cache_dir.empty() && !config.project_dir.empty()) {
+        snap_opts.snapshot_cache_dir = config.project_dir / L"report_snapshots";
+    }
+    if (snap_opts.offline_placeholder_text.empty()) {
+        snap_opts.offline_placeholder_text = i18n.tr("report.offline_placeholder");
+    }
+
+    std::unordered_map<std::string, HPDF_Image> embedded_images;
+    auto getOrEmbedItemImage = [&](const ReportItem& item) -> HPDF_Image {
+        const auto it = embedded_images.find(item.id);
+        if (it != embedded_images.end()) {
+            return it->second;
+        }
+        HPDF_Image img = nullptr;
+        const auto snap_res = ReportSnapshotter::captureItemSnapshot(item, model, snap_opts);
+        if (snap_res.ok() && !snap_res.value().jpeg_bytes.empty()) {
+            img = HPDF_LoadJpegImageFromMem(
+                pdf,
+                snap_res.value().jpeg_bytes.data(),
+                static_cast<HPDF_UINT>(snap_res.value().jpeg_bytes.size())
+            );
+        }
+        embedded_images[item.id] = img;
+        return img;
+    };
+
+    const std::string out_lang_l = toLowerAsciiKey(config.output_language);
+    const bool is_id_out = (out_lang_l == "id" || out_lang_l.rfind("id-", 0) == 0);
+
     // =========================================================================
-    // PAGE 1: COVER PAGE
+    // PAGE 1: EDITORIAL CLUB / MEDIA BRIEFING COVER PAGE
     // =========================================================================
     {
         ++page_count;
         HPDF_Page page = addStyledA4Page(pdf, theme, font_reg, i18n, page_count, utf8_supported);
+        const float avail_w = kA4WidthPt - kMarginPt * 2.0f;
 
-        // Top Accent Header Bar
-        fillRect(page, 0.0f, kA4HeightPt - 18.0f, kA4WidthPt, 18.0f, theme.accent);
+        // ---------------------------------------------------------------------
+        // 1. Top Indigo Editorial Header Band (y = 720 .. 841.89)
+        // ---------------------------------------------------------------------
+        const float band_bottom = 720.0f;
+        const float band_h = kA4HeightPt - band_bottom;
+        fillRect(page, 0.0f, band_bottom, kA4WidthPt, band_h, theme.accent);
+        fillRect(page, 0.0f, band_bottom - 3.5f, kA4WidthPt, 3.5f, theme.accent_secondary);
 
-        // Optional Club Logo (aspect-ratio preserved, alpha-composited onto page_bg)
-        float cursor_y = kA4HeightPt - 90.0f;
-        if (!config.club_logo_path.empty()) {
-            HPDF_Image logo_img = loadLogoImageToPdf(pdf, config.club_logo_path, theme.page_bg);
+        float text_left_x = kMarginPt;
+        const std::filesystem::path cover_logo = resolveCoverLogoPath(config, true);
+        if (!cover_logo.empty()) {
+            HPDF_Image logo_img = loadLogoImageToPdf(pdf, cover_logo, theme.accent);
             if (logo_img != nullptr) {
                 const float lw = static_cast<float>(std::max<HPDF_UINT>(1, HPDF_Image_GetWidth(logo_img)));
                 const float lh = static_cast<float>(std::max<HPDF_UINT>(1, HPDF_Image_GetHeight(logo_img)));
-                const float max_h = 72.0f;
-                const float draw_h = max_h;
-                const float draw_w = draw_h * (lw / lh);
-                HPDF_Page_DrawImage(page, logo_img, kMarginPt, cursor_y - draw_h + 24.0f, draw_w, draw_h);
-                cursor_y -= (draw_h + 24.0f);
+                float draw_h = 56.0f;
+                float draw_w = draw_h * (lw / lh);
+                if (draw_w > 78.0f) {
+                    draw_w = 78.0f;
+                    draw_h = draw_w * (lh / lw);
+                }
+                const float ly = band_bottom + (band_h - draw_h) * 0.5f;
+                HPDF_Page_DrawImage(page, logo_img, kMarginPt, ly, draw_w, draw_h);
+                text_left_x = kMarginPt + draw_w + 16.0f;
             }
         }
 
-        // Report Title
+        const float header_text_w = std::max(120.0f, (kA4WidthPt - kMarginPt) - text_left_x);
+        const std::string kicker = is_id_out ? "LAPORAN ANALISIS TAKTIKAL" : "TACTICAL MATCH BRIEFING";
+        drawText(page, font_bold, 8.5f, text_left_x, kA4HeightPt - 34.0f, kicker, theme.accent_secondary, utf8_supported);
+
         const std::string title = !config.title_override.empty()
             ? config.title_override
             : (model.match.title.empty() ? i18n.tr("report.default_title") : model.match.title);
-        drawText(page, font_bold, 28.0f, kMarginPt, cursor_y, title, theme.ink_primary, utf8_supported);
-        cursor_y -= 34.0f;
+        const auto title_lines = wrapTextLines(page, font_bold, 20.0f, title, header_text_w, utf8_supported);
+        if (title_lines.size() <= 1) {
+            const std::string t0 = title_lines.empty()
+                ? title
+                : ellipsizeTextToWidth(page, font_bold, 20.0f, title_lines[0], header_text_w, utf8_supported);
+            drawText(page, font_bold, 20.0f, text_left_x, kA4HeightPt - 64.0f, t0, theme.accent_text, utf8_supported);
+        } else {
+            drawText(page, font_bold, 18.0f, text_left_x, kA4HeightPt - 58.0f, title_lines[0], theme.accent_text, utf8_supported);
+            std::string rest = title_lines[1];
+            for (size_t ti = 2; ti < title_lines.size(); ++ti) {
+                rest += " " + title_lines[ti];
+            }
+            const std::string t1 = ellipsizeTextToWidth(page, font_bold, 18.0f, rest, header_text_w, utf8_supported);
+            drawText(page, font_bold, 18.0f, text_left_x, kA4HeightPt - 79.0f, t1, theme.accent_text, utf8_supported);
+        }
 
-        // Matchup subtitle (localized fallback when team names are unset or default)
+        const std::string export_date = formatCurrentIsoDate();
+        const std::string date_disp = model.match.match_date.empty() ? export_date : model.match.match_date;
+        const std::string header_sub =
+            (is_id_out ? "Ringkasan Eksekutif Pertandingan  |  " : "Executive Match Briefing  |  ") +
+            date_disp;
+        drawText(page, font_reg, 9.5f, text_left_x, band_bottom + 14.0f, header_sub, theme.accent_text, utf8_supported);
+
+        // ---------------------------------------------------------------------
+        // 2. Home vs Away Matchup Banner Box (y = 654 .. 702)
+        // ---------------------------------------------------------------------
+        const float matchup_y = 654.0f;
+        const float matchup_h = 48.0f;
+        fillRect(page, kMarginPt, matchup_y, avail_w, matchup_h, theme.card_bg);
+        strokeRect(page, kMarginPt, matchup_y, avail_w, matchup_h, theme.border, 0.8f);
+        fillRect(page, kMarginPt, matchup_y, 4.0f, matchup_h, theme.accent);
+        fillRect(page, kMarginPt + avail_w - 4.0f, matchup_y, 4.0f, matchup_h, theme.negative);
+
         const std::string home_lbl = (model.match.home_team.empty() || model.match.home_team == "Home")
             ? i18n.tr("report.home_team")
             : model.match.home_team;
         const std::string away_lbl = (model.match.away_team.empty() || model.match.away_team == "Away")
             ? i18n.tr("report.away_team")
             : model.match.away_team;
-        const std::string matchup = home_lbl + " vs " + away_lbl;
-        drawText(page, font_bold, 16.0f, kMarginPt, cursor_y, matchup, theme.accent, utf8_supported);
-        cursor_y -= 24.0f;
 
-        if (!model.match.match_date.empty()) {
-            const std::string date_line = i18n.tr("report.match_date") + ": " + model.match.match_date;
-            drawText(page, font_reg, 11.0f, kMarginPt, cursor_y, date_line, theme.ink_muted, utf8_supported);
-            cursor_y -= 20.0f;
-        }
+        const float center_x = kMarginPt + avail_w * 0.5f;
+        const float vs_w = 34.0f;
+        const float vs_h = 22.0f;
+        fillRect(page, center_x - vs_w * 0.5f, matchup_y + (matchup_h - vs_h) * 0.5f, vs_w, vs_h, theme.accent);
+        const float vs_tw = measureTextWidth(page, font_bold, 9.5f, "VS", utf8_supported);
+        drawText(page, font_bold, 9.5f, center_x - vs_tw * 0.5f, matchup_y + 20.5f, "VS", theme.accent_text, utf8_supported);
 
-        // Accent divider bar
-        fillRect(page, kMarginPt, cursor_y - 6.0f, 96.0f, 4.0f, theme.accent_secondary);
-        cursor_y -= 42.0f;
+        const float side_w = (avail_w - vs_w) * 0.5f - 24.0f;
+        const std::string home_fit = ellipsizeTextToWidth(page, font_bold, 13.5f, home_lbl, side_w, utf8_supported);
+        const std::string away_fit = ellipsizeTextToWidth(page, font_bold, 13.5f, away_lbl, side_w, utf8_supported);
 
-        // Executive Metrics Strip (4 Cards: Total Clips, Positive, Negative, Set Pieces)
-        const float avail_w = kA4WidthPt - kMarginPt * 2.0f;
-        const float gap = 12.0f;
-        const float card_w = (avail_w - gap * 3.0f) / 4.0f;
-        const float card_h = 84.0f;
+        drawText(page, font_reg, 7.5f, kMarginPt + 14.0f, matchup_y + 32.0f, is_id_out ? "TIM TUAN RUMAH" : "HOME TEAM", theme.ink_muted, utf8_supported);
+        drawText(page, font_bold, 13.5f, kMarginPt + 14.0f, matchup_y + 13.0f, home_fit, theme.ink_primary, utf8_supported);
+
+        const std::string away_cap = is_id_out ? "TIM TAMU" : "AWAY TEAM";
+        const float away_cap_w = measureTextWidth(page, font_reg, 7.5f, away_cap, utf8_supported);
+        const float away_fit_w = measureTextWidth(page, font_bold, 13.5f, away_fit, utf8_supported);
+        drawText(page, font_reg, 7.5f, kMarginPt + avail_w - 14.0f - away_cap_w, matchup_y + 32.0f, away_cap, theme.ink_muted, utf8_supported);
+        drawText(page, font_bold, 13.5f, kMarginPt + avail_w - 14.0f - away_fit_w, matchup_y + 13.0f, away_fit, theme.ink_primary, utf8_supported);
+
+        // ---------------------------------------------------------------------
+        // 3. Executive 4-Card KPI Row (y = 568 .. 640)
+        // ---------------------------------------------------------------------
+        const float kpi_y = 568.0f;
+        const float kpi_h = 72.0f;
+        const float kpi_gap = 10.0f;
+        const float kpi_w = (avail_w - kpi_gap * 3.0f) * 0.25f;
 
         struct MetricCard {
             std::string label;
@@ -750,15 +884,356 @@ Result<PdfExportResult> PdfReportWriter::generatePdf(
         };
 
         for (int i = 0; i < 4; ++i) {
-            const float cx = kMarginPt + static_cast<float>(i) * (card_w + gap);
-            const float cy = cursor_y - card_h;
-            fillRect(page, cx, cy, card_w, card_h, theme.card_bg);
-            strokeRect(page, cx, cy, card_w, card_h, theme.border, 0.8f);
-            fillRect(page, cx, cy + card_h - 4.0f, card_w, 4.0f, cards[i].accent_col);
+            const float cx = kMarginPt + static_cast<float>(i) * (kpi_w + kpi_gap);
+            fillRect(page, cx, kpi_y, kpi_w, kpi_h, theme.card_bg);
+            strokeRect(page, cx, kpi_y, kpi_w, kpi_h, theme.border, 0.8f);
+            fillRect(page, cx, kpi_y + kpi_h - 3.5f, kpi_w, 3.5f, cards[i].accent_col);
 
-            drawText(page, font_bold, 24.0f, cx + 14.0f, cy + 34.0f, std::to_string(cards[i].value), theme.ink_primary, utf8_supported);
-            drawText(page, font_reg, 9.5f, cx + 14.0f, cy + 14.0f, cards[i].label, theme.ink_muted, utf8_supported);
+            drawText(page, font_bold, 22.0f, cx + 12.0f, kpi_y + 30.0f, std::to_string(cards[i].value), theme.ink_primary, utf8_supported);
+            const std::string lbl_fit = ellipsizeTextToWidth(page, font_reg, 9.0f, cards[i].label, kpi_w - 24.0f, utf8_supported);
+            drawText(page, font_reg, 9.0f, cx + 12.0f, kpi_y + 12.0f, lbl_fit, theme.ink_muted, utf8_supported);
         }
+
+        // ---------------------------------------------------------------------
+        // 4. Phase Distribution Mini-Chart & Key Takeaways (y = 408 .. 554)
+        // ---------------------------------------------------------------------
+        const float mid_y = 408.0f;
+        const float mid_h = 146.0f;
+        const float mid_gap = 12.0f;
+        const float left_box_w = avail_w * 0.54f - mid_gap * 0.5f;
+        const float right_box_w = avail_w - left_box_w - mid_gap;
+        const float right_box_x = kMarginPt + left_box_w + mid_gap;
+
+        // Left Card: Phase Distribution Vector Mini-Chart
+        fillRect(page, kMarginPt, mid_y, left_box_w, mid_h, theme.card_bg);
+        strokeRect(page, kMarginPt, mid_y, left_box_w, mid_h, theme.border, 0.8f);
+        drawText(
+            page,
+            font_bold,
+            10.0f,
+            kMarginPt + 12.0f,
+            mid_y + mid_h - 20.0f,
+            is_id_out ? "Ringkasan Distribusi Fase" : "Phase Distribution Summary",
+            theme.ink_primary,
+            utf8_supported
+        );
+
+        std::vector<std::pair<std::string, size_t>> cover_phases(model.phase_counts.begin(), model.phase_counts.end());
+        if (cover_phases.empty() && !included_items.empty()) {
+            std::unordered_map<std::string, size_t> fallback_counts;
+            for (const auto* it : included_items) {
+                if (!it->category.empty()) {
+                    ++fallback_counts[it->category];
+                }
+            }
+            cover_phases.assign(fallback_counts.begin(), fallback_counts.end());
+        }
+        std::sort(cover_phases.begin(), cover_phases.end(), [](const auto& a, const auto& b) {
+            return a.second > b.second;
+        });
+
+        size_t cover_max_p = 1;
+        for (const auto& [_, v] : cover_phases) {
+            cover_max_p = std::max(cover_max_p, v);
+        }
+
+        const float plbl_w = 96.0f;
+        const float pbar_x = kMarginPt + 12.0f + plbl_w;
+        const float pbar_max_w = std::max(40.0f, left_box_w - plbl_w - 46.0f);
+        float py = mid_y + mid_h - 42.0f;
+        const size_t shown_phases = std::min<size_t>(cover_phases.size(), 4);
+        if (shown_phases == 0) {
+            drawText(
+                page,
+                font_reg,
+                8.5f,
+                kMarginPt + 12.0f,
+                py,
+                is_id_out ? "Belum ada fase pertandingan ditandai." : "No match phases tagged yet.",
+                theme.ink_muted,
+                utf8_supported
+            );
+        } else {
+            for (size_t i = 0; i < shown_phases; ++i) {
+                const std::string loc_p = ellipsizeTextToWidth(
+                    page,
+                    font_reg,
+                    8.5f,
+                    localizeTacticalLabel(i18n, cover_phases[i].first, config.output_language),
+                    plbl_w - 6.0f,
+                    utf8_supported
+                );
+                drawText(page, font_reg, 8.5f, kMarginPt + 12.0f, py + 2.0f, loc_p, theme.ink_primary, utf8_supported);
+                fillRect(page, pbar_x, py, pbar_max_w, 10.0f, theme.page_bg);
+                const float bw = pbar_max_w * (static_cast<float>(cover_phases[i].second) / static_cast<float>(cover_max_p));
+                fillRect(page, pbar_x, py, std::max(4.0f, bw), 10.0f, theme.accent);
+                drawText(
+                    page,
+                    font_bold,
+                    8.5f,
+                    pbar_x + pbar_max_w + 8.0f,
+                    py + 2.0f,
+                    std::to_string(cover_phases[i].second),
+                    theme.ink_primary,
+                    utf8_supported
+                );
+                py -= 19.0f;
+            }
+        }
+
+        // Sentiment proportion bar at bottom of Left Card
+        const float sbar_y = mid_y + 24.0f;
+        const float sbar_w = left_box_w - 24.0f;
+        const size_t sent_sum = model.positive_count + model.negative_count + model.neutral_count;
+        fillRect(page, kMarginPt + 12.0f, sbar_y, sbar_w, 7.0f, theme.page_bg);
+        if (sent_sum > 0) {
+            const float wp = sbar_w * (static_cast<float>(model.positive_count) / static_cast<float>(sent_sum));
+            const float wn = sbar_w * (static_cast<float>(model.negative_count) / static_cast<float>(sent_sum));
+            const float wu = std::max(0.0f, sbar_w - wp - wn);
+            if (wp > 0.5f) fillRect(page, kMarginPt + 12.0f, sbar_y, wp, 7.0f, theme.positive);
+            if (wn > 0.5f) fillRect(page, kMarginPt + 12.0f + wp, sbar_y, wn, 7.0f, theme.negative);
+            if (wu > 0.5f) fillRect(page, kMarginPt + 12.0f + wp + wn, sbar_y, wu, 7.0f, theme.neutral);
+        }
+        strokeRect(page, kMarginPt + 12.0f, sbar_y, sbar_w, 7.0f, theme.border, 0.5f);
+        const std::string sent_cap =
+            i18n.tr("report.positive") + " " + std::to_string(model.positive_count) + "  |  " +
+            i18n.tr("report.negative") + " " + std::to_string(model.negative_count) + "  |  " +
+            i18n.tr("report.neutral") + " " + std::to_string(model.neutral_count);
+        drawText(page, font_reg, 7.5f, kMarginPt + 12.0f, mid_y + 10.0f, sent_cap, theme.ink_muted, utf8_supported);
+
+        // Right Card: Key Takeaways ("Catatan Utama")
+        fillRect(page, right_box_x, mid_y, right_box_w, mid_h, theme.card_bg);
+        strokeRect(page, right_box_x, mid_y, right_box_w, mid_h, theme.border, 0.8f);
+        drawText(
+            page,
+            font_bold,
+            10.0f,
+            right_box_x + 12.0f,
+            mid_y + mid_h - 20.0f,
+            is_id_out ? "Catatan Utama" : "Key Takeaways",
+            theme.ink_primary,
+            utf8_supported
+        );
+
+        float ky = mid_y + mid_h - 40.0f;
+        const float note_text_w = right_box_w - 32.0f;
+        if (included_items.empty()) {
+            const std::string empty_note = is_id_out
+                ? "Tambahkan klip beranotasi atau papan taktik 2D di proyek untuk menampilkan poin analisis otomatis di sampul."
+                : "Add annotated clips or 2D tactical boards to populate executive takeaways automatically on the cover.";
+            const auto lines = wrapTextLines(page, font_reg, 8.5f, empty_note, right_box_w - 24.0f, utf8_supported);
+            for (const auto& ln : lines) {
+                if (ky < mid_y + 12.0f) break;
+                drawText(page, font_reg, 8.5f, right_box_x + 12.0f, ky, ln, theme.ink_muted, utf8_supported);
+                ky -= 12.0f;
+            }
+        } else {
+            const size_t max_takeaways = std::min<size_t>(included_items.size(), 3);
+            for (size_t ti = 0; ti < max_takeaways && ky > mid_y + 20.0f; ++ti) {
+                const ReportItem& it = *included_items[ti];
+                const PdfRgb dot_col = (it.sentiment_flag == SentimentFlag::Positive)
+                    ? theme.positive
+                    : (it.sentiment_flag == SentimentFlag::Negative ? theme.negative : theme.accent);
+                fillRect(page, right_box_x + 12.0f, ky + 2.0f, 5.0f, 5.0f, dot_col);
+                const std::string t_fit = ellipsizeTextToWidth(page, font_bold, 8.5f, it.title, note_text_w, utf8_supported);
+                drawText(page, font_bold, 8.5f, right_box_x + 22.0f, ky, t_fit, theme.ink_primary, utf8_supported);
+                ky -= 11.5f;
+                const std::string detail = !it.notes.empty()
+                    ? it.notes
+                    : (localizeTacticalLabel(i18n, it.category, config.output_language) + " - " + it.timestamp_label);
+                const std::string d_fit = ellipsizeTextToWidth(page, font_reg, 7.8f, detail, note_text_w, utf8_supported);
+                drawText(page, font_reg, 7.8f, right_box_x + 22.0f, ky, d_fit, theme.ink_muted, utf8_supported);
+                ky -= 19.0f;
+            }
+        }
+
+        // ---------------------------------------------------------------------
+        // 5. Featured 1- or 2-Frame Hero Preview Strip (y = 176 .. 394)
+        // ---------------------------------------------------------------------
+        const float hero_y = 176.0f;
+        const float hero_h = 218.0f;
+        fillRect(page, kMarginPt, hero_y, avail_w, hero_h, theme.card_bg);
+        strokeRect(page, kMarginPt, hero_y, avail_w, hero_h, theme.border, 0.8f);
+
+        drawText(
+            page,
+            font_bold,
+            10.0f,
+            kMarginPt + 12.0f,
+            hero_y + hero_h - 20.0f,
+            is_id_out ? "Sorotan Visual Utama" : "Featured Tactical Frames",
+            theme.ink_primary,
+            utf8_supported
+        );
+
+        std::vector<const ReportItem*> hero_items;
+        const ReportItem* first_video = nullptr;
+        const ReportItem* first_board = nullptr;
+        for (const auto* it : included_items) {
+            if (it->kind == ReportItemKind::VideoFrame && first_video == nullptr) {
+                first_video = it;
+            } else if (it->kind == ReportItemKind::Board2dKeyframe && first_board == nullptr) {
+                first_board = it;
+            }
+        }
+        if (first_video != nullptr && first_board != nullptr) {
+            hero_items.push_back(first_video);
+            hero_items.push_back(first_board);
+        } else {
+            for (size_t i = 0; i < std::min<size_t>(included_items.size(), 2); ++i) {
+                hero_items.push_back(included_items[i]);
+            }
+        }
+
+        const std::string hero_badge = std::to_string(hero_items.size()) +
+            (is_id_out ? " pratinjau terpilih" : " featured previews");
+        const float hb_w = measureTextWidth(page, font_reg, 8.0f, hero_badge, utf8_supported);
+        drawText(page, font_reg, 8.0f, kMarginPt + avail_w - 12.0f - hb_w, hero_y + hero_h - 19.0f, hero_badge, theme.ink_muted, utf8_supported);
+
+        if (hero_items.empty()) {
+            const std::string ph = is_id_out
+                ? "Pratinjau visual pertandingan & papan taktik akan muncul di area ini setelah adegan ditambahkan."
+                : "Match telestration and 2D tactical board hero previews appear here once scenes are added.";
+            const float ph_w = measureTextWidth(page, font_reg, 9.0f, ph, utf8_supported);
+            drawText(
+                page,
+                font_reg,
+                9.0f,
+                kMarginPt + std::max(16.0f, (avail_w - ph_w) * 0.5f),
+                hero_y + hero_h * 0.48f,
+                ph,
+                theme.ink_muted,
+                utf8_supported
+            );
+        } else if (hero_items.size() == 1) {
+            const ReportItem& it = *hero_items[0];
+            HPDF_Image img = getOrEmbedItemImage(it);
+            const float img_w = 272.0f;
+            const float img_h = img_w * (9.0f / 16.0f);
+            const float ix = kMarginPt + 12.0f;
+            const float iy = hero_y + 24.0f;
+            if (img != nullptr) {
+                HPDF_Page_DrawImage(page, img, ix, iy, img_w, img_h);
+            } else {
+                fillRect(page, ix, iy, img_w, img_h, theme.page_bg);
+            }
+            strokeRect(page, ix, iy, img_w, img_h, theme.border, 0.6f);
+
+            const float nx = ix + img_w + 14.0f;
+            const float nw = (kMarginPt + avail_w - 12.0f) - nx;
+            const std::string t_fit = ellipsizeTextToWidth(page, font_bold, 10.0f, it.title, nw, utf8_supported);
+            drawText(page, font_bold, 10.0f, nx, iy + img_h - 14.0f, t_fit, theme.ink_primary, utf8_supported);
+            const std::string meta = localizeTacticalLabel(i18n, it.category, config.output_language) + "  |  " + it.timestamp_label;
+            drawText(page, font_reg, 8.0f, nx, iy + img_h - 28.0f, meta, theme.accent, utf8_supported);
+            const auto nlines = wrapTextLines(page, font_reg, 8.5f, it.notes, nw, utf8_supported);
+            float ny = iy + img_h - 46.0f;
+            for (const auto& ln : nlines) {
+                if (ny < iy + 8.0f) break;
+                drawText(page, font_reg, 8.5f, nx, ny, ln, theme.ink_muted, utf8_supported);
+                ny -= 12.0f;
+            }
+        } else {
+            const float hgap = 12.0f;
+            const float img_w = (avail_w - 24.0f - hgap) * 0.5f;
+            const float img_h = img_w * (9.0f / 16.0f);
+            const float iy = hero_y + 44.0f;
+            for (size_t hi = 0; hi < 2; ++hi) {
+                const ReportItem& it = *hero_items[hi];
+                HPDF_Image img = getOrEmbedItemImage(it);
+                const float ix = kMarginPt + 12.0f + static_cast<float>(hi) * (img_w + hgap);
+                if (img != nullptr) {
+                    HPDF_Page_DrawImage(page, img, ix, iy, img_w, img_h);
+                } else {
+                    fillRect(page, ix, iy, img_w, img_h, theme.page_bg);
+                }
+                strokeRect(page, ix, iy, img_w, img_h, theme.border, 0.6f);
+
+                const std::string t_fit = ellipsizeTextToWidth(page, font_bold, 8.8f, it.title, img_w, utf8_supported);
+                drawText(page, font_bold, 8.8f, ix, iy - 14.0f, t_fit, theme.ink_primary, utf8_supported);
+                const std::string sub =
+                    localizeTacticalLabel(i18n, it.category, config.output_language) + "  |  " + it.timestamp_label;
+                drawText(page, font_reg, 7.8f, ix, iy - 27.0f, sub, theme.ink_muted, utf8_supported);
+            }
+        }
+
+        // ---------------------------------------------------------------------
+        // 6. Structured Metadata Box (y = 58 .. 162)
+        // ---------------------------------------------------------------------
+        const float meta_y = 58.0f;
+        const float meta_h = 104.0f;
+        fillRect(page, kMarginPt, meta_y, avail_w, meta_h, theme.card_bg);
+        strokeRect(page, kMarginPt, meta_y, avail_w, meta_h, theme.border, 0.8f);
+        fillRect(page, kMarginPt, meta_y + meta_h - 3.0f, avail_w, 3.0f, theme.accent);
+
+        drawText(
+            page,
+            font_bold,
+            9.5f,
+            kMarginPt + 12.0f,
+            meta_y + meta_h - 20.0f,
+            is_id_out ? "Metadata Laporan" : "Report Metadata",
+            theme.ink_primary,
+            utf8_supported
+        );
+
+        size_t video_scene_count = 0;
+        std::unordered_set<std::string> board_ids;
+        for (const auto& [bid, _] : model.board2d_docs) {
+            board_ids.insert(bid);
+        }
+        for (const auto* it : included_items) {
+            if (it->kind == ReportItemKind::VideoFrame) {
+                ++video_scene_count;
+            } else if (it->kind == ReportItemKind::Board2dKeyframe && !it->board2d_doc_id.empty()) {
+                board_ids.insert(it->board2d_doc_id);
+            }
+        }
+        if (video_scene_count == 0) {
+            video_scene_count = model.match.total_clips;
+        }
+
+        struct MetaCol {
+            const char* label_id;
+            const char* label_en;
+            std::string value;
+        };
+        const MetaCol mcols[4] = {
+            {"Analis",              "Analyst",         "Replaylark Studio"},
+            {"Tanggal Ekspor",      "Export Date",     export_date},
+            {"Jumlah Adegan",       "Video Scenes",    std::to_string(video_scene_count)},
+            {"Jumlah Papan Taktik", "Tactical Boards", std::to_string(board_ids.size())}
+        };
+        const float mcol_w = (avail_w - 24.0f) * 0.25f;
+        for (int ci = 0; ci < 4; ++ci) {
+            const float mx = kMarginPt + 12.0f + static_cast<float>(ci) * mcol_w;
+            drawText(
+                page,
+                font_reg,
+                8.0f,
+                mx,
+                meta_y + 58.0f,
+                is_id_out ? mcols[ci].label_id : mcols[ci].label_en,
+                theme.ink_muted,
+                utf8_supported
+            );
+            const std::string vfit = ellipsizeTextToWidth(page, font_bold, 11.0f, mcols[ci].value, mcol_w - 8.0f, utf8_supported);
+            drawText(page, font_bold, 11.0f, mx, meta_y + 40.0f, vfit, theme.ink_primary, utf8_supported);
+        }
+
+        // Subtle divider + footer summary line inside metadata box
+        HPDF_Page_SetLineWidth(page, 0.5f);
+        setStrokeRgb(page, theme.border);
+        HPDF_Page_MoveTo(page, kMarginPt + 12.0f, meta_y + 27.0f);
+        HPDF_Page_LineTo(page, kMarginPt + avail_w - 12.0f, meta_y + 27.0f);
+        HPDF_Page_Stroke(page);
+
+        const std::string tpl_name = (config.template_id == "dark_brief") ? "Dark Brief" : "Minimalist Light";
+        const std::string lang_disp = config.output_language.empty() ? "en" : config.output_language;
+        const std::string meta_foot =
+            (is_id_out ? "Templat: " : "Template: ") + tpl_name +
+            "   |   " + (is_id_out ? "Bahasa: " : "Language: ") + lang_disp +
+            "   |   " + (is_id_out ? "Total Item Storyboard: " : "Storyboard Items: ") + std::to_string(included_items.size());
+        drawText(page, font_reg, 8.0f, kMarginPt + 12.0f, meta_y + 11.0f, meta_foot, theme.ink_muted, utf8_supported);
     }
 
     // =========================================================================
@@ -873,21 +1348,6 @@ Result<PdfExportResult> PdfReportWriter::generatePdf(
     // =========================================================================
     // PAGE 3+: ANNOTATED STORYBOARD SHEETS (2 per page or 4 per page)
     // =========================================================================
-    std::vector<const ReportItem*> included_items;
-    for (const auto& item : model.items) {
-        if (item.included) {
-            included_items.push_back(&item);
-        }
-    }
-
-    SnapshotOptions snap_opts = config.snapshot_options;
-    if (snap_opts.snapshot_cache_dir.empty() && !config.project_dir.empty()) {
-        snap_opts.snapshot_cache_dir = config.project_dir / L"report_snapshots";
-    }
-    if (snap_opts.offline_placeholder_text.empty()) {
-        snap_opts.offline_placeholder_text = i18n.tr("report.offline_placeholder");
-    }
-
     const size_t per_page = (config.layout == StoryboardLayout::FourPerPage) ? 4u : 2u;
     const float avail_w = kA4WidthPt - kMarginPt * 2.0f;
 
@@ -905,16 +1365,8 @@ Result<PdfExportResult> PdfReportWriter::generatePdf(
         for (size_t slot = 0; slot < per_page && (idx + slot) < included_items.size(); ++slot) {
             const ReportItem& item = *included_items[idx + slot];
 
-            // Capture JPEG snapshot (960x540) and embed immediately, freeing buffer afterwards.
-            const auto snap_res = ReportSnapshotter::captureItemSnapshot(item, model, snap_opts);
-            HPDF_Image frame_img = nullptr;
-            if (snap_res.ok() && !snap_res.value().jpeg_bytes.empty()) {
-                frame_img = HPDF_LoadJpegImageFromMem(
-                    pdf,
-                    snap_res.value().jpeg_bytes.data(),
-                    static_cast<HPDF_UINT>(snap_res.value().jpeg_bytes.size())
-                );
-            }
+            // Reuse cached snapshot if already embedded on Cover Page, otherwise capture now.
+            HPDF_Image frame_img = getOrEmbedItemImage(item);
 
             const PdfRgb sent_col = (item.sentiment_flag == SentimentFlag::Positive)
                 ? theme.positive
@@ -1131,6 +1583,47 @@ Result<PdfExportResult> PdfReportWriter::generatePdf(
     res.page_count = page_count;
     res.file_size_bytes = pdf_bytes.size();
     return Result<PdfExportResult>::success(std::move(res));
+}
+
+std::string formatCurrentIsoDate() {
+    const std::time_t now = std::time(nullptr);
+    std::tm tm_now{};
+    ::localtime_s(&tm_now, &now);
+    char buf[32] = {};
+    std::snprintf(
+        buf,
+        sizeof(buf),
+        "%04d-%02d-%02d",
+        tm_now.tm_year + 1900,
+        tm_now.tm_mon + 1,
+        tm_now.tm_mday
+    );
+    return std::string(buf);
+}
+
+std::filesystem::path resolveCoverLogoPath(
+    const PdfReportConfig& config,
+    bool prefer_light_icon
+) {
+    std::error_code ec;
+    if (!config.club_logo_path.empty() && std::filesystem::exists(config.club_logo_path, ec) && !ec) {
+        return config.club_logo_path;
+    }
+    const std::wstring primary_name = prefer_light_icon ? L"logo_dark_256.png" : L"logo_light_256.png";
+    const std::wstring fallback_name = prefer_light_icon ? L"logo_light_256.png" : L"logo_dark_256.png";
+    std::vector<std::filesystem::path> candidates;
+    if (!config.assets_dir.empty()) {
+        candidates.push_back(config.assets_dir / L"icons" / primary_name);
+        candidates.push_back(config.assets_dir / L"icons" / fallback_name);
+    }
+    candidates.emplace_back(std::filesystem::path(L"assets") / L"icons" / primary_name);
+    candidates.emplace_back(std::filesystem::path(L"assets") / L"icons" / fallback_name);
+    for (const auto& c : candidates) {
+        if (std::filesystem::exists(c, ec) && !ec) {
+            return c;
+        }
+    }
+    return {};
 }
 
 } // namespace replaylark::report

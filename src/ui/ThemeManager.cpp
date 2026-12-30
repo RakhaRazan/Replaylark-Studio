@@ -160,6 +160,7 @@ void ThemeManager::setLanguage(const std::string& lang_code) {
 
 void ThemeManager::recomputeMetrics() {
     const float s = dpi_scale_;
+    const bool compact = (density_ == UiDensity::Compact);
     auto sc = [&](float px) -> float { return std::round(px * s); };
 
     metrics_.sp_4 = sc(4.0f);
@@ -169,18 +170,23 @@ void ThemeManager::recomputeMetrics() {
     metrics_.sp_24 = sc(24.0f);
     metrics_.sp_32 = sc(32.0f);
 
-    metrics_.control_h = sc(32.0f);
-    metrics_.control_h_sm = sc(28.0f);
-    metrics_.cta_h = sc(40.0f);
+    metrics_.control_h = sc(compact ? 30.0f : 34.0f);
+    metrics_.control_h_sm = sc(compact ? 26.0f : 30.0f);
+    metrics_.cta_h = sc(compact ? 36.0f : 40.0f);
 
-    metrics_.radius_control = sc(6.0f);
-    metrics_.radius_panel = sc(8.0f);
+    metrics_.radius_control = sc(8.0f);
+    metrics_.radius_panel = sc(10.0f);
 
-    metrics_.header_h = sc(48.0f);
-    metrics_.status_bar_h = sc(24.0f);
-    metrics_.left_panel_w = sc(264.0f);
-    metrics_.right_panel_w = sc(304.0f);
-    metrics_.tool_rail_w = sc(56.0f);
+    metrics_.header_h = sc(compact ? 46.0f : 48.0f);
+    metrics_.status_bar_h = sc(compact ? 26.0f : 28.0f);
+    metrics_.left_panel_w = sc(272.0f);
+    metrics_.right_panel_w = sc(312.0f);
+    metrics_.tool_rail_w = sc(58.0f);
+
+    metrics_.outer_margin = sc(compact ? 14.0f : 16.0f);
+    metrics_.panel_gap = sc(compact ? 10.0f : 12.0f);
+    metrics_.panel_padding = sc(compact ? 12.0f : 14.0f);
+    metrics_.topbar_inset_x = sc(compact ? 16.0f : 20.0f);
 }
 
 void ThemeManager::recomputePalette() {
@@ -196,25 +202,30 @@ void ThemeManager::recomputePalette() {
     palette_.is_dark = dark;
 
     if (dark) {
-        // Dark Theme canonical tokens
-        palette_.bg_app = hexCol(0x0F1013);
-        palette_.bg_panel = hexCol(0x16171B);
-        palette_.bg_control = hexCol(0x1E2025);
-        palette_.bg_control_hover = hexCol(0x272A31);
-        palette_.border = hexCol(0x2A2D35);
-        palette_.text_primary = hexCol(0xECEDF1);
-        palette_.text_secondary = hexCol(0xA0A4AE);
+        // Sumi Graphite Dark Theme: crisp layered surface hierarchy
+        // app_bg -> panel_bg -> card_bg -> elevated_bg
+        palette_.bg_app = hexCol(0x0D0F12);
+        palette_.bg_panel = hexCol(0x14171C);
+        palette_.bg_card = hexCol(0x1B1F26);
+        palette_.bg_elevated = hexCol(0x232833);
+        palette_.bg_control = hexCol(0x1E222A);
+        palette_.bg_control_hover = hexCol(0x282E3A);
+        palette_.border = hexCol(0x2B303B);
+        palette_.text_primary = hexCol(0xEFF1F5);
+        palette_.text_secondary = hexCol(0x9CA3B2);
         palette_.pitch_grass = hexCol(0x1A3828);
         palette_.pitch_lines = hexCol(0xE8F5EE, 0.85f);
     } else {
-        // Light Theme canonical tokens (neutral daylight paper)
-        palette_.bg_app = hexCol(0xF7F7F5);
+        // Daylight Paper Light Theme: soft backdrop with elevated pure-white studio panels
+        palette_.bg_app = hexCol(0xEEF1F5);
         palette_.bg_panel = hexCol(0xFFFFFF);
-        palette_.bg_control = hexCol(0xF1F3F6);
-        palette_.bg_control_hover = hexCol(0xE5E8EE);
-        palette_.border = hexCol(0xD8DCE4);
-        palette_.text_primary = hexCol(0x14161A);
-        palette_.text_secondary = hexCol(0x5A606E);
+        palette_.bg_card = hexCol(0xF6F8FB);
+        palette_.bg_elevated = hexCol(0xE9EEF5);
+        palette_.bg_control = hexCol(0xF2F4F8);
+        palette_.bg_control_hover = hexCol(0xE4E9F1);
+        palette_.border = hexCol(0xD5DCE6);
+        palette_.text_primary = hexCol(0x151820);
+        palette_.text_secondary = hexCol(0x5A6272);
         palette_.pitch_grass = hexCol(0x25593C);
         palette_.pitch_lines = hexCol(0xFFFFFF, 0.90f);
     }
@@ -235,7 +246,7 @@ void ThemeManager::recomputePalette() {
 
     palette_.accent_hover = dark ? scaleCol(palette_.accent, 1.10f) : scaleCol(palette_.accent, 0.92f);
     palette_.accent_active = scaleCol(palette_.accent, 0.86f);
-    palette_.accent_subtle = ImVec4(palette_.accent.x, palette_.accent.y, palette_.accent.z, dark ? 0.20f : 0.12f);
+    palette_.accent_subtle = ImVec4(palette_.accent.x, palette_.accent.y, palette_.accent.z, dark ? 0.22f : 0.13f);
     palette_.accent_text = hexCol(0xFFFFFF);
 
     // Semantic colors
@@ -246,8 +257,8 @@ void ThemeManager::recomputePalette() {
     // 1:1 compatibility aliases
     palette_.canvas = palette_.bg_app;
     palette_.panel = palette_.bg_panel;
-    palette_.card = palette_.bg_control;
-    palette_.card_hover = palette_.bg_control_hover;
+    palette_.card = palette_.bg_card;
+    palette_.card_hover = palette_.bg_elevated;
     palette_.hairline = palette_.border;
     palette_.ink = palette_.text_primary;
     palette_.muted = palette_.text_secondary;
@@ -471,17 +482,18 @@ void ThemeManager::applyToFrame(const GlContextManager& gl_ctx) {
     ImGuiStyle& st = ImGui::GetStyle();
     const bool compact = (density_ == UiDensity::Compact);
     const UiMetrics& m = metrics_;
+    const float s = dpi_scale_;
+    auto sc = [&](float px) -> float { return std::round(px * s); };
 
-    // Uniform internal panel padding = 12 px on all 4 sides (8 px in compact density)
-    const float win_pad = compact ? m.sp_8 : m.sp_12;
-    st.WindowPadding = ImVec2(win_pad, win_pad);
-    // Crisp ~16-17 px checkbox/radio height at 13 px Inter; centered button text via ButtonTextAlign
-    st.FramePadding = ImVec2(m.sp_8, compact ? 2.0f : 3.0f);
-    st.ItemSpacing = ImVec2(m.sp_8, compact ? m.sp_4 : m.sp_8);
-    st.ItemInnerSpacing = ImVec2(m.sp_4, m.sp_4);
+    // Breathable internal panel padding (12 px Compact, 14 px Comfortable)
+    st.WindowPadding = ImVec2(m.panel_padding, m.panel_padding);
+    // Clean, tactile control padding with centered button text
+    st.FramePadding = ImVec2(compact ? sc(9.0f) : sc(11.0f), compact ? sc(4.0f) : sc(5.0f));
+    st.ItemSpacing = ImVec2(compact ? m.sp_8 : sc(10.0f), compact ? sc(6.0f) : sc(9.0f));
+    st.ItemInnerSpacing = ImVec2(sc(6.0f), sc(5.0f));
     st.ButtonTextAlign = ImVec2(0.5f, 0.5f);
 
-    // Strict corner radii: 6 px controls, 8 px panels/cards
+    // Consistent modern rounding: 8 px controls, 10 px panels/cards/popups
     st.WindowRounding = m.radius_panel;
     st.ChildRounding = m.radius_panel;
     st.PopupRounding = m.radius_panel;
@@ -494,14 +506,14 @@ void ThemeManager::applyToFrame(const GlContextManager& gl_ctx) {
     st.ChildBorderSize = 1.0f;
     st.FrameBorderSize = 1.0f;
     st.PopupBorderSize = 1.0f;
-    st.ScrollbarSize = 10.0f;
+    st.ScrollbarSize = sc(9.0f);
 
     ImVec4* c = st.Colors;
     c[ImGuiCol_Text] = palette_.text_primary;
     c[ImGuiCol_TextDisabled] = palette_.text_secondary;
     c[ImGuiCol_WindowBg] = palette_.bg_app;
     c[ImGuiCol_ChildBg] = palette_.bg_panel;
-    c[ImGuiCol_PopupBg] = palette_.bg_control;
+    c[ImGuiCol_PopupBg] = palette_.bg_elevated;
     c[ImGuiCol_Border] = palette_.border;
     c[ImGuiCol_BorderShadow] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
     c[ImGuiCol_FrameBg] = palette_.bg_control;
@@ -511,7 +523,7 @@ void ThemeManager::applyToFrame(const GlContextManager& gl_ctx) {
     c[ImGuiCol_TitleBgActive] = palette_.bg_panel;
     c[ImGuiCol_TitleBgCollapsed] = palette_.bg_panel;
     c[ImGuiCol_MenuBarBg] = palette_.bg_panel;
-    c[ImGuiCol_ScrollbarBg] = palette_.bg_panel;
+    c[ImGuiCol_ScrollbarBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
     c[ImGuiCol_ScrollbarGrab] = palette_.border;
     c[ImGuiCol_ScrollbarGrabHovered] = palette_.text_secondary;
     c[ImGuiCol_ScrollbarGrabActive] = palette_.accent;
@@ -521,9 +533,9 @@ void ThemeManager::applyToFrame(const GlContextManager& gl_ctx) {
     c[ImGuiCol_Button] = palette_.bg_control;
     c[ImGuiCol_ButtonHovered] = palette_.bg_control_hover;
     c[ImGuiCol_ButtonActive] = palette_.accent_subtle;
-    c[ImGuiCol_Header] = palette_.bg_control_hover;
-    c[ImGuiCol_HeaderHovered] = palette_.accent_subtle;
-    c[ImGuiCol_HeaderActive] = palette_.accent;
+    c[ImGuiCol_Header] = palette_.bg_card;
+    c[ImGuiCol_HeaderHovered] = palette_.bg_elevated;
+    c[ImGuiCol_HeaderActive] = palette_.accent_subtle;
     c[ImGuiCol_Separator] = palette_.border;
     c[ImGuiCol_SeparatorHovered] = palette_.accent;
     c[ImGuiCol_SeparatorActive] = palette_.accent;
@@ -534,7 +546,7 @@ void ThemeManager::applyToFrame(const GlContextManager& gl_ctx) {
     c[ImGuiCol_TabHovered] = palette_.bg_control_hover;
     c[ImGuiCol_TabSelected] = palette_.accent;
     c[ImGuiCol_NavHighlight] = palette_.accent;
-    c[ImGuiCol_ModalWindowDimBg] = ImVec4(0.0f, 0.0f, 0.0f, palette_.is_dark ? 0.62f : 0.35f);
+    c[ImGuiCol_ModalWindowDimBg] = ImVec4(0.0f, 0.0f, 0.0f, palette_.is_dark ? 0.62f : 0.32f);
 }
 
 ImTextureID ThemeManager::activeLogoTextureId() const noexcept {

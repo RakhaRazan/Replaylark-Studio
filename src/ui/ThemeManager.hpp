@@ -37,16 +37,24 @@ struct UiMetrics {
 
     // Studio chrome & standardized panel widths
     float header_h = 48.0f;
-    float status_bar_h = 24.0f;
-    float left_panel_w = 264.0f;
-    float right_panel_w = 304.0f;
-    float tool_rail_w = 56.0f;
+    float status_bar_h = 28.0f;
+    float left_panel_w = 272.0f;
+    float right_panel_w = 312.0f;
+    float tool_rail_w = 58.0f;
+
+    // Breathable studio layout margins & gaps (density-aware)
+    float outer_margin = 16.0f;
+    float panel_gap = 12.0f;
+    float panel_padding = 14.0f;
+    float topbar_inset_x = 18.0f;
 };
 
 struct ThemePalette {
     // Canonical Stage 2 Surface & Text Tokens (identical keys for Dark & Light)
     ImVec4 bg_app{};
     ImVec4 bg_panel{};
+    ImVec4 bg_card{};
+    ImVec4 bg_elevated{};
     ImVec4 bg_control{};
     ImVec4 bg_control_hover{};
     ImVec4 border{};
