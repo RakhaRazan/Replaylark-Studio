@@ -458,15 +458,21 @@ std::shared_ptr<const DecodedVideoFrame> VideoDecoder::getFrameForScrub(Timecode
             0,
             static_cast<int64_t>(packet_index_.size() - 1)
         );
-        if (auto cached = ring_buffer_.get(target_idx)) {
+        // Non-blocking tryGet so the 60 Hz UI render thread NEVER stalls on the decode worker mutex.
+        if (auto cached = ring_buffer_.tryGet(target_idx)) {
             current_frame_index_.store(target_idx, std::memory_order_release);
-            std::lock_guard<std::mutex> slock(scrub_frame_mutex_);
-            last_valid_scrub_frame_ = cached;
+            std::unique_lock<std::mutex> slock(scrub_frame_mutex_, std::try_to_lock);
+            if (slock.owns_lock()) {
+                last_valid_scrub_frame_ = cached;
+            }
             return cached;
         }
     }
-    std::lock_guard<std::mutex> slock(scrub_frame_mutex_);
-    return last_valid_scrub_frame_;
+    std::unique_lock<std::mutex> slock(scrub_frame_mutex_, std::try_to_lock);
+    if (slock.owns_lock()) {
+        return last_valid_scrub_frame_;
+    }
+    return nullptr;
 }
 
 Result<std::shared_ptr<const DecodedVideoFrame>> VideoDecoder::seekToTimeMs(TimecodeMs ms) {

@@ -455,7 +455,10 @@ public:
     const SequenceRow& metadata() const noexcept { return metadata_; }
 
     const std::vector<TimelineStrip>& strips() const noexcept { return strips_; }
-    std::vector<TimelineStrip>& mutableStrips() noexcept { return strips_; }
+    std::vector<TimelineStrip>& mutableStrips() noexcept {
+        invalidateSpatialIndex();
+        return strips_;
+    }
 
     TimelineStrip* addStrip(TimelineStrip strip);
     bool removeStrip(const std::string& strip_id);
@@ -467,13 +470,25 @@ public:
 
     // Returns active strips covering timeline_ms sorted in strict Z-order
     // (ascending track_index, then sort_order, then timeline_start_ms, then id).
+    // Uses lazily-built sorted interval index + std::upper_bound in O(log N + K).
     std::vector<const TimelineStrip*> stripsAtTime(TimecodeMs timeline_ms) const;
 
     // Returns all strips on a specific track ordered by timeline_start_ms.
     std::vector<const TimelineStrip*> stripsOnTrack(int track_index) const;
 
     void normalizeSortOrders();
-    void clearStrips() noexcept { strips_.clear(); }
+    void clearStrips() noexcept {
+        strips_.clear();
+        invalidateSpatialIndex();
+    }
+
+    // Monotonic mutation counter for lazy TimelineSnapIndex rebuilds.
+    uint64_t mutationRevision() const noexcept { return mutation_revision_; }
+    void invalidateSpatialIndex() noexcept {
+        strip_index_dirty_ = true;
+        overlap_index_dirty_ = true;
+        ++mutation_revision_;
+    }
 
     std::string generateUniqueStripId(const std::string& prefix = "strip") const;
 
@@ -511,14 +526,28 @@ public:
     const ClipGroup* findGroupForStrip(const std::string& strip_id) const noexcept;
 
     const std::vector<OverlapTransition>& overlaps() const noexcept { return overlaps_; }
-    std::vector<OverlapTransition>& mutableOverlaps() noexcept { return overlaps_; }
+    std::vector<OverlapTransition>& mutableOverlaps() noexcept {
+        overlap_index_dirty_ = true;
+        ++mutation_revision_;
+        return overlaps_;
+    }
+
+    // O(log M + K) lookup of overlaps covering timeline_ticks on track_index.
+    void findOverlapsAtTicks(
+        int track_index,
+        Ticks90k timeline_ticks,
+        std::vector<const OverlapTransition*>& out
+    ) const;
 
     Ticks90k markInTicks() const noexcept { return mark_in_ticks_; }
     Ticks90k markOutTicks() const noexcept { return mark_out_ticks_; }
     void setMarkInOutTicks(Ticks90k mark_in, Ticks90k mark_out) noexcept;
 
     const std::vector<TimelineMarker>& markers() const noexcept { return markers_; }
-    std::vector<TimelineMarker>& mutableMarkers() noexcept { return markers_; }
+    std::vector<TimelineMarker>& mutableMarkers() noexcept {
+        ++mutation_revision_;
+        return markers_;
+    }
 
     nlohmann::json timelineE2StateToJson() const;
     void loadTimelineE2StateFromJson(const nlohmann::json& j);
@@ -532,6 +561,23 @@ private:
     static std::string serializeStripMetadata(const TimelineStrip& strip);
     static TimelineStrip deserializeStripRow(const TimelineStripRow& row);
 
+    struct SortedStripEntry {
+        size_t strip_index = 0;
+        TimecodeMs start_ms = 0;
+        TimecodeMs end_ms = 0;
+        TimecodeMs prefix_max_end_ms = 0;
+    };
+
+    struct SortedOverlapEntry {
+        size_t overlap_index = 0;
+        Ticks90k start_ticks = 0;
+        Ticks90k end_ticks = 0;
+        Ticks90k prefix_max_end_ticks = 0;
+    };
+
+    void ensureStripIndexBuilt() const;
+    void ensureOverlapIndexBuilt() const;
+
     SequenceRow metadata_;
     std::vector<TimelineStrip> strips_;
     std::vector<LowerThirdSpec> lower_thirds_;
@@ -544,6 +590,13 @@ private:
     Ticks90k mark_in_ticks_ = -1;
     Ticks90k mark_out_ticks_ = -1;
     std::vector<TimelineMarker> markers_;
+
+    // Lazily rebuilt sorted interval indexes for O(log N + K) active strip & overlap queries.
+    mutable std::vector<SortedStripEntry> sorted_strip_index_;
+    mutable bool strip_index_dirty_ = true;
+    mutable std::vector<SortedOverlapEntry> sorted_overlap_index_;
+    mutable bool overlap_index_dirty_ = true;
+    uint64_t mutation_revision_ = 1;
 };
 
 } // namespace replaylark::timeline

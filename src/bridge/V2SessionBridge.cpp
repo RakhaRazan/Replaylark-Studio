@@ -159,26 +159,39 @@ V2SessionBridge::V2SessionBridge(
         std::snprintf(date_buf, sizeof(date_buf), "%04d-%02d-%02d", tm_now.tm_year + 1900, tm_now.tm_mon + 1, tm_now.tm_mday);
         report_config_.match_date = date_buf;
     }
+
+    // Phase E5: Wire unified BackgroundJobManager throttled telemetry (~10 Hz)
+    job_manager_.setTelemetryCallback([this](const std::vector<core::JobSnapshot>& snaps) {
+        if (!host_cb_.post_event_json) return;
+        nlohmann::json arr = nlohmann::json::array();
+        for (const auto& s : snaps) {
+            arr.push_back(s.toJson());
+        }
+        host_cb_.post_event_json(RpcDispatcher::makePushEventJson("telemetry.jobs", {{"jobs", std::move(arr)}}));
+    });
 }
 
 V2SessionBridge::~V2SessionBridge() {
+    // Phase E5 guardrail: stop & join all background workers STRICTLY BEFORE closing ProjectDatabase!
+    job_manager_.shutdown();
+
     scan_cancel_flag_.store(true);
-    if (scan_thread_.joinable()) {
+    if (scan_thread_.joinable() && scan_thread_.get_id() != std::this_thread::get_id()) {
         scan_thread_.join();
     }
     track_cancel_.store(true);
-    if (track_thread_.joinable()) {
+    if (track_thread_.joinable() && track_thread_.get_id() != std::this_thread::get_id()) {
         track_thread_.join();
     }
     export_poll_stop_.store(true);
     export_queue_.cancelActiveJob();
-    if (export_poll_thread_.joinable()) {
+    if (export_poll_thread_.joinable() && export_poll_thread_.get_id() != std::this_thread::get_id()) {
         export_poll_thread_.join();
     }
-    if (board2d_export_thread_.joinable()) {
+    if (board2d_export_thread_.joinable() && board2d_export_thread_.get_id() != std::this_thread::get_id()) {
         board2d_export_thread_.join();
     }
-    if (report_export_thread_.joinable()) {
+    if (report_export_thread_.joinable() && report_export_thread_.get_id() != std::this_thread::get_id()) {
         report_export_thread_.join();
     }
     if (vo_recorder_.isRecording()) {
@@ -551,7 +564,11 @@ std::optional<std::filesystem::path> V2SessionBridge::showWin32SaveFileDialog(
     return result;
 }
 
-RpcResult V2SessionBridge::openProjectInternal(const std::filesystem::path& db_or_dir_path) {
+RpcResult V2SessionBridge::openProjectLocked(
+    const std::filesystem::path& db_or_dir_path,
+    std::filesystem::path& out_video_to_load
+) {
+    out_video_to_load.clear();
     std::filesystem::path project_dir = db_or_dir_path;
     if (project_dir.extension() == L".db") {
         project_dir = project_dir.parent_path();
@@ -597,8 +614,8 @@ RpcResult V2SessionBridge::openProjectInternal(const std::filesystem::path& db_o
     settings_mgr_.addRecentProject(summary.project_dir);
     (void)settings_mgr_.save(paths_.settingsPath());
 
-    if (host_cb_.load_video && !summary.media_path.empty()) {
-        host_cb_.load_video(std::filesystem::path(PortablePaths::utf8ToWide(summary.media_path)));
+    if (!summary.media_path.empty()) {
+        out_video_to_load = std::filesystem::path(PortablePaths::utf8ToWide(summary.media_path));
     }
 
     return RpcResult::success({
@@ -607,10 +624,12 @@ RpcResult V2SessionBridge::openProjectInternal(const std::filesystem::path& db_o
     });
 }
 
-RpcResult V2SessionBridge::createProjectInternal(
+RpcResult V2SessionBridge::createProjectLocked(
     const std::string& title,
-    const std::filesystem::path& video_path
+    const std::filesystem::path& video_path,
+    std::filesystem::path& out_video_to_load
 ) {
+    out_video_to_load.clear();
     const std::string clean_title = title.empty() ? "Untitled Match" : title;
     const std::filesystem::path boards_dir = paths_.assetsDir() / L"templates" / L"coding_boards";
 
@@ -627,7 +646,7 @@ RpcResult V2SessionBridge::createProjectInternal(
         if (!sess_res.ok()) {
             return RpcResult::failure("PROJECT_CREATE_FAILED", sess_res.error().message);
         }
-        return openProjectInternal(sess_res.value().project_dir);
+        return openProjectLocked(sess_res.value().project_dir, out_video_to_load);
     }
 
     const std::wstring safe_dir = PortablePaths::sanitizeNtfsFilename(PortablePaths::utf8ToWide(clean_title));
@@ -643,10 +662,11 @@ RpcResult V2SessionBridge::createProjectInternal(
     if (!create_res.ok()) {
         return RpcResult::failure("PROJECT_CREATE_FAILED", create_res.error().message);
     }
-    return openProjectInternal(proj_dir);
+    return openProjectLocked(proj_dir, out_video_to_load);
 }
 
-RpcResult V2SessionBridge::openDemo3DInternal() {
+RpcResult V2SessionBridge::openDemo3DLocked(std::filesystem::path& out_video_to_load) {
+    out_video_to_load.clear();
     const std::filesystem::path demo_dir = paths_.assetsDir() / L"demo";
     const std::filesystem::path demo_mp4 = demo_dir / L"replaylark_demo_pitch.mp4";
     const std::filesystem::path demo_preset = demo_dir / L"demo_preset.json";
@@ -737,9 +757,7 @@ RpcResult V2SessionBridge::openDemo3DInternal() {
     syncSequenceModelFromDbLocked();
     syncBoard2dFromDbLocked();
     syncReportForActiveProjectLocked();
-    if (host_cb_.load_video) {
-        host_cb_.load_video(demo_mp4);
-    }
+    out_video_to_load = demo_mp4;
     return RpcResult::success({
         {"activeProject", activeProjectToJson()},
         {"recentProjects", recentProjectsToJson()}
@@ -1146,21 +1164,37 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
     });
 
     dispatcher.registerMethod("project.create", [this](const nlohmann::json& params) {
-        std::lock_guard<std::mutex> lock(mutex_);
         const std::string title = params.value("title", std::string{"Untitled Match"});
         const std::string video_utf8 = params.value("videoPath", std::string{});
         const std::filesystem::path video_path =
             video_utf8.empty() ? std::filesystem::path{} : std::filesystem::path(PortablePaths::utf8ToWide(video_utf8));
-        return createProjectInternal(title, video_path);
+        std::filesystem::path video_to_load;
+        RpcResult res;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            res = createProjectLocked(title, video_path, video_to_load);
+        }
+        if (res.ok && !video_to_load.empty() && host_cb_.load_video) {
+            host_cb_.load_video(video_to_load);
+        }
+        return res;
     });
 
     dispatcher.registerMethod("project.open", [this](const nlohmann::json& params) {
-        std::lock_guard<std::mutex> lock(mutex_);
         const std::string path_utf8 = params.value("path", std::string{});
         if (path_utf8.empty()) {
             return RpcResult::failure("INVALID_PARAMS", "project.open requires 'path'");
         }
-        return openProjectInternal(std::filesystem::path(PortablePaths::utf8ToWide(path_utf8)));
+        std::filesystem::path video_to_load;
+        RpcResult res;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            res = openProjectLocked(std::filesystem::path(PortablePaths::utf8ToWide(path_utf8)), video_to_load);
+        }
+        if (res.ok && !video_to_load.empty() && host_cb_.load_video) {
+            host_cb_.load_video(video_to_load);
+        }
+        return res;
     });
 
     dispatcher.registerMethod("project.openDialog", [this](const nlohmann::json&) {
@@ -1174,17 +1208,32 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
         if (!picked.has_value()) {
             return RpcResult::success({{"canceled", true}});
         }
-        std::lock_guard<std::mutex> lock(mutex_);
-        RpcResult res = openProjectInternal(*picked);
+        std::filesystem::path video_to_load;
+        RpcResult res;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            res = openProjectLocked(*picked, video_to_load);
+        }
         if (res.ok) {
+            if (!video_to_load.empty() && host_cb_.load_video) {
+                host_cb_.load_video(video_to_load);
+            }
             res.payload["canceled"] = false;
         }
         return res;
     });
 
     dispatcher.registerMethod("project.openDemo3D", [this](const nlohmann::json&) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return openDemo3DInternal();
+        std::filesystem::path video_to_load;
+        RpcResult res;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            res = openDemo3DLocked(video_to_load);
+        }
+        if (res.ok && !video_to_load.empty() && host_cb_.load_video) {
+            host_cb_.load_video(video_to_load);
+        }
+        return res;
     });
 
     dispatcher.registerMethod("project.save", [this](const nlohmann::json&) {
@@ -1198,19 +1247,38 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
 
     dispatcher.registerMethod("project.close", [this](const nlohmann::json&) {
         scan_cancel_flag_.store(true);
-        if (scan_thread_.joinable()) {
+        if (scan_thread_.joinable() && scan_thread_.get_id() != std::this_thread::get_id()) {
             scan_thread_.join();
         }
         thumb_gen_.cancel();
         if (host_cb_.unload_video) {
             host_cb_.unload_video();
         }
-        std::lock_guard<std::mutex> lock(mutex_);
-        project_db_.close();
-        active_project_.reset();
-        active_media_id_.clear();
-        scan_result_ = MatchScanResult{};
-        thumb_url_cache_.clear();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            project_db_.close();
+            active_project_.reset();
+            active_media_id_.clear();
+            scan_result_ = MatchScanResult{};
+            thumb_url_cache_.clear();
+            sequence_model_.clearStrips();
+            sequence_model_.mutableOverlaps().clear();
+            sequence_model_.mutableMarkers().clear();
+            sequence_model_.mutableClipGroups().clear();
+            snap_index_.markDirty();
+            scene_graph_.clearObjects();
+            scene_undo_stack_.clear();
+            scene_redo_stack_.clear();
+            tracked_trajectories_.clear();
+            stab_motion_cache_.clear();
+            stab_trajectories_.clear();
+            board2d_docs_.clear();
+            report_storyboard_.clear();
+            clip_manager_.reset();
+            gizmo_active_.store(false);
+            gizmo_strip_id_.clear();
+        }
+        bumpRenderRevision();
         return RpcResult::success({{"closed", true}});
     });
 
@@ -1249,10 +1317,17 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
         };
 
         if (params.value("autoCreateProject", true)) {
-            std::lock_guard<std::mutex> lock(mutex_);
-            const std::string stem = PortablePaths::wideToUtf8(picked->stem().wstring());
-            const auto proj_res = createProjectInternal(stem, *picked);
+            std::filesystem::path video_to_load;
+            RpcResult proj_res;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                const std::string stem = PortablePaths::wideToUtf8(picked->stem().wstring());
+                proj_res = createProjectLocked(stem, *picked, video_to_load);
+            }
             if (proj_res.ok) {
+                if (!video_to_load.empty() && host_cb_.load_video) {
+                    host_cb_.load_video(video_to_load);
+                }
                 out["activeProject"] = proj_res.payload["activeProject"];
                 out["recentProjects"] = proj_res.payload["recentProjects"];
             }
@@ -1288,10 +1363,17 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
         };
 
         if (params.value("autoCreateProject", true)) {
-            std::lock_guard<std::mutex> lock(mutex_);
-            const std::string stem = PortablePaths::wideToUtf8(video_path.stem().wstring());
-            const auto proj_res = createProjectInternal(stem, video_path);
+            std::filesystem::path video_to_load;
+            RpcResult proj_res;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                const std::string stem = PortablePaths::wideToUtf8(video_path.stem().wstring());
+                proj_res = createProjectLocked(stem, video_path, video_to_load);
+            }
             if (proj_res.ok) {
+                if (!video_to_load.empty() && host_cb_.load_video) {
+                    host_cb_.load_video(video_to_load);
+                }
                 out["activeProject"] = proj_res.payload["activeProject"];
                 out["recentProjects"] = proj_res.payload["recentProjects"];
             }
@@ -1408,37 +1490,44 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
         const std::string new_path_utf8 = PortablePaths::wideToUtf8(picked->wstring());
         const std::string new_name = PortablePaths::wideToUtf8(picked->filename().wstring());
 
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (project_db_.isOpen()) {
-            const auto existing = project_db_.loadMediaAsset(asset_id);
-            MediaAssetRow row = (existing.ok() && existing.value().has_value())
-                ? *existing.value()
-                : MediaAssetRow{};
-            row.id = asset_id;
-            row.display_name = new_name;
-            row.relative_path = new_path_utf8;
-            if (probe_res.ok()) {
-                row.width = probe_res.value().width;
-                row.height = probe_res.value().height;
-                row.duration_ms = probe_res.value().duration_ms;
-                row.video_codec = probe_res.value().video_codec;
-                row.audio_codec = probe_res.value().audio_codec;
-                row.file_size_bytes = probe_res.value().file_size_bytes;
+        bool should_reload_video = false;
+        nlohmann::json seq_j;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (project_db_.isOpen()) {
+                const auto existing = project_db_.loadMediaAsset(asset_id);
+                MediaAssetRow row = (existing.ok() && existing.value().has_value())
+                    ? *existing.value()
+                    : MediaAssetRow{};
+                row.id = asset_id;
+                row.display_name = new_name;
+                row.relative_path = new_path_utf8;
+                if (probe_res.ok()) {
+                    row.width = probe_res.value().width;
+                    row.height = probe_res.value().height;
+                    row.duration_ms = probe_res.value().duration_ms;
+                    row.video_codec = probe_res.value().video_codec;
+                    row.audio_codec = probe_res.value().audio_codec;
+                    row.file_size_bytes = probe_res.value().file_size_bytes;
+                }
+                (void)project_db_.insertMediaAsset(row);
             }
-            (void)project_db_.insertMediaAsset(row);
+
+            if (active_project_.has_value() && (asset_id == active_media_id_ || asset_id == "media_primary")) {
+                active_project_->media_path = new_path_utf8;
+                active_project_->media_name = new_name;
+                if (probe_res.ok()) {
+                    active_project_->duration_ms = probe_res.value().duration_ms;
+                    active_project_->media_width = probe_res.value().width;
+                    active_project_->media_height = probe_res.value().height;
+                }
+                should_reload_video = true;
+            }
+            seq_j = timelineSequenceToJsonLocked();
         }
 
-        if (active_project_.has_value() && (asset_id == active_media_id_ || asset_id == "media_primary")) {
-            active_project_->media_path = new_path_utf8;
-            active_project_->media_name = new_name;
-            if (probe_res.ok()) {
-                active_project_->duration_ms = probe_res.value().duration_ms;
-                active_project_->media_width = probe_res.value().width;
-                active_project_->media_height = probe_res.value().height;
-            }
-            if (host_cb_.load_video) {
-                host_cb_.load_video(*picked);
-            }
+        if (should_reload_video && host_cb_.load_video) {
+            host_cb_.load_video(*picked);
         }
 
         return RpcResult::success({
@@ -1446,7 +1535,7 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
             {"assetId", asset_id},
             {"path", new_path_utf8},
             {"filename", new_name},
-            {"sequence", timelineSequenceToJsonLocked()}
+            {"sequence", std::move(seq_j)}
         });
     });
 
@@ -2086,7 +2175,7 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
             scan_stage_key_ = "auto_suggest.stage_audio";
         }
 
-        if (scan_thread_.joinable()) {
+        if (scan_thread_.joinable() && scan_thread_.get_id() != std::this_thread::get_id()) {
             scan_thread_.join();
         }
 
@@ -2484,10 +2573,15 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
             case telestration::GraphicObjectType::TextCallout: {
                 const float px = static_cast<float>(coords.value("x", 0.5) * vw);
                 const float py = static_cast<float>(coords.value("y", 0.5) * vh);
+                const std::string txt = coords.value("text", params.value("text", std::string{"Tactical Note"}));
+                const int fsz = style_in.value("font_size_px", 28);
+                const float scale = static_cast<float>(vh) / 720.0f;
+                const float est_w = std::max(120.0f * scale, static_cast<float>(txt.size()) * static_cast<float>(fsz) * 0.58f * scale + 36.0f * scale);
+                const float est_h = std::max(36.0f * scale, static_cast<float>(fsz) * 1.45f * scale + 18.0f * scale);
                 geom = {
                     {"position_px", {px, py}},
-                    {"box_size_px", {coords.value("w", 180.0), coords.value("h", 40.0)}},
-                    {"text", coords.value("text", params.value("text", std::string{"Note"}))}
+                    {"box_size_px", {coords.value("w", static_cast<double>(est_w)), coords.value("h", static_cast<double>(est_h))}},
+                    {"text", txt}
                 };
                 break;
             }
@@ -2566,8 +2660,18 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
             if (patch.contains("primary_color") || patch.contains("opacity") ||
                 patch.contains("dashed") || patch.contains("diameter_m") ||
                 patch.contains("stroke_width_m") || patch.contains("fill_color") ||
-                patch.contains("fill_enabled") || patch.contains("turf_keying")) {
+                patch.contains("fill_enabled") || patch.contains("turf_keying") ||
+                patch.contains("text_color") || patch.contains("text_bg_color") ||
+                patch.contains("text_bg_enabled") || patch.contains("text_bg_opacity") ||
+                patch.contains("text_border_enabled") || patch.contains("text_shadow") ||
+                patch.contains("font_size_px") || patch.contains("font_bold")) {
                 obj->applyStyleJson(patch);
+            }
+            if (patch.contains("rotation_deg") && patch["rotation_deg"].is_number()) {
+                float deg = patch["rotation_deg"].get<float>();
+                while (deg > 180.0f) deg -= 360.0f;
+                while (deg < -180.0f) deg += 360.0f;
+                obj->rotation_deg = deg;
             }
             if (patch.contains("is_visible") && patch["is_visible"].is_boolean()) {
                 obj->is_visible = patch["is_visible"].get<bool>();
@@ -2585,11 +2689,74 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
                 }
                 (void)obj->deserializeGeometry(merged);
             }
-            if (patch.contains("text") && patch["text"].is_string() &&
+            if ((patch.contains("text") && patch["text"].is_string() ||
+                 patch.contains("font_size_px")) &&
                 obj->object_type == telestration::GraphicObjectType::TextCallout) {
                 nlohmann::json g = obj->serializeGeometry();
-                g["text"] = patch["text"].get<std::string>();
+                if (patch.contains("text") && patch["text"].is_string()) {
+                    g["text"] = patch["text"].get<std::string>();
+                }
+                const std::string txt = g.value("text", std::string{});
+                const float scale = static_cast<float>(vh) / 720.0f;
+                size_t max_line_len = 1;
+                size_t cur_len = 0;
+                size_t line_count = 1;
+                for (char ch : txt) {
+                    if (ch == '\n') {
+                        max_line_len = std::max(max_line_len, cur_len);
+                        cur_len = 0;
+                        ++line_count;
+                    } else if (ch != '\r') {
+                        ++cur_len;
+                    }
+                }
+                max_line_len = std::max(max_line_len, cur_len);
+                const float fsz = static_cast<float>(obj->style.font_size_px);
+                const float est_w = std::max(96.0f * scale, static_cast<float>(max_line_len) * fsz * 0.58f * scale + 38.0f * scale);
+                const float est_h = std::max(36.0f * scale, static_cast<float>(line_count) * fsz * 1.35f * scale + 18.0f * scale);
+                g["box_size_px"] = {est_w, est_h};
                 (void)obj->deserializeGeometry(g);
+            }
+            if (patch.contains("scaleFactor") && patch["scaleFactor"].is_object()) {
+                const float sx = std::clamp(patch["scaleFactor"].value("sx", 1.0f), 0.15f, 8.0f);
+                const float sy = std::clamp(patch["scaleFactor"].value("sy", 1.0f), 0.15f, 8.0f);
+                const float s_avg = 0.5f * (sx + sy);
+                if (obj->object_type == telestration::GraphicObjectType::PlayerRing ||
+                    obj->object_type == telestration::GraphicObjectType::Spotlight) {
+                    obj->style.diameter_m = std::clamp(obj->style.diameter_m * s_avg, 0.4f, 16.0f);
+                } else if (obj->object_type == telestration::GraphicObjectType::TextCallout) {
+                    obj->style.font_size_px = std::clamp(static_cast<int>(std::lround(obj->style.font_size_px * s_avg)), 14, 96);
+                    nlohmann::json g = obj->serializeGeometry();
+                    if (g.contains("box_size_px") && g["box_size_px"].is_array() && g["box_size_px"].size() == 2) {
+                        g["box_size_px"] = {
+                            std::max(60.0f, g["box_size_px"][0].get<float>() * sx),
+                            std::max(28.0f, g["box_size_px"][1].get<float>() * sy)
+                        };
+                        (void)obj->deserializeGeometry(g);
+                    }
+                } else if (obj->object_type == telestration::GraphicObjectType::Magnifier) {
+                    auto* mag = static_cast<telestration::MagnifierObject*>(obj);
+                    mag->radius_norm = std::clamp(mag->radius_norm * s_avg, 0.04f, 0.28f);
+                    mag->clampProperties();
+                } else {
+                    const auto handles = obj->getControlHandles(ctx);
+                    if (handles.size() >= 2) {
+                        Vec2 centroid{0.0f, 0.0f};
+                        for (const auto& h : handles) {
+                            centroid.x += h.x;
+                            centroid.y += h.y;
+                        }
+                        centroid.x /= static_cast<float>(handles.size());
+                        centroid.y /= static_cast<float>(handles.size());
+                        for (int hi = 0; hi < static_cast<int>(handles.size()); ++hi) {
+                            const Vec2 nh{
+                                centroid.x + (handles[hi].x - centroid.x) * sx,
+                                centroid.y + (handles[hi].y - centroid.y) * sy
+                            };
+                            obj->setControlHandle(hi, nh, ctx);
+                        }
+                    }
+                }
             }
             if (obj->object_type == telestration::GraphicObjectType::Magnifier) {
                 auto* mag = static_cast<telestration::MagnifierObject*>(obj);
@@ -2958,7 +3125,7 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
             track_cancel_.store(false);
         }
 
-        if (track_thread_.joinable()) {
+        if (track_thread_.joinable() && track_thread_.get_id() != std::this_thread::get_id()) {
             track_thread_.join();
         }
 
@@ -3778,6 +3945,7 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
     // Phase E3: Declarative EffectStack, Keyframe Curves & Audio Fades RPCs
     // -----------------------------------------------------------------------
     auto emitTimelineChanged = [this](const nlohmann::json& seq_j) {
+        bumpRenderRevision();
         if (host_cb_.post_event_json) {
             host_cb_.post_event_json(RpcDispatcher::makePushEventJson("timeline.changed", seq_j));
         }
@@ -3790,7 +3958,7 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
     });
 
     dispatcher.registerMethod("effects.addToStrip", [this, emitTimelineChanged](const nlohmann::json& params) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
         const std::string strip_id = params.value("stripId", std::string{});
         const std::string effect_id = params.value("effectId", std::string{});
         if (strip_id.empty() || effect_id.empty()) {
@@ -3833,12 +4001,13 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
             return RpcResult::failure("COMMIT_FAILED", commit.error().message);
         }
         const nlohmann::json seq_j = timelineSequenceToJsonLocked();
+        lock.unlock();
         emitTimelineChanged(seq_j);
         return RpcResult::success({{"instanceId", new_instance_id}, {"sequence", seq_j}});
     });
 
     dispatcher.registerMethod("effects.removeFromStrip", [this, emitTimelineChanged](const nlohmann::json& params) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
         const std::string strip_id = params.value("stripId", std::string{});
         const std::string instance_id = params.value("instanceId", std::string{});
         if (strip_id.empty() || instance_id.empty()) {
@@ -3876,12 +4045,13 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
             return RpcResult::failure("COMMIT_FAILED", commit.error().message);
         }
         const nlohmann::json seq_j = timelineSequenceToJsonLocked();
+        lock.unlock();
         emitTimelineChanged(seq_j);
         return RpcResult::success({{"sequence", seq_j}});
     });
 
     dispatcher.registerMethod("effects.reorder", [this, emitTimelineChanged](const nlohmann::json& params) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
         const std::string strip_id = params.value("stripId", std::string{});
         if (strip_id.empty() || !params.contains("orderedInstanceIds") || !params["orderedInstanceIds"].is_array()) {
             return RpcResult::failure("INVALID_PARAMS", "effects.reorder requires 'stripId' and 'orderedInstanceIds'");
@@ -3918,12 +4088,13 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
             return RpcResult::failure("COMMIT_FAILED", commit.error().message);
         }
         const nlohmann::json seq_j = timelineSequenceToJsonLocked();
+        lock.unlock();
         emitTimelineChanged(seq_j);
         return RpcResult::success({{"sequence", seq_j}});
     });
 
     dispatcher.registerMethod("effects.setEnabled", [this, emitTimelineChanged](const nlohmann::json& params) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
         const std::string strip_id = params.value("stripId", std::string{});
         const std::string instance_id = params.value("instanceId", std::string{});
         const bool enabled = params.value("enabled", true);
@@ -3962,12 +4133,13 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
             return RpcResult::failure("COMMIT_FAILED", commit.error().message);
         }
         const nlohmann::json seq_j = timelineSequenceToJsonLocked();
+        lock.unlock();
         emitTimelineChanged(seq_j);
         return RpcResult::success({{"sequence", seq_j}});
     });
 
     dispatcher.registerMethod("effects.resetInstance", [this, emitTimelineChanged](const nlohmann::json& params) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
         const std::string strip_id = params.value("stripId", std::string{});
         const std::string instance_id = params.value("instanceId", std::string{});
         if (strip_id.empty() || instance_id.empty()) {
@@ -4005,12 +4177,13 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
             return RpcResult::failure("COMMIT_FAILED", commit.error().message);
         }
         const nlohmann::json seq_j = timelineSequenceToJsonLocked();
+        lock.unlock();
         emitTimelineChanged(seq_j);
         return RpcResult::success({{"sequence", seq_j}});
     });
 
     dispatcher.registerMethod("effects.setParam", [this, emitTimelineChanged](const nlohmann::json& params) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
         const std::string strip_id = params.value("stripId", std::string{});
         const std::string instance_id = params.value("instanceId", std::string{});
         const std::string param_id = params.value("paramId", std::string{});
@@ -4061,12 +4234,13 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
             return RpcResult::failure("COMMIT_FAILED", commit.error().message);
         }
         const nlohmann::json seq_j = timelineSequenceToJsonLocked();
+        lock.unlock();
         emitTimelineChanged(seq_j);
         return RpcResult::success({{"sequence", seq_j}});
     });
 
     dispatcher.registerMethod("effects.upsertKeyframe", [this, emitTimelineChanged](const nlohmann::json& params) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
         const std::string strip_id = params.value("stripId", std::string{});
         const std::string instance_id = params.value("instanceId", std::string{});
         const std::string param_id = params.value("paramId", std::string{});
@@ -4118,12 +4292,13 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
             return RpcResult::failure("COMMIT_FAILED", commit.error().message);
         }
         const nlohmann::json seq_j = timelineSequenceToJsonLocked();
+        lock.unlock();
         emitTimelineChanged(seq_j);
         return RpcResult::success({{"sequence", seq_j}});
     });
 
     dispatcher.registerMethod("effects.deleteKeyframe", [this, emitTimelineChanged](const nlohmann::json& params) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
         const std::string strip_id = params.value("stripId", std::string{});
         const std::string instance_id = params.value("instanceId", std::string{});
         const std::string param_id = params.value("paramId", std::string{});
@@ -4171,6 +4346,7 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
             return RpcResult::failure("COMMIT_FAILED", commit.error().message);
         }
         const nlohmann::json seq_j = timelineSequenceToJsonLocked();
+        lock.unlock();
         emitTimelineChanged(seq_j);
         return RpcResult::success({{"sequence", seq_j}});
     });
@@ -4264,7 +4440,7 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
     });
 
     dispatcher.registerMethod("transform.setParams", [this, emitTimelineChanged, resolveTargetVideoStripLocked, buildTransformCornersJson](const nlohmann::json& params) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
         const int64_t time_ms = params.value("timeMs", host_cb_.get_playhead_ms ? host_cb_.get_playhead_ms() : int64_t{0});
         const std::string req_id = params.value("stripId", std::string{});
         const bool auto_kf = params.value("autoKeyframe", gizmo_auto_keyframe_);
@@ -4367,31 +4543,39 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
         }
 
         const nlohmann::json seq_j = timelineSequenceToJsonLocked();
-        emitTimelineChanged(seq_j);
         nlohmann::json res = buildTransformCornersJson(strip_id, updated_tp, true, vw, vh);
         res["sequence"] = seq_j;
+        lock.unlock();
+        emitTimelineChanged(seq_j);
         return RpcResult::success(std::move(res));
     });
 
     dispatcher.registerMethod("transform.setGizmoActive", [this](const nlohmann::json& params) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::string strip_id_out;
+        bool auto_kf_out = false;
         const bool active = params.value("active", false);
-        gizmo_active_.store(active);
-        if (params.contains("stripId") && params["stripId"].is_string()) {
-            gizmo_strip_id_ = params["stripId"].get<std::string>();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            gizmo_active_.store(active);
+            if (params.contains("stripId") && params["stripId"].is_string()) {
+                gizmo_strip_id_ = params["stripId"].get<std::string>();
+            }
+            if (params.contains("autoKeyframe") && params["autoKeyframe"].is_boolean()) {
+                gizmo_auto_keyframe_ = params["autoKeyframe"].get<bool>();
+            }
+            strip_id_out = gizmo_strip_id_;
+            auto_kf_out = gizmo_auto_keyframe_;
         }
-        if (params.contains("autoKeyframe") && params["autoKeyframe"].is_boolean()) {
-            gizmo_auto_keyframe_ = params["autoKeyframe"].get<bool>();
-        }
+        bumpRenderRevision();
         return RpcResult::success({
             {"active", active},
-            {"stripId", gizmo_strip_id_},
-            {"autoKeyframe", gizmo_auto_keyframe_}
+            {"stripId", strip_id_out},
+            {"autoKeyframe", auto_kf_out}
         });
     });
 
     dispatcher.registerMethod("transition.setType", [this, emitTimelineChanged](const nlohmann::json& params) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
         const std::string overlap_id = params.value("overlapId", std::string{});
         const std::string type = params.value("type", params.value("transitionType", std::string{"dissolve"}));
         if (overlap_id.empty()) {
@@ -4444,12 +4628,232 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
             return RpcResult::failure("COMMIT_FAILED", commit.error().message);
         }
         const nlohmann::json seq_j = timelineSequenceToJsonLocked();
+        lock.unlock();
         emitTimelineChanged(seq_j);
         return RpcResult::success({{"sequence", seq_j}});
     });
 
-    dispatcher.registerMethod("timeline.setAudioFade", [this, emitTimelineChanged](const nlohmann::json& params) {
+    // -----------------------------------------------------------------------
+    // Phase E5: Unified BackgroundJobManager & 2-Pass Sideline Stabilization RPCs
+    // -----------------------------------------------------------------------
+    dispatcher.registerMethod("jobs.list", [this](const nlohmann::json&) {
+        nlohmann::json arr = nlohmann::json::array();
+        for (const auto& s : job_manager_.listSnapshots()) {
+            arr.push_back(s.toJson());
+        }
+        return RpcResult::success({{"jobs", std::move(arr)}});
+    });
+
+    dispatcher.registerMethod("jobs.pause", [this](const nlohmann::json& params) {
+        const std::string job_id = params.value("jobId", std::string{});
+        if (job_id.empty()) return RpcResult::failure("INVALID_PARAMS", "jobs.pause requires 'jobId'");
+        return RpcResult::success({{"paused", job_manager_.pause(job_id)}});
+    });
+
+    dispatcher.registerMethod("jobs.resume", [this](const nlohmann::json& params) {
+        const std::string job_id = params.value("jobId", std::string{});
+        if (job_id.empty()) return RpcResult::failure("INVALID_PARAMS", "jobs.resume requires 'jobId'");
+        return RpcResult::success({{"resumed", job_manager_.resume(job_id)}});
+    });
+
+    dispatcher.registerMethod("jobs.cancel", [this](const nlohmann::json& params) {
+        const std::string job_id = params.value("jobId", std::string{});
+        if (job_id.empty()) return RpcResult::failure("INVALID_PARAMS", "jobs.cancel requires 'jobId'");
+        return RpcResult::success({{"cancelled", job_manager_.cancel(job_id)}});
+    });
+
+    dispatcher.registerMethod("jobs.dismiss", [this](const nlohmann::json& params) {
+        const std::string job_id = params.value("jobId", std::string{});
+        if (job_id.empty()) return RpcResult::failure("INVALID_PARAMS", "jobs.dismiss requires 'jobId'");
+        return RpcResult::success({{"dismissed", job_manager_.dismiss(job_id)}});
+    });
+
+    auto loadOrHydrateStabLocked = [this](const std::string& strip_id, int vw, int vh) {
+        if (stab_motion_cache_.find(strip_id) != stab_motion_cache_.end()) {
+            return;
+        }
+        if (!project_db_.isOpen()) return;
+        const auto rows_res = project_db_.loadStabilizationMotion(strip_id);
+        if (!rows_res.ok() || rows_res.value().empty()) return;
+
+        std::vector<vision::StabFrameMotion> motion;
+        motion.reserve(rows_res.value().size());
+        for (const auto& r : rows_res.value()) {
+            motion.push_back(vision::StabFrameMotion{
+                r.frame_index, r.pts_ms, r.dx, r.dy, r.da, r.log_ds, r.inliers, r.confidence
+            });
+        }
+        vision::StabilizationSettings cfg;
+        cfg.enabled = true;
+        const auto set_res = project_db_.loadStabilizationSettings(strip_id);
+        if (set_res.ok() && set_res.value().has_value()) {
+            const auto parsed = nlohmann::json::parse(*set_res.value(), nullptr, false);
+            if (parsed.is_object()) {
+                cfg = vision::StabilizationSettings::fromJson(parsed);
+            }
+        }
+        stab_trajectories_[strip_id] = vision::VideoStabilizer::computeTrajectory(motion, cfg, vw, vh);
+        stab_motion_cache_[strip_id] = std::move(motion);
+    };
+
+    dispatcher.registerMethod("stabilize.getStatus", [this, loadOrHydrateStabLocked](const nlohmann::json& params) {
         std::lock_guard<std::mutex> lock(mutex_);
+        const std::string strip_id = params.value("stripId", std::string{});
+        if (strip_id.empty()) {
+            return RpcResult::failure("INVALID_PARAMS", "stabilize.getStatus requires 'stripId'");
+        }
+        int vw = 1280, vh = 720;
+        activeVideoDimensionsLocked(vw, vh);
+        loadOrHydrateStabLocked(strip_id, vw, vh);
+
+        const auto mit = stab_motion_cache_.find(strip_id);
+        const auto tit = stab_trajectories_.find(strip_id);
+        const bool analyzed = (mit != stab_motion_cache_.end() && !mit->second.empty());
+        vision::StabilizationSettings cfg;
+        double avg_conf = 0.0;
+        double pass2_ms = 0.0;
+        if (tit != stab_trajectories_.end()) {
+            cfg = tit->second.settings;
+            avg_conf = tit->second.avg_confidence;
+            pass2_ms = tit->second.pass2_elapsed_ms;
+        }
+        return RpcResult::success({
+            {"stripId", strip_id},
+            {"analyzed", analyzed},
+            {"frameCount", analyzed ? mit->second.size() : size_t{0}},
+            {"avgConfidence", avg_conf},
+            {"pass2Ms", pass2_ms},
+            {"settings", cfg.toJson()}
+        });
+    });
+
+    dispatcher.registerMethod("stabilize.analyze", [this](const nlohmann::json& params) {
+        std::string strip_id = params.value("stripId", std::string{});
+        std::filesystem::path media_path;
+        int64_t src_in_ms = 0;
+        int64_t src_out_ms = -1;
+        int vw = 1280, vh = 720;
+        std::string strip_label = "Clip";
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            activeVideoDimensionsLocked(vw, vh);
+            const timeline::TimelineStrip* st = strip_id.empty() ? nullptr : sequence_model_.findStripById(strip_id);
+            if (!st) {
+                for (const auto& s : sequence_model_.strips()) {
+                    if (s.track_index == timeline::kTrackVideo) {
+                        st = &s;
+                        strip_id = s.id;
+                        break;
+                    }
+                }
+            }
+            if (!st) {
+                return RpcResult::failure("NOT_FOUND", "No video strip found to stabilize");
+            }
+            src_in_ms = st->source_in_ms;
+            src_out_ms = st->source_out_ms;
+            strip_label = st->id;
+            if (active_project_.has_value() && !active_project_->media_path.empty()) {
+                media_path = std::filesystem::path(PortablePaths::utf8ToWide(active_project_->media_path));
+            }
+        }
+        if (media_path.empty()) {
+            return RpcResult::failure("NOT_FOUND", "No active video media path for stabilization");
+        }
+
+        const std::string job_id = job_manager_.enqueue(
+            "stabilize",
+            "Sideline Stabilize: " + strip_label,
+            core::JobPriority::Analysis,
+            [this, strip_id, media_path, src_in_ms, src_out_ms, vw, vh](core::JobContext& ctx) -> bool {
+                auto res = vision::VideoStabilizer::analyzeVideoFile(media_path, src_in_ms, src_out_ms, &ctx);
+                if (!res.ok()) {
+                    ctx.setError(res.error().message);
+                    return false;
+                }
+                if (ctx.isCancelled()) {
+                    return false;
+                }
+
+                vision::StabilizationSettings cfg;
+                cfg.enabled = true;
+                auto traj = vision::VideoStabilizer::computeTrajectory(res.value(), cfg, vw, vh);
+
+                std::vector<ProjectDatabase::StabilizationMotionRow> db_rows;
+                db_rows.reserve(res.value().size());
+                for (const auto& r : res.value()) {
+                    db_rows.push_back(ProjectDatabase::StabilizationMotionRow{
+                        r.frame_index, r.pts_ms, r.dx, r.dy, r.da, r.log_ds, r.inliers, r.confidence
+                    });
+                }
+
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    if (project_db_.isOpen()) {
+                        (void)project_db_.saveStabilizationMotion(strip_id, db_rows);
+                        (void)project_db_.saveStabilizationSettings(strip_id, cfg.toJson().dump());
+                    }
+                    stab_motion_cache_[strip_id] = std::move(res.value());
+                    stab_trajectories_[strip_id] = std::move(traj);
+                }
+                return true;
+            },
+            strip_id
+        );
+
+        return RpcResult::success({{"jobId", job_id}, {"stripId", strip_id}});
+    });
+
+    dispatcher.registerMethod("stabilize.setParams", [this, loadOrHydrateStabLocked](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string strip_id = params.value("stripId", std::string{});
+        if (strip_id.empty()) {
+            return RpcResult::failure("INVALID_PARAMS", "stabilize.setParams requires 'stripId'");
+        }
+        int vw = 1280, vh = 720;
+        activeVideoDimensionsLocked(vw, vh);
+        loadOrHydrateStabLocked(strip_id, vw, vh);
+
+        const auto mit = stab_motion_cache_.find(strip_id);
+        if (mit == stab_motion_cache_.end() || mit->second.empty()) {
+            return RpcResult::failure("NOT_ANALYZED", "Run stabilize.analyze before adjusting stabilization parameters");
+        }
+
+        vision::StabilizationSettings cfg = vision::StabilizationSettings::fromJson(params);
+        auto traj = vision::VideoStabilizer::computeTrajectory(mit->second, cfg, vw, vh);
+        if (project_db_.isOpen()) {
+            (void)project_db_.saveStabilizationSettings(strip_id, cfg.toJson().dump());
+        }
+        const double pass2_ms = traj.pass2_elapsed_ms;
+        const double avg_conf = traj.avg_confidence;
+        stab_trajectories_[strip_id] = std::move(traj);
+
+        return RpcResult::success({
+            {"stripId", strip_id},
+            {"analyzed", true},
+            {"frameCount", mit->second.size()},
+            {"avgConfidence", avg_conf},
+            {"pass2Ms", pass2_ms},
+            {"settings", cfg.toJson()}
+        });
+    });
+
+    dispatcher.registerMethod("stabilize.clear", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string strip_id = params.value("stripId", std::string{});
+        if (strip_id.empty()) {
+            return RpcResult::failure("INVALID_PARAMS", "stabilize.clear requires 'stripId'");
+        }
+        stab_motion_cache_.erase(strip_id);
+        stab_trajectories_.erase(strip_id);
+        if (project_db_.isOpen()) {
+            (void)project_db_.deleteStabilizationData(strip_id);
+        }
+        return RpcResult::success({{"cleared", true}, {"stripId", strip_id}});
+    });
+
+    dispatcher.registerMethod("timeline.setAudioFade", [this, emitTimelineChanged](const nlohmann::json& params) {
+        std::unique_lock<std::mutex> lock(mutex_);
         const std::string strip_id = params.value("stripId", std::string{});
         if (strip_id.empty()) {
             return RpcResult::failure("INVALID_PARAMS", "timeline.setAudioFade requires 'stripId'");
@@ -4501,6 +4905,7 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
             return RpcResult::failure("COMMIT_FAILED", commit.error().message);
         }
         const nlohmann::json seq_j = timelineSequenceToJsonLocked();
+        lock.unlock();
         emitTimelineChanged(seq_j);
         return RpcResult::success({{"sequence", seq_j}});
     });
@@ -4586,9 +4991,9 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
         }
         const TimecodeMs playhead_ms = host_cb_.get_playhead_ms ? host_cb_.get_playhead_ms() : 0;
 
-        timeline::TimelineSnapIndex idx;
-        idx.build(sequence_model_, excluded, timeline::msToTicks90k(playhead_ms));
-        const auto snap = idx.computeMagneticSnap(
+        // Lazy rebuild ONLY when timeline mutated or playhead/excluded set changed (O(M log N) query).
+        snap_index_.ensureBuilt(sequence_model_, excluded, timeline::msToTicks90k(playhead_ms));
+        const auto snap = snap_index_.computeMagneticSnap(
             moving_edges,
             timeline::msToTicks90k(raw_delta_ms),
             px_per_ms,
@@ -4915,10 +5320,10 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
         });
     });
 
-    dispatcher.registerMethod("export.startVideo", [this](const nlohmann::json& params) {
+    auto handleStartExport = [this](const nlohmann::json& params) -> RpcResult {
         const std::string out_utf8 = params.value("outputPath", std::string{});
         if (out_utf8.empty()) {
-            return RpcResult::failure("INVALID_PARAMS", "export.startVideo requires 'outputPath'");
+            return RpcResult::failure("INVALID_PARAMS", "export.start requires 'outputPath'");
         }
 
         render::ExportJobRequest req;
@@ -4932,11 +5337,21 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
 
             int vw = 1280, vh = 720;
             activeVideoDimensionsLocked(vw, vh);
+            const std::string preset = params.value("preset", std::string{});
             const std::string res_opt = params.value("resolution", std::string{"source"});
-            if (res_opt == "1080p") {
-                vw = 1920; vh = 1080;
-            } else if (res_opt == "720p") {
+            if (preset == "whatsapp_720p" || res_opt == "720p") {
                 vw = 1280; vh = 720;
+                req.encoder_config.video_bitrate_bps = 4000000;
+            } else if (preset == "match_1080p" || res_opt == "1080p") {
+                vw = 1920; vh = 1080;
+                req.encoder_config.video_bitrate_bps = 12000000;
+            } else if (preset == "broadcast_4k" || res_opt == "4k") {
+                vw = 3840; vh = 2160;
+                req.encoder_config.video_bitrate_bps = 28000000;
+            }
+            if (params.contains("videoBitrateKbps") && params["videoBitrateKbps"].is_number()) {
+                req.encoder_config.video_bitrate_bps =
+                    static_cast<int64_t>(std::clamp(params["videoBitrateKbps"].get<int>(), 1000, 60000)) * 1000;
             }
 
             req.encoder_config.width = vw;
@@ -4955,6 +5370,7 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
             req.render_ctx.assets_dir = paths_.assetsDir();
             req.render_ctx.hw_caps = hw_caps_;
             req.render_ctx.pitch_model = &pitch_model_;
+            req.render_ctx.stab_trajectories = stab_trajectories_;
             if (active_project_.has_value()) {
                 req.render_ctx.project_dir = std::filesystem::path(PortablePaths::utf8ToWide(active_project_->project_dir));
                 if (!active_media_id_.empty() && !active_project_->media_path.empty()) {
@@ -4968,50 +5384,64 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
             }
         }
 
-        const std::string job_id = export_queue_.enqueueJob(std::move(req));
-
-        export_poll_stop_.store(true);
-        if (export_poll_thread_.joinable()) {
-            export_poll_thread_.join();
-        }
-        export_poll_stop_.store(false);
-        export_poll_thread_ = std::jthread([this, job_id, out_utf8]() {
-            while (!export_poll_stop_.load()) {
-                const auto prog = export_queue_.latestProgress();
-                if (prog.job_id == job_id) {
-                    if (host_cb_.post_event_json) {
-                        host_cb_.post_event_json(RpcDispatcher::makePushEventJson("export.progress", {
-                            {"jobId", job_id},
-                            {"progress", prog.progress},
-                            {"currentFrame", prog.current_frame},
-                            {"totalFrames", prog.total_frames},
-                            {"elapsedMs", prog.elapsed_ms},
-                            {"etaMs", prog.eta_ms},
-                            {"activeEncoder", prog.active_encoder}
-                        }));
+        const std::string out_name = PortablePaths::wideToUtf8(req.output_path.filename().wstring());
+        const std::string bg_job_id = job_manager_.enqueue(
+            "export",
+            "Export: " + (out_name.empty() ? std::string("Video") : out_name),
+            core::JobPriority::Export,
+            [this, req = std::move(req), out_utf8](core::JobContext& ctx) mutable -> bool {
+                const std::string eq_id = export_queue_.enqueueJob(std::move(req));
+                while (true) {
+                    if (ctx.isCancelled()) {
+                        export_queue_.cancelActiveJob();
+                        return false;
                     }
-                    if (prog.status == render::ExportJobStatus::Completed ||
-                        prog.status == render::ExportJobStatus::Cancelled ||
-                        prog.status == render::ExportJobStatus::Failed) {
+                    const auto prog = export_queue_.latestProgress();
+                    if (prog.job_id == eq_id) {
+                        const double eta_sec = (prog.eta_ms >= 0) ? (static_cast<double>(prog.eta_ms) / 1000.0) : -1.0;
+                        ctx.reportProgress(prog.progress, 0.0, eta_sec);
                         if (host_cb_.post_event_json) {
-                            host_cb_.post_event_json(RpcDispatcher::makePushEventJson("export.complete", {
-                                {"jobId", job_id},
-                                {"ok", prog.status == render::ExportJobStatus::Completed},
-                                {"cancelled", prog.status == render::ExportJobStatus::Cancelled},
-                                {"error", prog.error_message},
-                                {"outputPath", out_utf8},
+                            host_cb_.post_event_json(RpcDispatcher::makePushEventJson("export.progress", {
+                                {"jobId", ctx.jobId()},
+                                {"progress", prog.progress},
+                                {"currentFrame", prog.current_frame},
+                                {"totalFrames", prog.total_frames},
+                                {"elapsedMs", prog.elapsed_ms},
+                                {"etaMs", prog.eta_ms},
                                 {"activeEncoder", prog.active_encoder}
                             }));
                         }
-                        break;
+                        if (prog.status == render::ExportJobStatus::Completed ||
+                            prog.status == render::ExportJobStatus::Cancelled ||
+                            prog.status == render::ExportJobStatus::Failed) {
+                            if (prog.status == render::ExportJobStatus::Failed) {
+                                ctx.setError(prog.error_message);
+                            }
+                            if (host_cb_.post_event_json) {
+                                host_cb_.post_event_json(RpcDispatcher::makePushEventJson("export.complete", {
+                                    {"jobId", ctx.jobId()},
+                                    {"ok", prog.status == render::ExportJobStatus::Completed},
+                                    {"cancelled", prog.status == render::ExportJobStatus::Cancelled},
+                                    {"error", prog.error_message},
+                                    {"outputPath", out_utf8},
+                                    {"activeEncoder", prog.active_encoder}
+                                }));
+                            }
+                            return prog.status == render::ExportJobStatus::Completed;
+                        }
                     }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(80));
                 }
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            }
-        });
+            },
+            "",
+            out_utf8
+        );
 
-        return RpcResult::success({{"started", true}, {"jobId", job_id}});
-    });
+        return RpcResult::success({{"started", true}, {"jobId", bg_job_id}});
+    };
+
+    dispatcher.registerMethod("export.startVideo", handleStartExport);
+    dispatcher.registerMethod("export.start", handleStartExport);
 
     dispatcher.registerMethod("export.cancelVideo", [this](const nlohmann::json&) {
         export_queue_.cancelActiveJob();
@@ -5735,72 +6165,79 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
     });
 
     dispatcher.registerMethod("board2d.insertIntoTimeline", [this](const nlohmann::json& params) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        board2d::BoardDocument::ensureValidDocumentList(
-            board2d_docs_,
-            board2d_active_doc_idx_,
-            board2d_active_step_idx_
-        );
-        const auto& doc = board2d_docs_[board2d_active_doc_idx_];
-        persistActiveBoard2dLocked();
-
-        // Render sanity preview frame via BoardExporter to verify board renderability
-        std::vector<uint8_t> preview_rgba;
-        const auto render_check = board2d::BoardExporter::renderFrameToRgba(
-            doc, 0, 320, 180, preview_rgba, false
-        );
-        if (!render_check.ok()) {
-            return RpcResult::failure("BOARD_RENDER_FAILED", render_check.error().message);
-        }
-
         const TimecodeMs insert_ms = host_cb_.get_playhead_ms ? std::max<TimecodeMs>(0, host_cb_.get_playhead_ms()) : 0;
-        TimecodeMs duration_ms = std::max<TimecodeMs>(
-            board2d::BoardDocument::kMinStepDurationMs,
-            doc.totalDurationMs()
-        );
-        if (params.contains("durationSec") && params["durationSec"].is_number()) {
-            const double sec = std::clamp(params["durationSec"].get<double>(), 0.5, 120.0);
-            duration_ms = static_cast<TimecodeMs>(std::llround(sec * 1000.0));
-        }
+        nlohmann::json seq_j;
+        nlohmann::json res_payload;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            board2d::BoardDocument::ensureValidDocumentList(
+                board2d_docs_,
+                board2d_active_doc_idx_,
+                board2d_active_step_idx_
+            );
+            const auto& doc = board2d_docs_[board2d_active_doc_idx_];
+            persistActiveBoard2dLocked();
 
-        timeline::TimelineStrip strip;
-        strip.id = sequence_model_.generateUniqueStripId("board2d");
-        strip.sequence_id = sequence_model_.metadata().id.empty() ? "seq_main" : sequence_model_.metadata().id;
-        strip.type = timeline::StripType::Board2d;
-        strip.track_index = 2; // Track 2: Matte / Board2D
-        strip.timeline_start_ms = insert_ms;
-        strip.timeline_duration_ms = duration_ms;
-        strip.source_in_ms = 0;
-        strip.source_out_ms = duration_ms;
-        strip.media_duration_ms = duration_ms;
-        strip.board2d_id = doc.id;
-        strip.display_label = doc.name;
-        strip.tag_color_hex = doc.home_color_hex.empty() ? "#2F6BFF" : doc.home_color_hex;
-        strip.payload_json = nlohmann::json{
-            {"board2d_doc_id", doc.id},
-            {"board2d_name", doc.name}
-        }.dump();
+            // Render sanity preview frame via BoardExporter to verify board renderability
+            std::vector<uint8_t> preview_rgba;
+            const auto render_check = board2d::BoardExporter::renderFrameToRgba(
+                doc, 0, 320, 180, preview_rgba, false
+            );
+            if (!render_check.ok()) {
+                return RpcResult::failure("BOARD_RENDER_FAILED", render_check.error().message);
+            }
 
-        const auto ins_res = timeline_ops_->insertStrip(std::move(strip), "Insert 2D Board into Timeline");
-        if (!ins_res.ok()) {
-            return RpcResult::failure("TIMELINE_INSERT_FAILED", ins_res.error().message);
+            TimecodeMs duration_ms = std::max<TimecodeMs>(
+                board2d::BoardDocument::kMinStepDurationMs,
+                doc.totalDurationMs()
+            );
+            if (params.contains("durationSec") && params["durationSec"].is_number()) {
+                const double sec = std::clamp(params["durationSec"].get<double>(), 0.5, 120.0);
+                duration_ms = static_cast<TimecodeMs>(std::llround(sec * 1000.0));
+            }
+
+            timeline::TimelineStrip strip;
+            strip.id = sequence_model_.generateUniqueStripId("board2d");
+            strip.sequence_id = sequence_model_.metadata().id.empty() ? "seq_main" : sequence_model_.metadata().id;
+            strip.type = timeline::StripType::Board2d;
+            strip.track_index = 2; // Track 2: Matte / Board2D
+            strip.timeline_start_ms = insert_ms;
+            strip.timeline_duration_ms = duration_ms;
+            strip.source_in_ms = 0;
+            strip.source_out_ms = duration_ms;
+            strip.media_duration_ms = duration_ms;
+            strip.board2d_id = doc.id;
+            strip.display_label = doc.name;
+            strip.tag_color_hex = doc.home_color_hex.empty() ? "#2F6BFF" : doc.home_color_hex;
+            strip.payload_json = nlohmann::json{
+                {"board2d_doc_id", doc.id},
+                {"board2d_name", doc.name}
+            }.dump();
+
+            const auto ins_res = timeline_ops_->insertStrip(std::move(strip), "Insert 2D Board into Timeline");
+            if (!ins_res.ok()) {
+                return RpcResult::failure("TIMELINE_INSERT_FAILED", ins_res.error().message);
+            }
+
+            seq_j = timelineSequenceToJsonLocked();
+            res_payload = {
+                {"ok", true},
+                {"stripId", ins_res.value()},
+                {"trackIndex", 2},
+                {"startMs", insert_ms},
+                {"durationMs", duration_ms},
+                {"boardId", doc.id},
+                {"boardTitle", doc.name}
+            };
         }
 
         if (host_cb_.post_event_json) {
             host_cb_.post_event_json(
-                RpcDispatcher::makePushEventJson("timeline.changed", timelineSequenceToJsonLocked())
+                RpcDispatcher::makePushEventJson("timeline.changed", seq_j)
             );
         }
 
-        return RpcResult::success({
-            {"ok", true},
-            {"stripId", ins_res.value()},
-            {"trackIndex", 2},
-            {"startMs", insert_ms},
-            {"durationMs", duration_ms},
-            {"boardId", doc.id},
-            {"boardTitle", doc.name}
-        });
+        return RpcResult::success(std::move(res_payload));
     });
 
     dispatcher.registerMethod("board2d.exportMp4Dialog", [this](const nlohmann::json&) {
@@ -5845,7 +6282,7 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
             pref_enc = settings_mgr_.settings().encode_backend;
         }
 
-        if (board2d_export_thread_.joinable()) {
+        if (board2d_export_thread_.joinable() && board2d_export_thread_.get_id() != std::this_thread::get_id()) {
             board2d_export_thread_.join();
         }
         const std::filesystem::path out_path = *picked;
@@ -5930,7 +6367,7 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
             step_idx = board2d_active_step_idx_;
         }
 
-        if (board2d_export_thread_.joinable()) {
+        if (board2d_export_thread_.joinable() && board2d_export_thread_.get_id() != std::this_thread::get_id()) {
             board2d_export_thread_.join();
         }
         const std::filesystem::path out_path = *picked;
@@ -6445,7 +6882,7 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
             return decodeFrameToRgba(active_media_path, hw_copy, item.timeline_ms, w, h, out_rgba);
         };
 
-        if (report_export_thread_.joinable()) {
+        if (report_export_thread_.joinable() && report_export_thread_.get_id() != std::this_thread::get_id()) {
             report_export_thread_.join();
         }
         const std::filesystem::path out_path = *picked;
@@ -7179,6 +7616,7 @@ nlohmann::json V2SessionBridge::captureSceneSnapshotLocked() const {
 }
 
 void V2SessionBridge::pushSceneUndoSnapshotLocked(const std::string& coalesce_key) {
+    render_revision_.fetch_add(1, std::memory_order_release);
     if (!coalesce_key.empty() && coalesce_key == last_undo_coalesce_key_) {
         return;
     }
@@ -7192,6 +7630,7 @@ void V2SessionBridge::pushSceneUndoSnapshotLocked(const std::string& coalesce_ke
 
 void V2SessionBridge::restoreSceneSnapshotLocked(const nlohmann::json& snap) {
     scene_graph_.clearObjects();
+    render_revision_.fetch_add(1, std::memory_order_release);
     if (!snap.is_array()) return;
     for (const auto& item : snap) {
         if (auto obj = telestration::GraphicObject::fromJson(item)) {
@@ -7210,13 +7649,16 @@ bool V2SessionBridge::handleChildHwndGizmoPointer(
     float norm_y,
     bool shift_down
 ) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    if (!gizmo_active_.load()) {
+        return false;
+    }
+    const int64_t time_ms = host_cb_.get_playhead_ms ? host_cb_.get_playhead_ms() : int64_t{0};
+    std::unique_lock<std::mutex> lock(mutex_);
     if (!gizmo_active_.load()) {
         return false;
     }
     int vw = 1280, vh = 720;
     activeVideoDimensionsLocked(vw, vh);
-    const int64_t time_ms = host_cb_.get_playhead_ms ? host_cb_.get_playhead_ms() : int64_t{0};
 
     const timeline::TimelineStrip* target = nullptr;
     if (!gizmo_strip_id_.empty()) {
@@ -7348,11 +7790,12 @@ bool V2SessionBridge::handleChildHwndGizmoPointer(
             applyToStrip(*mut_s);
         }
         const auto now = std::chrono::steady_clock::now();
+        std::string readout_event;
         if (host_cb_.post_event_json &&
             std::chrono::duration_cast<std::chrono::milliseconds>(now - last_gizmo_readout_emit_).count() >= 33) {
             last_gizmo_readout_emit_ = now;
             const Vec2 posPx = next.calcPosOffsetPx(vw, vh, vw, vh);
-            host_cb_.post_event_json(RpcDispatcher::makePushEventJson("telemetry.gizmoReadout", {
+            readout_event = RpcDispatcher::makePushEventJson("telemetry.gizmoReadout", {
                 {"active", true},
                 {"dragging", true},
                 {"posX", posPx.x},
@@ -7363,7 +7806,12 @@ bool V2SessionBridge::handleChildHwndGizmoPointer(
                 {"cropT", next.cropT},
                 {"cropR", next.cropR},
                 {"cropB", next.cropB}
-            }));
+            });
+        }
+        lock.unlock();
+        bumpRenderRevision();
+        if (!readout_event.empty() && host_cb_.post_event_json) {
+            host_cb_.post_event_json(readout_event);
         }
         return true;
     }
@@ -7389,12 +7837,20 @@ bool V2SessionBridge::handleChildHwndGizmoPointer(
             gizmo_drag_has_before_snap_ = false;
         }
         gizmo_drag_handle_ = render::GizmoHitHandle::None;
+        std::string readout_event;
+        std::string timeline_event;
         if (host_cb_.post_event_json) {
-            host_cb_.post_event_json(RpcDispatcher::makePushEventJson("telemetry.gizmoReadout", {
+            readout_event = RpcDispatcher::makePushEventJson("telemetry.gizmoReadout", {
                 {"active", true},
                 {"dragging", false}
-            }));
-            host_cb_.post_event_json(RpcDispatcher::makePushEventJson("timeline.changed", timelineSequenceToJsonLocked()));
+            });
+            timeline_event = RpcDispatcher::makePushEventJson("timeline.changed", timelineSequenceToJsonLocked());
+        }
+        lock.unlock();
+        bumpRenderRevision();
+        if (host_cb_.post_event_json) {
+            if (!readout_event.empty()) host_cb_.post_event_json(readout_event);
+            if (!timeline_event.empty()) host_cb_.post_event_json(timeline_event);
         }
         return true;
     }
@@ -7407,7 +7863,13 @@ bool V2SessionBridge::renderSceneWithCompositor(
     int64_t time_ms
 ) {
     std::lock_guard<std::mutex> lock(mutex_);
-    const auto ctx = makeEvalContextLocked(video_in.width, video_in.height, time_ms);
+    int logical_w = video_in.width;
+    int logical_h = video_in.height;
+    if (active_project_.has_value() && active_project_->media_width > 0 && active_project_->media_height > 0) {
+        logical_w = active_project_->media_width;
+        logical_h = active_project_->media_height;
+    }
+    const auto ctx = makeEvalContextLocked(logical_w, logical_h, time_ms);
     CompositorOptions opts;
     opts.turf_keying_enabled = scene_graph_.scene().turf_key_enabled && !scene_graph_.objects().empty();
     opts.turf_params = scene_graph_.scene().turf_params;
@@ -7435,6 +7897,15 @@ bool V2SessionBridge::renderSceneWithCompositor(
         const timeline::Ticks90k local_ticks = timeline::msToTicks90k(
             std::max<int64_t>(0, time_ms - active_strip->timeline_start_ms)
         );
+        // Phase E5: Zero-VRAM Sideline Stabilization UV warp (applied FIRST on source video!)
+        if (const auto sit = stab_trajectories_.find(active_strip->id);
+            sit != stab_trajectories_.end() && sit->second.settings.enabled && !sit->second.empty()) {
+            const int64_t src_ms = active_strip->source_in_ms +
+                std::max<int64_t>(0, time_ms - active_strip->timeline_start_ms);
+            opts.stab_enabled = true;
+            opts.stab_uv_matrix = sit->second.uvMatrixForPtsMs(src_ms, video_in.width, video_in.height);
+        }
+
         FrameCompositor::populateEffectsFromStack(
             opts,
             active_strip->effect_stack,

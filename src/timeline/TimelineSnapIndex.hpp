@@ -46,6 +46,18 @@ public:
         Ticks90k playhead_ticks
     );
 
+    // Lazily rebuilds ONLY when snap_index_dirty_ is set or (model revision, excluded set, playhead) changed.
+    // Eliminates O(N log N) re-sorting on every pointer move during timeline drag.
+    void ensureBuilt(
+        const SequenceModel& model,
+        const std::unordered_set<std::string>& excluded_strip_ids,
+        Ticks90k playhead_ticks
+    );
+
+    void markDirty() noexcept { snap_index_dirty_ = true; }
+    bool isDirty() const noexcept { return snap_index_dirty_; }
+    uint64_t rebuildCount() const noexcept { return rebuild_count_; }
+
     const std::vector<SnapCandidate>& candidates() const noexcept { return candidates_; }
 
     // Computes magnetic snap delta in O(M log N) via std::lower_bound.
@@ -61,7 +73,15 @@ public:
     ) const noexcept;
 
 private:
+    static uint64_t hashExcludedSet(const std::unordered_set<std::string>& excluded) noexcept;
+
     std::vector<SnapCandidate> candidates_;
+    bool snap_index_dirty_ = true;
+    uint64_t cached_model_revision_ = 0;
+    size_t cached_strip_count_ = 0;
+    Ticks90k cached_playhead_ticks_ = -1;
+    uint64_t cached_excluded_hash_ = 0;
+    uint64_t rebuild_count_ = 0;
 };
 
 } // namespace replaylark::timeline

@@ -12,6 +12,13 @@ constexpr float kClipThresholdDb = -0.3f;
 } // namespace
 
 AudioMasterBus::AudioMasterBus() {
+    video_bus_.reserve(4096 * 2);
+    music_bus_.reserve(4096 * 2);
+    vo_bus_.reserve(4096 * 2);
+    strip_scratch_.reserve(4096 * 2);
+    duck_scratch_.reserve(4096 * 2);
+    music_duck_gain_.reserve(4096);
+    overlap_scratch_.reserve(8);
     reset();
 }
 
@@ -157,29 +164,27 @@ float AudioMasterBus::computeOverlapWeightAtTicks(
     const timeline::TimelineStrip& strip,
     timeline::Ticks90k timeline_ticks
 ) noexcept {
+    if (sequence.overlaps().empty()) {
+        return 1.0f;
+    }
     float weight = 1.0f;
-    for (const auto& ov : sequence.overlaps()) {
-        if (ov.track_index != strip.track_index) {
-            continue;
-        }
-        if (timeline_ticks < ov.start_ticks || timeline_ticks >= ov.end_ticks) {
-            continue;
-        }
-        const timeline::Ticks90k ov_len = ov.end_ticks - ov.start_ticks;
+    sequence.findOverlapsAtTicks(strip.track_index, timeline_ticks, overlap_scratch_);
+    for (const auto* ov : overlap_scratch_) {
+        const timeline::Ticks90k ov_len = ov->end_ticks - ov->start_ticks;
         if (ov_len <= 0) {
             continue;
         }
         const float u = std::clamp(
-            static_cast<float>(timeline_ticks - ov.start_ticks) / static_cast<float>(ov_len),
+            static_cast<float>(timeline_ticks - ov->start_ticks) / static_cast<float>(ov_len),
             0.0f,
             1.0f
         );
         float w_out = 1.0f;
         float w_in = 1.0f;
         evaluateEqualPowerCrossfade(u, w_out, w_in);
-        if (ov.front_strip_id == strip.id) {
+        if (ov->front_strip_id == strip.id) {
             weight *= w_out;
-        } else if (ov.rear_strip_id == strip.id) {
+        } else if (ov->rear_strip_id == strip.id) {
             weight *= w_in;
         }
     }

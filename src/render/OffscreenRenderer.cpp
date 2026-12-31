@@ -1,4 +1,5 @@
 #include "render/OffscreenRenderer.hpp"
+#include "render/TelestrationTextOverlay.hpp"
 #include "board2d/BoardAnimator.hpp"
 #include "core/PortablePaths.hpp"
 #include "media/VideoDecoder.hpp"
@@ -1213,111 +1214,9 @@ Result<void> OffscreenRenderer::renderFrameRgba(
             }
         }
 
-        const float res_scale = static_cast<float>(target_height_) / 720.0f;
-        for (const auto& tcmd : scene_text_cmds) {
-            const bool is_text_callout = (tcmd.shape_type == 1 && !tcmd.use_homography && !tcmd.use_turf_key);
-            const int anchor_x = static_cast<int>(std::lround(std::clamp(
-                tcmd.overlay_anchor_px.x, 16.0f, static_cast<float>(std::max(17, target_width_ - 16))
-            )));
-            const int anchor_y = static_cast<int>(std::lround(std::clamp(
-                tcmd.overlay_anchor_px.y, 16.0f, static_cast<float>(std::max(17, target_height_ - 16))
-            )));
-
-            const uint8_t acc_rgb[3] = {
-                static_cast<uint8_t>(std::clamp(std::lround(tcmd.primary_color.r * 255.0f), 0L, 255L)),
-                static_cast<uint8_t>(std::clamp(std::lround(tcmd.primary_color.g * 255.0f), 0L, 255L)),
-                static_cast<uint8_t>(std::clamp(std::lround(tcmd.primary_color.b * 255.0f), 0L, 255L))
-            };
-
-            if (is_text_callout) {
-                // Auto-fit broadcast callout pill: 27px at 720p, 32px horizontal padding, 8px radius, 4px left accent bar.
-                const int pixel_size = std::max(14, static_cast<int>(std::lround(27.0f * res_scale)));
-                const auto tm = (ft_ && ft_->face != nullptr)
-                    ? ft_->measureText(tcmd.overlay_text, pixel_size)
-                    : FreeTypeImpl::Metrics{
-                        static_cast<int>(tcmd.overlay_text.size()) * (pixel_size * 6 / 10),
-                        pixel_size,
-                        static_cast<int>(std::lround(pixel_size * 0.72))
-                    };
-                const int pad_x = std::max(12, static_cast<int>(std::lround(16.0f * res_scale)));
-                const int pad_y = std::max(6, static_cast<int>(std::lround(9.0f * res_scale)));
-                const int accent_w = std::max(3, static_cast<int>(std::lround(4.0f * res_scale)));
-                const int radius = std::max(5, static_cast<int>(std::lround(8.0f * res_scale)));
-                const int pill_w = tm.width + pad_x * 2 + accent_w;
-                const int pill_h = tm.height + pad_y * 2;
-                const int px = std::clamp(anchor_x - pill_w / 2, 12, std::max(12, target_width_ - pill_w - 12));
-                const int py = std::clamp(anchor_y - pill_h / 2, 12, std::max(12, target_height_ - pill_h - 12));
-                const uint8_t border_rgb[3] = {72, 74, 82};
-                fillRoundedRectRgba(
-                    overlay_rgba,
-                    cv::Rect(px, py, pill_w, pill_h),
-                    radius,
-                    15, 16, 18,
-                    0.86f * std::clamp(tcmd.opacity, 0.0f, 1.0f),
-                    acc_rgb,
-                    accent_w,
-                    border_rgb,
-                    0.45f * std::clamp(tcmd.opacity, 0.0f, 1.0f)
-                );
-                const int text_x = px + accent_w + pad_x;
-                const int baseline_y = py + (pill_h - tm.height) / 2 + tm.ascent;
-                if (ft_ && ft_->face != nullptr) {
-                    ft_->drawTextAt(
-                        overlay_rgba, tcmd.overlay_text, pixel_size, text_x, baseline_y,
-                        255, 255, 255, true, 10, 10, 12, std::clamp(tcmd.opacity, 0.0f, 1.0f)
-                    );
-                } else {
-                    renderTextOntoBuffer(
-                        overlay_rgba, tcmd.overlay_text, 27.0f * 1.5f, "#FFFFFF", true, "#0F1012",
-                        Vec2{static_cast<float>(px + pill_w / 2) / static_cast<float>(target_width_),
-                             static_cast<float>(py + pill_h / 2) / static_cast<float>(target_height_)},
-                        "center"
-                    );
-                }
-            } else {
-                // Compact dark translucent pill (#0F1012 @ ~80% alpha, 6px radius) for RulerMeasure & PlayerRing labels.
-                const int pixel_size = std::max(13, static_cast<int>(std::lround(20.0f * res_scale)));
-                const auto tm = (ft_ && ft_->face != nullptr)
-                    ? ft_->measureText(tcmd.overlay_text, pixel_size)
-                    : FreeTypeImpl::Metrics{
-                        static_cast<int>(tcmd.overlay_text.size()) * (pixel_size * 6 / 10),
-                        pixel_size,
-                        static_cast<int>(std::lround(pixel_size * 0.72))
-                    };
-                const int pad_x = std::max(8, static_cast<int>(std::lround(10.0f * res_scale)));
-                const int pad_y = std::max(4, static_cast<int>(std::lround(5.0f * res_scale)));
-                const int radius = std::max(4, static_cast<int>(std::lround(6.0f * res_scale)));
-                const int pill_w = tm.width + pad_x * 2;
-                const int pill_h = tm.height + pad_y * 2;
-                const int px = std::clamp(anchor_x - pill_w / 2, 8, std::max(8, target_width_ - pill_w - 8));
-                const int py = std::clamp(anchor_y - pill_h / 2, 8, std::max(8, target_height_ - pill_h - 8));
-                fillRoundedRectRgba(
-                    overlay_rgba,
-                    cv::Rect(px, py, pill_w, pill_h),
-                    radius,
-                    15, 16, 18,
-                    0.80f * std::clamp(tcmd.opacity, 0.0f, 1.0f),
-                    nullptr,
-                    0,
-                    acc_rgb,
-                    0.55f * std::clamp(tcmd.opacity, 0.0f, 1.0f)
-                );
-                const int text_x = px + pad_x;
-                const int baseline_y = py + (pill_h - tm.height) / 2 + tm.ascent;
-                if (ft_ && ft_->face != nullptr) {
-                    ft_->drawTextAt(
-                        overlay_rgba, tcmd.overlay_text, pixel_size, text_x, baseline_y,
-                        255, 255, 255, true, 10, 10, 12, std::clamp(tcmd.opacity, 0.0f, 1.0f)
-                    );
-                } else {
-                    renderTextOntoBuffer(
-                        overlay_rgba, tcmd.overlay_text, 20.0f * 1.5f, "#FFFFFF", true, "#0F1012",
-                        Vec2{static_cast<float>(px + pill_w / 2) / static_cast<float>(target_width_),
-                             static_cast<float>(py + pill_h / 2) / static_cast<float>(target_height_)},
-                        "center"
-                    );
-                }
-            }
+        if (!scene_text_cmds.empty()) {
+            TelestrationTextRasterizer raster;
+            raster.renderCommands(overlay_rgba, scene_text_cmds);
         }
 
         uploadRgbaTexture(overlay_tex_, overlay_rgba.data, target_width_, target_height_);
@@ -1543,6 +1442,17 @@ Result<void> OffscreenRenderer::renderFrameRgba(
 
     // Keyframed Tactical Camera Zoom/Pan normalized crop rect (pixel-locked with 3D homography + turf keying).
     options.camera_crop_rect = sequence.evaluateCameraTransform(timeline_ms);
+
+    // Phase E5: Zero-VRAM Sideline Stabilization UV warp (applied FIRST on source video)
+    if (video_strip != nullptr) {
+        if (const auto sit = ctx.stab_trajectories.find(video_strip->id);
+            sit != ctx.stab_trajectories.end() && sit->second.settings.enabled && !sit->second.empty()) {
+            const TimecodeMs src_ms = video_strip->source_in_ms +
+                std::max<TimecodeMs>(0, timeline_ms - video_strip->timeline_start_ms);
+            options.stab_enabled = true;
+            options.stab_uv_matrix = sit->second.uvMatrixForPtsMs(src_ms, target_width_, target_height_);
+        }
+    }
 
     // Phase E4: Populate per-clip EffectStack (Transform2D, Uber Color Grade, CAS Sharpen, Gaussian Blur)
     if (video_strip != nullptr) {

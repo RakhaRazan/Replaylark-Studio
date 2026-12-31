@@ -1476,5 +1476,78 @@
     "dir_rl": "Right -> Left",
     "dir_tb": "Top -> Bottom",
     "dir_bt": "Bottom -> Top"
+  },
+  "jobs_e5": {
+    "drawer_title": "Tac vu nen",
+    "drawer_subtitle": "Priority queue for export, stabilization & proxies",
+    "active_suffix": "active",
+    "idle_label": "Tac vu",
+    "no_jobs": "No background jobs running",
+    "pause": "Tam dung",
+    "resume": "Tiep tuc",
+    "dismiss": "An",
+    "state_waiting": "Queued",
+    "state_processing": "Running",
+    "state_paused": "Paused",
+    "state_done": "Done",
+    "state_failed": "Failed",
+    "state_cancelled": "Cancelled"
+  },
+  "stabilize_e5": {
+    "title": "On dinh goc quay duong bien",
+    "cat_stabilize": "On dinh",
+    "desc_card": "2-pass sideline motion stabilization (0 extra VRAM)",
+    "analyze_btn": "Phan tich chuyen dong",
+    "analyzing_pill": "Analyzing motion...",
+    "queued_toast": "Sideline stabilization queued in Background Jobs",
+    "mode_label": "Mode",
+    "mode_football_pan": "Football Pan",
+    "mode_gaussian": "Gaussian Smooth",
+    "mode_tripod": "Tripod Lock",
+    "smoothing_label": "Smoothing",
+    "max_zoom_label": "Max Auto-Zoom Cap",
+    "zoom_speed_label": "Zoom Speed",
+    "clear_btn": "Xoa phan tich"
+  },
+  "export_e5": {
+    "preset_whatsapp": "WhatsApp / Coach 720p",
+    "preset_match_hd": "Match HD 1080p",
+    "preset_broadcast_4k": "Broadcast 4K",
+    "preset_custom": "Custom",
+    "in_out_range": "Xuat khoang In/Out",
+    "advanced_codec": "Cai dat codec nang cao",
+    "bitrate_label": "Video Bitrate",
+    "queued_toast": "Export queued in Background Jobs"
+  },
+  "color_picker": {
+    "title": "Pro Color Picker",
+    "eyedropper": "Sample color from video",
+    "pick": "Pick",
+    "alpha": "Opacity",
+    "hex_label": "Hex Color",
+    "broadcast_palette": "Broadcast Palette",
+    "recent": "Recent Colors",
+    "open_custom": "Custom Color Picker",
+    "custom": "Custom"
+  },
+  "gizmo_telestration": {
+    "rotation": "Rotation"
+  },
+  "text_tool": {
+    "default_text": "Tactical Note",
+    "inspector_title": "Text Callout",
+    "content_label": "Text Content",
+    "font_size": "Font Size",
+    "bold": "Bold",
+    "border": "Border",
+    "text_color": "Text Color",
+    "bg_pill": "Background Pill",
+    "bg_opacity": "Pill Opacity"
+  },
+  "window": {
+    "minimize": "Thu nho",
+    "maximize": "Phong to",
+    "restore": "Khoi phuc",
+    "close": "Dong"
   }
 }

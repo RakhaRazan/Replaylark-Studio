@@ -1476,5 +1476,78 @@
     "dir_rl": "Right -> Left",
     "dir_tb": "Top -> Bottom",
     "dir_bt": "Bottom -> Top"
+  },
+  "jobs_e5": {
+    "drawer_title": "Attivita in background",
+    "drawer_subtitle": "Priority queue for export, stabilization & proxies",
+    "active_suffix": "active",
+    "idle_label": "Attivita",
+    "no_jobs": "No background jobs running",
+    "pause": "Pausa",
+    "resume": "Riprendi",
+    "dismiss": "Chiudi",
+    "state_waiting": "Queued",
+    "state_processing": "Running",
+    "state_paused": "Paused",
+    "state_done": "Done",
+    "state_failed": "Failed",
+    "state_cancelled": "Cancelled"
+  },
+  "stabilize_e5": {
+    "title": "Stabilizzazione laterale",
+    "cat_stabilize": "Stabilizza",
+    "desc_card": "2-pass sideline motion stabilization (0 extra VRAM)",
+    "analyze_btn": "Analizza movimento",
+    "analyzing_pill": "Analyzing motion...",
+    "queued_toast": "Sideline stabilization queued in Background Jobs",
+    "mode_label": "Mode",
+    "mode_football_pan": "Football Pan",
+    "mode_gaussian": "Gaussian Smooth",
+    "mode_tripod": "Tripod Lock",
+    "smoothing_label": "Smoothing",
+    "max_zoom_label": "Max Auto-Zoom Cap",
+    "zoom_speed_label": "Zoom Speed",
+    "clear_btn": "Cancella analisi"
+  },
+  "export_e5": {
+    "preset_whatsapp": "WhatsApp / Coach 720p",
+    "preset_match_hd": "Match HD 1080p",
+    "preset_broadcast_4k": "Broadcast 4K",
+    "preset_custom": "Custom",
+    "in_out_range": "Esporta intervallo In/Out",
+    "advanced_codec": "Impostazioni codec avanzate",
+    "bitrate_label": "Video Bitrate",
+    "queued_toast": "Export queued in Background Jobs"
+  },
+  "color_picker": {
+    "title": "Selettore Colore Pro",
+    "eyedropper": "Campione dal video",
+    "pick": "Preleva",
+    "alpha": "Opacita",
+    "hex_label": "Colore Hex",
+    "broadcast_palette": "Palette Broadcast",
+    "recent": "Colori Recenti",
+    "open_custom": "Colore Personalizzato",
+    "custom": "Custom"
+  },
+  "gizmo_telestration": {
+    "rotation": "Rotazione"
+  },
+  "text_tool": {
+    "default_text": "Nota Tattica",
+    "inspector_title": "Testo",
+    "content_label": "Contenuto",
+    "font_size": "Dimensione",
+    "bold": "Grassetto",
+    "border": "Bordo",
+    "text_color": "Colore Testo",
+    "bg_pill": "Sfondo",
+    "bg_opacity": "Opacita Sfondo"
+  },
+  "window": {
+    "minimize": "Riduci a icona",
+    "maximize": "Ingrandisci",
+    "restore": "Ripristina",
+    "close": "Chiudi"
   }
 }

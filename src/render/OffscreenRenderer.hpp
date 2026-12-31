@@ -9,6 +9,7 @@
 #include "telestration/SceneGraph.hpp"
 #include "timeline/SequenceModel.hpp"
 #include "vision/PitchModel.hpp"
+#include "vision/VideoStabilizer.hpp"
 
 #include <glad/glad.h>
 #include <opencv2/core/mat.hpp>
@@ -50,6 +51,9 @@ struct OffscreenRenderContext {
     // Optional burnout overlay (timecode and/or analyst label).
     bool show_burnout_timecode = false;
     std::string burnout_label;
+
+    // Phase E5: Optional map of strip_id -> precomputed 2-Pass Sideline Stabilization trajectory.
+    std::unordered_map<std::string, vision::StabTrajectory> stab_trajectories;
 
     // Optional synthetic RGBA video frame generator for headless self-tests or procedural clips.
     std::function<bool(

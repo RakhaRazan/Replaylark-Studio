@@ -1476,5 +1476,78 @@
     "dir_rl": "Right -> Left",
     "dir_tb": "Top -> Bottom",
     "dir_bt": "Bottom -> Top"
+  },
+  "jobs_e5": {
+    "drawer_title": "Background Jobs",
+    "drawer_subtitle": "Priority queue for export, stabilization & proxies",
+    "active_suffix": "active",
+    "idle_label": "Jobs",
+    "no_jobs": "No background jobs running",
+    "pause": "Pause",
+    "resume": "Resume",
+    "dismiss": "Dismiss",
+    "state_waiting": "Queued",
+    "state_processing": "Running",
+    "state_paused": "Paused",
+    "state_done": "Done",
+    "state_failed": "Failed",
+    "state_cancelled": "Cancelled"
+  },
+  "stabilize_e5": {
+    "title": "Sideline Stabilize",
+    "cat_stabilize": "Stabilize",
+    "desc_card": "2-pass sideline motion stabilization (0 extra VRAM)",
+    "analyze_btn": "Analyze Sideline Motion",
+    "analyzing_pill": "Analyzing motion...",
+    "queued_toast": "Sideline stabilization queued in Background Jobs",
+    "mode_label": "Mode",
+    "mode_football_pan": "Football Pan",
+    "mode_gaussian": "Gaussian Smooth",
+    "mode_tripod": "Tripod Lock",
+    "smoothing_label": "Smoothing",
+    "max_zoom_label": "Max Auto-Zoom Cap",
+    "zoom_speed_label": "Zoom Speed",
+    "clear_btn": "Clear Analysis"
+  },
+  "export_e5": {
+    "preset_whatsapp": "WhatsApp / Coach 720p",
+    "preset_match_hd": "Match HD 1080p",
+    "preset_broadcast_4k": "Broadcast 4K",
+    "preset_custom": "Custom",
+    "in_out_range": "Export In/Out Range",
+    "advanced_codec": "Advanced Codec Settings",
+    "bitrate_label": "Video Bitrate",
+    "queued_toast": "Export queued in Background Jobs"
+  },
+  "color_picker": {
+    "title": "Pro Color Picker",
+    "eyedropper": "Sample color from video",
+    "pick": "Pick",
+    "alpha": "Opacity",
+    "hex_label": "Hex Color",
+    "broadcast_palette": "Broadcast Palette",
+    "recent": "Recent Colors",
+    "open_custom": "Custom Color Picker",
+    "custom": "Custom"
+  },
+  "gizmo_telestration": {
+    "rotation": "Rotation"
+  },
+  "text_tool": {
+    "default_text": "Tactical Note",
+    "inspector_title": "Text Callout",
+    "content_label": "Text Content",
+    "font_size": "Font Size",
+    "bold": "Bold",
+    "border": "Border",
+    "text_color": "Text Color",
+    "bg_pill": "Background Pill",
+    "bg_opacity": "Pill Opacity"
+  },
+  "window": {
+    "minimize": "Minimize",
+    "maximize": "Maximize",
+    "restore": "Restore",
+    "close": "Close"
   }
 }

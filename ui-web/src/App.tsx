@@ -62,14 +62,18 @@ export function App() {
 
     const sendRect = () => {
       const rect = el.getBoundingClientRect();
+      if (rect.width < 2 || rect.height < 2) return;
+      const rootRect = document.documentElement.getBoundingClientRect();
       const dpr = window.devicePixelRatio || 1;
       void rpcBridge
         .invoke("viewport.setRect", {
-          x: Math.round(rect.left),
-          y: Math.round(rect.top),
-          width: Math.max(1, Math.round(rect.width)),
-          height: Math.max(1, Math.round(rect.height)),
+          x: rect.left,
+          y: rect.top,
+          width: Math.max(1, rect.width),
+          height: Math.max(1, rect.height),
           dpr,
+          clientWidth: rootRect.width > 1 ? rootRect.width : window.innerWidth,
+          clientHeight: rootRect.height > 1 ? rootRect.height : window.innerHeight,
         })
         .catch(() => {});
     };
@@ -199,6 +203,8 @@ export function App() {
           onSaveProject={() => void store.saveProject()}
           onCloseProject={() => void store.closeProject()}
           resolvedTheme={store.resolvedTheme}
+          acquireAirspaceLock={store.acquireAirspaceLock}
+          releaseAirspaceLock={store.releaseAirspaceLock}
         />
 
         {/* Body: StartScreen OR Workspace Stage */}

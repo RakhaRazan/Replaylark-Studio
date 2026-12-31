@@ -22,6 +22,8 @@ constexpr UINT kRenderIntervalMs = 16; // ~60 Hz
 constexpr UINT kMsgSyncViewport = WM_APP + 101;
 constexpr UINT kMsgSyncViewportVisibility = WM_APP + 102;
 constexpr UINT kMsgPostUiQueue = WM_APP + 103;
+constexpr UINT kMsgWindowStartDrag = WM_APP + 104;
+constexpr int kAppIconResourceId = 101;
 constexpr wchar_t kHostWindowClass[] = L"ReplaylarkV2HostWindowClass";
 constexpr wchar_t kGlChildWindowClass[] = L"ReplaylarkV2GlChildClass";
 constexpr wchar_t kPresenterWindowClass[] = L"ReplaylarkV2PresenterClass";
@@ -300,6 +302,7 @@ V2HostWindow::V2HostWindow(
     cb.get_playhead_ms = [this]() { return currentPlayheadMs(); };
     cb.get_duration_ms = [this]() { return currentDurationMs(); };
     cb.seek_to_ms = [this](int64_t ms) { seekPlaybackToMs(ms); };
+    cb.invalidate_render = [this]() { markRenderDirty(); };
 
     session_bridge_ = std::make_unique<bridge::V2SessionBridge>(paths_, hw_caps_, std::move(cb));
     registerAllRpcMethods(dispatcher_);
@@ -333,6 +336,76 @@ CompositionMode V2HostWindow::selectCompositionMode(
     return CompositionMode::DirectComposition;
 }
 
+PhysicalStageRect V2HostWindow::computePhysicalStageRect(
+    int fb_w,
+    int fb_h,
+    const ViewportRect& rect
+) noexcept {
+    PhysicalStageRect out;
+    const double safe_dpr = std::clamp(rect.dpr, 0.5, 4.0);
+    // Prefer exact framebuffer-to-WebView2 CSS ratio when both are known so DPI / browser zoom
+    // mismatches can never introduce a 1.25x/1.5x drift.
+    out.scale_x = (rect.client_width > 1.0 && fb_w > 1)
+        ? std::clamp(static_cast<double>(fb_w) / rect.client_width, 0.5, 4.0)
+        : safe_dpr;
+    out.scale_y = (rect.client_height > 1.0 && fb_h > 1)
+        ? std::clamp(static_cast<double>(fb_h) / rect.client_height, 0.5, 4.0)
+        : safe_dpr;
+
+    out.x = static_cast<int>(std::lround(rect.x * out.scale_x));
+    out.y_top = static_cast<int>(std::lround(rect.y * out.scale_y));
+    out.width = std::max(1, static_cast<int>(std::lround(rect.width * out.scale_x)));
+    out.height = std::max(1, static_cast<int>(std::lround(rect.height * out.scale_y)));
+    const int bottom_phys = static_cast<int>(std::lround((rect.y + rect.height) * out.scale_y));
+    out.y_gl = std::max(0, fb_h - bottom_phys);
+    return out;
+}
+
+VideoContentLayout V2HostWindow::computeVideoContentLayout(
+    int video_w,
+    int video_h,
+    double stage_phys_w,
+    double stage_phys_h,
+    const std::string& zoom_mode
+) noexcept {
+    VideoContentLayout out;
+    const double safe_vw = std::max(1.0, stage_phys_w);
+    const double safe_vh = std::max(1.0, stage_phys_h);
+    const double safe_vid_w = std::max(1.0, static_cast<double>(video_w));
+    const double safe_vid_h = std::max(1.0, static_cast<double>(video_h));
+    const double video_aspect = safe_vid_w / safe_vid_h;
+    const double view_aspect = safe_vw / safe_vh;
+
+    double draw_w = safe_vw;
+    double draw_h = safe_vh;
+    if (zoom_mode == "50") {
+        draw_w = std::max(1.0, safe_vid_w * 0.5);
+        draw_h = std::max(1.0, safe_vid_h * 0.5);
+    } else if (zoom_mode == "100") {
+        draw_w = safe_vid_w;
+        draw_h = safe_vid_h;
+    } else if (zoom_mode == "200") {
+        draw_w = safe_vid_w * 2.0;
+        draw_h = safe_vid_h * 2.0;
+    } else {
+        if (view_aspect > video_aspect) {
+            draw_w = std::max(1.0, safe_vh * video_aspect);
+        } else {
+            draw_h = std::max(1.0, safe_vw / video_aspect);
+        }
+    }
+
+    out.phys_w = draw_w;
+    out.phys_h = draw_h;
+    out.phys_x = (safe_vw - draw_w) * 0.5;
+    out.phys_y = (safe_vh - draw_h) * 0.5;
+    out.norm_x = out.phys_x / safe_vw;
+    out.norm_y = out.phys_y / safe_vh;
+    out.norm_w = out.phys_w / safe_vw;
+    out.norm_h = out.phys_h / safe_vh;
+    return out;
+}
+
 void V2HostWindow::registerPhase0RpcMethods(bridge::RpcDispatcher& dispatcher) {
     dispatcher.registerMethod("system.ping", [](const nlohmann::json& params) {
         const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -361,20 +434,73 @@ void V2HostWindow::registerPhase0RpcMethods(bridge::RpcDispatcher& dispatcher) {
         });
     });
 
-    dispatcher.registerMethod("viewport.setRect", [this](const nlohmann::json& params) {
+    auto computeVideoContentRectJson = [this]() -> nlohmann::json {
+        ViewportRect vr;
+        std::string zoom_mode = "fit";
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            vr = viewport_rect_;
+            zoom_mode = monitor_zoom_mode_;
+        }
+        int video_w = 1280;
+        int video_h = 720;
+        {
+            std::lock_guard<std::mutex> lock(playback_mutex_);
+            if (video_loaded_ && video_decoder_.isOpen()) {
+                const auto& mi = video_decoder_.mediaInfo();
+                if (mi.width > 0 && mi.height > 0) {
+                    video_w = mi.width;
+                    video_h = mi.height;
+                }
+            }
+        }
+        int fb_w = 0;
+        int fb_h = 0;
+        if (host_hwnd_) {
+            RECT rc{};
+            GetClientRect(host_hwnd_, &rc);
+            fb_w = std::max<int>(0, rc.right - rc.left);
+            fb_h = std::max<int>(0, rc.bottom - rc.top);
+        }
+        const PhysicalStageRect phys = computePhysicalStageRect(fb_w, fb_h, vr);
+        const VideoContentLayout layout = computeVideoContentLayout(
+            video_w,
+            video_h,
+            static_cast<double>(phys.width),
+            static_cast<double>(phys.height),
+            zoom_mode
+        );
+        return nlohmann::json{
+            {"x", layout.norm_x * vr.width},
+            {"y", layout.norm_y * vr.height},
+            {"width", layout.norm_w * vr.width},
+            {"height", layout.norm_h * vr.height},
+            {"normX", layout.norm_x},
+            {"normY", layout.norm_y},
+            {"normW", layout.norm_w},
+            {"normH", layout.norm_h},
+            {"videoWidth", video_w},
+            {"videoHeight", video_h}
+        };
+    };
+
+    dispatcher.registerMethod("viewport.setRect", [this, computeVideoContentRectJson](const nlohmann::json& params) {
         if (!params.contains("width") || !params.contains("height")) {
             return bridge::RpcResult::failure("INVALID_PARAMS", "viewport.setRect requires width and height");
         }
         ViewportRect r;
-        r.x = params.value("x", 0);
-        r.y = params.value("y", 0);
-        r.width = std::max(1, params.value("width", 1));
-        r.height = std::max(1, params.value("height", 1));
+        r.x = params.value("x", 0.0);
+        r.y = params.value("y", 0.0);
+        r.width = std::max(1.0, params.value("width", 1.0));
+        r.height = std::max(1.0, params.value("height", 1.0));
         r.dpr = std::clamp(params.value("dpr", 1.0), 0.5, 4.0);
+        r.client_width = std::max(0.0, params.value("clientWidth", 0.0));
+        r.client_height = std::max(0.0, params.value("clientHeight", 0.0));
         {
             std::lock_guard<std::mutex> lock(state_mutex_);
             viewport_rect_ = r;
         }
+        markRenderDirty();
         if (host_hwnd_) {
             PostMessageW(host_hwnd_, kMsgSyncViewport, 0, 0);
         }
@@ -384,7 +510,14 @@ void V2HostWindow::registerPhase0RpcMethods(bridge::RpcDispatcher& dispatcher) {
             {"y", r.y},
             {"width", r.width},
             {"height", r.height},
-            {"dpr", r.dpr}
+            {"dpr", r.dpr},
+            {"videoContentRect", computeVideoContentRectJson()}
+        });
+    });
+
+    dispatcher.registerMethod("viewport.getContentRect", [computeVideoContentRectJson](const nlohmann::json&) {
+        return bridge::RpcResult::success({
+            {"videoContentRect", computeVideoContentRectJson()}
         });
     });
 
@@ -403,6 +536,7 @@ void V2HostWindow::registerPhase0RpcMethods(bridge::RpcDispatcher& dispatcher) {
             }
             telemetry_dirty_ = true;
         }
+        markRenderDirty();
         return bridge::RpcResult::success({
             {"pattern_mode", !use_pattern ? "video" : (pattern_mode_.load() == 0 ? "animated_pitch" : "demo_bars")},
             {"label", !use_pattern
@@ -530,7 +664,7 @@ void V2HostWindow::registerPhase0RpcMethods(bridge::RpcDispatcher& dispatcher) {
         audio_engine_.resetClipLatch();
         return bridge::RpcResult::success({{"ok", true}});
     });
-    dispatcher.registerMethod("viewport.setMonitorView", [this](const nlohmann::json& params) {
+    dispatcher.registerMethod("viewport.setMonitorView", [this, computeVideoContentRectJson](const nlohmann::json& params) {
         const std::string zoom = params.value("zoomMode", std::string("fit"));
         const bool safe_area = params.value("safeArea", false);
         const bool rule_of_thirds = params.value("ruleOfThirds", false);
@@ -538,8 +672,61 @@ void V2HostWindow::registerPhase0RpcMethods(bridge::RpcDispatcher& dispatcher) {
         return bridge::RpcResult::success({
             {"zoomMode", zoom},
             {"safeArea", safe_area},
-            {"ruleOfThirds", rule_of_thirds}
+            {"ruleOfThirds", rule_of_thirds},
+            {"videoContentRect", computeVideoContentRectJson()}
         });
+    });
+
+    // Frameless Studio Titlebar Window Control RPCs
+    dispatcher.registerMethod("window.getState", [this](const nlohmann::json&) {
+        const bool maximized = (host_hwnd_ != nullptr && IsZoomed(host_hwnd_) != FALSE);
+        return bridge::RpcResult::success({
+            {"maximized", maximized}
+        });
+    });
+
+    dispatcher.registerMethod("window.startDrag", [this](const nlohmann::json&) {
+        if (host_hwnd_) {
+            PostMessageW(host_hwnd_, kMsgWindowStartDrag, 0, 0);
+        }
+        return bridge::RpcResult::success({{"ok", true}});
+    });
+
+    dispatcher.registerMethod("window.minimize", [this](const nlohmann::json&) {
+        if (host_hwnd_) {
+            ShowWindow(host_hwnd_, SW_MINIMIZE);
+        }
+        return bridge::RpcResult::success({{"ok", true}});
+    });
+
+    dispatcher.registerMethod("window.toggleMaximize", [this](const nlohmann::json&) {
+        bool maximized = false;
+        if (host_hwnd_) {
+            if (IsZoomed(host_hwnd_)) {
+                ShowWindow(host_hwnd_, SW_RESTORE);
+                maximized = false;
+            } else {
+                ShowWindow(host_hwnd_, SW_MAXIMIZE);
+                maximized = true;
+            }
+        }
+        return bridge::RpcResult::success({
+            {"maximized", maximized}
+        });
+    });
+
+    dispatcher.registerMethod("window.close", [this](const nlohmann::json&) {
+        if (host_hwnd_) {
+            PostMessageW(host_hwnd_, WM_CLOSE, 0, 0);
+        }
+        return bridge::RpcResult::success({{"ok", true}});
+    });
+
+    dispatcher.registerMethod("window.setTheme", [this](const nlohmann::json& params) {
+        const std::string theme = params.value("theme", std::string("dark"));
+        applyDwmTheme(theme != "light");
+        markRenderDirty();
+        return bridge::RpcResult::success({{"ok", true}, {"theme", theme}});
     });
 }
 
@@ -552,6 +739,7 @@ void V2HostWindow::registerAllRpcMethods(bridge::RpcDispatcher& dispatcher) {
 
 void V2HostWindow::setViewportVisible(bool visible) {
     viewport_visible_.store(visible);
+    markRenderDirty();
     if (host_hwnd_) {
         PostMessageW(host_hwnd_, kMsgSyncViewportVisibility, visible ? 1 : 0, 0);
     }
@@ -754,11 +942,30 @@ bool V2HostWindow::create(HINSTANCE instance) {
         PortablePaths::wideToUtf8(ui_dist.wstring())
     );
 
+    HICON icon_big = static_cast<HICON>(LoadImageW(
+        instance_,
+        MAKEINTRESOURCEW(kAppIconResourceId),
+        IMAGE_ICON,
+        GetSystemMetrics(SM_CXICON),
+        GetSystemMetrics(SM_CYICON),
+        LR_DEFAULTCOLOR
+    ));
+    HICON icon_small = static_cast<HICON>(LoadImageW(
+        instance_,
+        MAKEINTRESOURCEW(kAppIconResourceId),
+        IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON),
+        GetSystemMetrics(SM_CYSMICON),
+        LR_DEFAULTCOLOR
+    ));
+
     WNDCLASSEXW host_wc{};
     host_wc.cbSize = sizeof(WNDCLASSEXW);
     host_wc.style = CS_HREDRAW | CS_VREDRAW | CS_OWNDC;
     host_wc.lpfnWndProc = &V2HostWindow::hostWndProc;
     host_wc.hInstance = instance_;
+    host_wc.hIcon = icon_big;
+    host_wc.hIconSm = icon_small;
     host_wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     host_wc.hbrBackground = CreateSolidBrush(RGB(15, 16, 18));
     host_wc.lpszClassName = kHostWindowClass;
@@ -799,9 +1006,26 @@ bool V2HostWindow::create(HINSTANCE instance) {
         return false;
     }
 
-    // Apply dark titlebar on Win10 1809+ / Win11
-    const BOOL dark_mode = TRUE;
-    DwmSetWindowAttribute(host_hwnd_, 20, &dark_mode, sizeof(dark_mode));
+    if (icon_big) {
+        SendMessageW(host_hwnd_, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icon_big));
+    }
+    if (icon_small) {
+        SendMessageW(host_hwnd_, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icon_small));
+    }
+
+    // Extend DWM shadow/rounded frame cleanly into client area for frameless StudioHeader titlebar
+    const MARGINS dwm_margins{0, 0, 0, 1};
+    DwmExtendFrameIntoClientArea(host_hwnd_, &dwm_margins);
+    applyDwmTheme(true);
+    SetWindowPos(
+        host_hwnd_,
+        nullptr,
+        0,
+        0,
+        0,
+        0,
+        SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+    );
 
     // Enable native Win32 drag-and-drop fallback
     DragAcceptFiles(host_hwnd_, TRUE);
@@ -1011,6 +1235,9 @@ bool V2HostWindow::initOpenGlSurface() {
     }
 
     glGenVertexArrays(1, &gl_vao_);
+    u_poc_time_ = glGetUniformLocation(gl_program_, "uTime");
+    u_poc_resolution_ = glGetUniformLocation(gl_program_, "uResolution");
+    u_poc_pattern_mode_ = glGetUniformLocation(gl_program_, "uPatternMode");
 
     // Compile fullscreen blit shader for FrameCompositor RGBA output
     {
@@ -1026,6 +1253,11 @@ bool V2HostWindow::initOpenGlSurface() {
             if (!blit_linked) {
                 glDeleteProgram(gl_blit_program_);
                 gl_blit_program_ = 0;
+            } else {
+                u_blit_tex_ = glGetUniformLocation(gl_blit_program_, "uTex");
+                u_blit_draw_size_ = glGetUniformLocation(gl_blit_program_, "uDrawSize");
+                u_blit_safe_area_ = glGetUniformLocation(gl_blit_program_, "uSafeArea");
+                u_blit_rule_of_thirds_ = glGetUniformLocation(gl_blit_program_, "uRuleOfThirds");
             }
         }
         if (bvs) glDeleteShader(bvs);
@@ -1081,10 +1313,11 @@ void V2HostWindow::syncGlViewportBounds() {
         rect = viewport_rect_;
     }
 
-    const int px_x = static_cast<int>(std::lround(rect.x * rect.dpr));
-    const int px_y = static_cast<int>(std::lround(rect.y * rect.dpr));
-    const int px_w = std::max(1, static_cast<int>(std::lround(rect.width * rect.dpr)));
-    const int px_h = std::max(1, static_cast<int>(std::lround(rect.height * rect.dpr)));
+    RECT host_rc{};
+    GetClientRect(host_hwnd_, &host_rc);
+    const int fb_w = std::max<int>(1, host_rc.right - host_rc.left);
+    const int fb_h = std::max<int>(1, host_rc.bottom - host_rc.top);
+    const PhysicalStageRect phys = computePhysicalStageRect(fb_w, fb_h, rect);
 
     if (composition_mode_ == CompositionMode::ChildHwndFallback && gl_hwnd_) {
         const bool vis = viewport_visible_.load();
@@ -1093,10 +1326,10 @@ void V2HostWindow::syncGlViewportBounds() {
             SetWindowPos(
                 gl_hwnd_,
                 HWND_TOP,
-                px_x,
-                px_y,
-                px_w,
-                px_h,
+                phys.x,
+                phys.y_top,
+                phys.width,
+                phys.height,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW
             );
         }
@@ -1202,11 +1435,13 @@ void V2HostWindow::loadVideoForPlayback(const std::filesystem::path& media_path)
     }
 
     video_decoder_.requestPrefetchFrom(1);
+    markRenderDirty();
     emitPlayheadTelemetry();
 }
 
 void V2HostWindow::unloadVideoForPlayback() {
     proxy_generator_.cancel();
+    pending_scrub_ms_.store(-1, std::memory_order_release);
     audio_engine_.pause();
     audio_engine_.closeMedia();
     video_decoder_.close();
@@ -1231,6 +1466,7 @@ void V2HostWindow::unloadVideoForPlayback() {
         playing_.store(false);
         telemetry_dirty_ = true;
     }
+    markRenderDirty();
 }
 
 void V2HostWindow::setPlaying(bool play) {
@@ -1341,10 +1577,12 @@ void V2HostWindow::seekPlaybackToMs(int64_t time_ms) {
         }
         telemetry_dirty_ = true;
     }
+    markRenderDirty();
     emitPlayheadTelemetry();
 }
 
 void V2HostWindow::scrubStartPlayback() {
+    pending_scrub_ms_.store(-1, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lock(playback_mutex_);
         was_playing_before_scrub_ = playing_.load();
@@ -1357,17 +1595,21 @@ void V2HostWindow::scrubStartPlayback() {
         audio_engine_.setScrubbing(true);
         telemetry_dirty_ = true;
     }
+    markRenderDirty();
     emitPlayheadTelemetry();
 }
 
 void V2HostWindow::scrubPlaybackToMs(int64_t time_ms, bool audio_probe) {
+    // Coalesce rapid scrub requests into a single atomic slot so dragging rapidly
+    // NEVER builds a multi-second seek backlog; renderOpenGlFrame() drains it at 60 Hz.
+    int64_t clamped = std::max<int64_t>(0, time_ms);
     {
         std::lock_guard<std::mutex> lock(playback_mutex_);
         const int64_t eff_dur = std::max(
             duration_ms_,
             session_bridge_ ? static_cast<int64_t>(session_bridge_->sequenceDurationMs()) : int64_t{0}
         );
-        const int64_t clamped = (eff_dur > 0)
+        clamped = (eff_dur > 0)
             ? std::clamp<int64_t>(time_ms, 0, eff_dur)
             : std::max<int64_t>(0, time_ms);
         playhead_ms_ = clamped;
@@ -1389,27 +1631,31 @@ void V2HostWindow::scrubPlaybackToMs(int64_t time_ms, bool audio_probe) {
                 0,
                 duration_ms_ > 0 ? duration_ms_ : remap.source_ms
             );
-            if (active_decode_task_) {
-                (void)active_decode_task_->tryDrop();
-            }
-            active_decode_task_ = std::make_shared<media::DecodeTaskState>();
-            video_decoder_.requestAsyncSeekToTimeMs(src_ms, active_decode_task_);
+            pending_scrub_audio_probe_.store(audio_probe && !remap.is_frozen, std::memory_order_release);
+            pending_scrub_ms_.store(src_ms, std::memory_order_release);
             if (auto scrub_frame = video_decoder_.getFrameForScrub(src_ms)) {
                 current_frame_ = std::move(scrub_frame);
                 current_frame_index_ = current_frame_->frame_index;
             }
-            if (audio_probe && !remap.is_frozen) {
-                audio_engine_.scrubProbeTo(src_ms);
-            }
         }
         telemetry_dirty_ = true;
     }
+    markRenderDirty();
     emitPlayheadTelemetry();
 }
 
 void V2HostWindow::scrubEndPlayback() {
+    const int64_t final_scrub_ms = pending_scrub_ms_.exchange(-1, std::memory_order_acq_rel);
     {
         std::lock_guard<std::mutex> lock(playback_mutex_);
+        if (final_scrub_ms >= 0 && video_loaded_ && video_decoder_.isOpen()) {
+            if (active_decode_task_) {
+                (void)active_decode_task_->tryDrop();
+            }
+            active_decode_task_ = std::make_shared<media::DecodeTaskState>();
+            video_decoder_.requestAsyncSeekToTimeMs(final_scrub_ms, active_decode_task_);
+            last_decoded_source_ms_ = final_scrub_ms;
+        }
         scrubbing_ = false;
         playback_clock_.endScrub();
         audio_engine_.setScrubbing(false);
@@ -1423,6 +1669,7 @@ void V2HostWindow::scrubEndPlayback() {
         }
         telemetry_dirty_ = true;
     }
+    markRenderDirty();
     emitPlayheadTelemetry();
 }
 
@@ -1457,14 +1704,17 @@ void V2HostWindow::setShuttleRate(double rate) {
 }
 
 void V2HostWindow::setMonitorView(const std::string& zoom_mode, bool safe_area, bool rule_of_thirds) {
-    std::lock_guard<std::mutex> lock(state_mutex_);
-    if (zoom_mode == "fit" || zoom_mode == "50" || zoom_mode == "100" || zoom_mode == "200") {
-        monitor_zoom_mode_ = zoom_mode;
-    } else {
-        monitor_zoom_mode_ = "fit";
+    {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        if (zoom_mode == "fit" || zoom_mode == "50" || zoom_mode == "100" || zoom_mode == "200") {
+            monitor_zoom_mode_ = zoom_mode;
+        } else {
+            monitor_zoom_mode_ = "fit";
+        }
+        monitor_safe_area_ = safe_area;
+        monitor_rule_of_thirds_ = rule_of_thirds;
     }
-    monitor_safe_area_ = safe_area;
-    monitor_rule_of_thirds_ = rule_of_thirds;
+    markRenderDirty();
 }
 
 void V2HostWindow::stepPlaybackFrames(int64_t delta) {
@@ -1489,6 +1739,7 @@ void V2HostWindow::stepPlaybackFrames(int64_t delta) {
         playhead_precise_ms_ = static_cast<double>(playhead_ms_);
         telemetry_dirty_ = true;
     }
+    markRenderDirty();
     emitPlayheadTelemetry();
 }
 
@@ -1551,11 +1802,11 @@ int64_t V2HostWindow::currentDurationMs() const {
 }
 
 nlohmann::json V2HostWindow::playbackStateJson() const {
+    const int64_t seq_dur = session_bridge_
+        ? static_cast<int64_t>(session_bridge_->sequenceDurationMs())
+        : int64_t{0};
     std::lock_guard<std::mutex> lock(playback_mutex_);
-    const int64_t eff_dur = std::max(
-        duration_ms_,
-        session_bridge_ ? static_cast<int64_t>(session_bridge_->sequenceDurationMs()) : int64_t{0}
-    );
+    const int64_t eff_dur = std::max(duration_ms_, seq_dur);
     return {
         {"timeMs", playhead_ms_},
         {"durationMs", eff_dur},
@@ -1601,29 +1852,18 @@ void V2HostWindow::renderBlitTexture(
         rule_of_thirds = monitor_rule_of_thirds_;
     }
 
-    // Aspect-fit letterbox or explicit monitor zoom ("50" | "100" | "200") inside (vx, vy, vw, vh)
-    const double video_aspect = static_cast<double>(video_w) / static_cast<double>(video_h);
-    const double view_aspect = static_cast<double>(vw) / static_cast<double>(vh);
-    int draw_w = vw;
-    int draw_h = vh;
-    if (zoom_mode == "50") {
-        draw_w = std::max(1, video_w / 2);
-        draw_h = std::max(1, video_h / 2);
-    } else if (zoom_mode == "100") {
-        draw_w = video_w;
-        draw_h = video_h;
-    } else if (zoom_mode == "200") {
-        draw_w = video_w * 2;
-        draw_h = video_h * 2;
-    } else {
-        if (view_aspect > video_aspect) {
-            draw_w = std::max(1, static_cast<int>(std::lround(vh * video_aspect)));
-        } else {
-            draw_h = std::max(1, static_cast<int>(std::lround(vw / video_aspect)));
-        }
-    }
-    const int draw_x = vx + (vw - draw_w) / 2;
-    const int draw_y = vy + (vh - draw_h) / 2;
+    // Aspect-fit letterbox or explicit monitor zoom ("50" | "100" | "200") via single source of truth
+    const VideoContentLayout layout = computeVideoContentLayout(
+        video_w,
+        video_h,
+        static_cast<double>(vw),
+        static_cast<double>(vh),
+        zoom_mode
+    );
+    const int draw_w = std::max(1, static_cast<int>(std::lround(layout.phys_w)));
+    const int draw_h = std::max(1, static_cast<int>(std::lround(layout.phys_h)));
+    const int draw_x = vx + static_cast<int>(std::lround(layout.phys_x));
+    const int draw_y = vy + static_cast<int>(std::lround(layout.phys_y));
 
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glEnable(GL_SCISSOR_TEST);
@@ -1635,10 +1875,10 @@ void V2HostWindow::renderBlitTexture(
     glUseProgram(gl_blit_program_);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, tex_id);
-    glUniform1i(glGetUniformLocation(gl_blit_program_, "uTex"), 0);
-    glUniform2f(glGetUniformLocation(gl_blit_program_, "uDrawSize"), static_cast<float>(draw_w), static_cast<float>(draw_h));
-    glUniform1i(glGetUniformLocation(gl_blit_program_, "uSafeArea"), safe_area ? 1 : 0);
-    glUniform1i(glGetUniformLocation(gl_blit_program_, "uRuleOfThirds"), rule_of_thirds ? 1 : 0);
+    if (u_blit_tex_ >= 0) glUniform1i(u_blit_tex_, 0);
+    if (u_blit_draw_size_ >= 0) glUniform2f(u_blit_draw_size_, static_cast<float>(draw_w), static_cast<float>(draw_h));
+    if (u_blit_safe_area_ >= 0) glUniform1i(u_blit_safe_area_, safe_area ? 1 : 0);
+    if (u_blit_rule_of_thirds_ >= 0) glUniform1i(u_blit_rule_of_thirds_, rule_of_thirds ? 1 : 0);
 
     glBindVertexArray(gl_vao_);
     glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -1786,6 +2026,25 @@ void V2HostWindow::renderOpenGlFrame() {
                     }
                 }
             } else if (scrubbing_ && video_decoder_.isOpen()) {
+                // Drain coalesced scrub target at most once per 60 Hz frame tick.
+                const int64_t coalesced_ms = pending_scrub_ms_.exchange(-1, std::memory_order_acq_rel);
+                if (coalesced_ms >= 0) {
+                    if (active_decode_task_) {
+                        (void)active_decode_task_->tryDrop();
+                    }
+                    active_decode_task_ = std::make_shared<media::DecodeTaskState>();
+                    video_decoder_.requestAsyncSeekToTimeMs(coalesced_ms, active_decode_task_);
+                    last_decoded_source_ms_ = coalesced_ms;
+                    if (pending_scrub_audio_probe_.exchange(false, std::memory_order_acq_rel)) {
+                        audio_engine_.scrubProbeTo(coalesced_ms);
+                    }
+                }
+                if (auto f = video_decoder_.getFrameForScrub(playhead_ms_)) {
+                    current_frame_ = std::move(f);
+                    current_frame_index_ = current_frame_->frame_index;
+                }
+            } else if (video_decoder_.isOpen()) {
+                // Pick up newly completed async seek frame even while paused.
                 if (auto f = video_decoder_.getFrameForScrub(playhead_ms_)) {
                     current_frame_ = std::move(f);
                     current_frame_index_ = current_frame_->frame_index;
@@ -1807,25 +2066,62 @@ void V2HostWindow::renderOpenGlFrame() {
         const auto since_vu_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
             now - last_audio_levels_time_
         ).count();
-        if (since_vu_ms >= 33) {
+        if (since_vu_ms >= 33 && (playing_.load() || scrubbing_)) {
             should_push_audio_levels = true;
             last_audio_levels_time_ = now;
         }
     }
-
-    wglMakeCurrent(gl_dc_, gl_rc_);
 
     RECT target_rc{};
     GetClientRect(gl_hwnd_ ? gl_hwnd_ : host_hwnd_, &target_rc);
     const int fb_w = std::max<int>(1, target_rc.right - target_rc.left);
     const int fb_h = std::max<int>(1, target_rc.bottom - target_rc.top);
 
+    const uint64_t cur_frame_rev = frame_revision_.load(std::memory_order_acquire);
+    const uint64_t cur_scene_rev = session_bridge_ ? session_bridge_->renderRevision() : 0;
+    const int64_t cur_frame_pts = frame_to_draw ? frame_to_draw->time_ms : -1;
+    const bool cur_vis = viewport_visible_.load(std::memory_order_acquire);
+    const bool has_pending_scrub = pending_scrub_ms_.load(std::memory_order_acquire) >= 0;
+
+    // Smart Dirty-Frame Idle Skip: when paused and nothing changed, skip YUV upload, FBO passes, and SwapBuffers!
+    if (shouldSkipIdleRender(
+            playing_.load(std::memory_order_acquire),
+            scrubbing_,
+            has_pending_scrub,
+            cur_frame_rev,
+            last_rendered_revision_,
+            cur_scene_rev,
+            last_rendered_scene_revision_,
+            cur_frame_pts,
+            last_rendered_frame_pts_,
+            fb_w,
+            fb_h,
+            last_rendered_fb_w_,
+            last_rendered_fb_h_,
+            cur_vis,
+            last_rendered_viewport_visible_)) {
+        ++skipped_idle_frames_;
+        if (webview_ && should_push_telemetry) {
+            emitPlayheadTelemetry();
+        }
+        return;
+    }
+
+    last_rendered_revision_ = cur_frame_rev;
+    last_rendered_scene_revision_ = cur_scene_rev;
+    last_rendered_frame_pts_ = cur_frame_pts;
+    last_rendered_fb_w_ = fb_w;
+    last_rendered_fb_h_ = fb_h;
+    last_rendered_viewport_visible_ = cur_vis;
+
+    wglMakeCurrent(gl_dc_, gl_rc_);
+
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, fb_w, fb_h);
     glClearColor(0.059f, 0.063f, 0.071f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
 
-    if (!viewport_visible_.load()) {
+    if (!cur_vis) {
         SwapBuffers(gl_dc_);
         if (webview_ && should_push_telemetry) {
             emitPlayheadTelemetry();
@@ -1843,10 +2139,11 @@ void V2HostWindow::renderOpenGlFrame() {
             std::lock_guard<std::mutex> lock(state_mutex_);
             rect = viewport_rect_;
         }
-        vx = static_cast<int>(std::lround(rect.x * rect.dpr));
-        vw = std::max(1, static_cast<int>(std::lround(rect.width * rect.dpr)));
-        vh = std::max(1, static_cast<int>(std::lround(rect.height * rect.dpr)));
-        vy = std::max(0, fb_h - static_cast<int>(std::lround((rect.y + rect.height) * rect.dpr)));
+        const PhysicalStageRect phys = computePhysicalStageRect(fb_w, fb_h, rect);
+        vx = phys.x;
+        vw = phys.width;
+        vh = phys.height;
+        vy = phys.y_gl;
     }
 
     if (use_video && frame_to_draw && compositor_ready_) {
@@ -1899,9 +2196,9 @@ void V2HostWindow::renderOpenGlFrame() {
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glViewport(vx, vy, vw, vh);
         glUseProgram(gl_program_);
-        glUniform1f(glGetUniformLocation(gl_program_, "uTime"), playing_.load() ? elapsed_sec : 0.0f);
-        glUniform2f(glGetUniformLocation(gl_program_, "uResolution"), static_cast<float>(vw), static_cast<float>(vh));
-        glUniform1i(glGetUniformLocation(gl_program_, "uPatternMode"), pattern_mode_.load());
+        if (u_poc_time_ >= 0) glUniform1f(u_poc_time_, playing_.load() ? elapsed_sec : 0.0f);
+        if (u_poc_resolution_ >= 0) glUniform2f(u_poc_resolution_, static_cast<float>(vw), static_cast<float>(vh));
+        if (u_poc_pattern_mode_ >= 0) glUniform1i(u_poc_pattern_mode_, pattern_mode_.load());
 
         glBindVertexArray(gl_vao_);
         glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -1938,6 +2235,10 @@ void V2HostWindow::emitAudioLevelsTelemetry() {
 void V2HostWindow::emitPlayheadTelemetry() {
     if (!webview_ || shut_down_) return;
 
+    const int64_t seq_dur = session_bridge_
+        ? static_cast<int64_t>(session_bridge_->sequenceDurationMs())
+        : int64_t{0};
+
     nlohmann::json payload;
     {
         std::lock_guard<std::mutex> lock(playback_mutex_);
@@ -1946,10 +2247,7 @@ void V2HostWindow::emitPlayheadTelemetry() {
             : std::chrono::duration_cast<std::chrono::milliseconds>(
                   std::chrono::steady_clock::now() - start_time_
               ).count();
-        const int64_t eff_dur = std::max(
-            duration_ms_,
-            session_bridge_ ? static_cast<int64_t>(session_bridge_->sequenceDurationMs()) : int64_t{0}
-        );
+        const int64_t eff_dur = std::max(duration_ms_, seq_dur);
         const auto pool_stats = decoder_pool_.stats();
         const size_t active_decoders =
             (video_loaded_ && video_decoder_.isOpen() ? size_t{1} : size_t{0}) +
@@ -2198,6 +2496,20 @@ void V2HostWindow::finalizeWebView2Setup() {
         ctrl2->put_DefaultBackgroundColor(transparent);
     }
 
+    // Lock WebView2 BoundsMode to RAW PHYSICAL PIXELS so put_Bounds(GetClientRect) and
+    // DirectComposition visual coordinates match OpenGL's physical framebuffer 1:1 at 100%-175% DPI.
+    Microsoft::WRL::ComPtr<ICoreWebView2Controller3> ctrl3;
+    if (SUCCEEDED(webview_controller_.As(&ctrl3)) && ctrl3) {
+        ctrl3->put_BoundsMode(COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS);
+        ctrl3->put_ShouldDetectMonitorScaleChanges(TRUE);
+        if (host_hwnd_) {
+            const UINT dpi = GetDpiForWindow(host_hwnd_);
+            if (dpi >= 48) {
+                ctrl3->put_RasterizationScale(static_cast<double>(dpi) / 96.0);
+            }
+        }
+    }
+
     // Map strict local virtual hosts (no file:// or open localhost ports)
     Microsoft::WRL::ComPtr<ICoreWebView2_3> webview3;
     if (SUCCEEDED(webview_.As(&webview3)) && webview3) {
@@ -2278,6 +2590,28 @@ void V2HostWindow::resizeWebView2ToClient() {
     RECT bounds{};
     GetClientRect(host_hwnd_, &bounds);
     webview_controller_->put_Bounds(bounds);
+}
+
+void V2HostWindow::applyDwmTheme(bool is_dark) {
+    if (!host_hwnd_) return;
+    const BOOL dark_mode = is_dark ? TRUE : FALSE;
+    DwmSetWindowAttribute(host_hwnd_, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark_mode, sizeof(dark_mode));
+    const DWORD corner_pref = 2 /* DWMWCP_ROUND */;
+    DwmSetWindowAttribute(host_hwnd_, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &corner_pref, sizeof(corner_pref));
+    const COLORREF border_col = is_dark ? RGB(39, 41, 47) : RGB(214, 217, 224);
+    DwmSetWindowAttribute(host_hwnd_, 34 /* DWMWA_BORDER_COLOR */, &border_col, sizeof(border_col));
+}
+
+void V2HostWindow::pushWindowStateToUi() {
+    if (!host_hwnd_ || !webview_ || shut_down_) return;
+    const bool maximized = (IsZoomed(host_hwnd_) != FALSE);
+    if (maximized != last_maximized_state_) {
+        last_maximized_state_ = maximized;
+        enqueueJsonToUiThreadSafe(bridge::RpcDispatcher::makePushEventJson(
+            "window.stateChanged",
+            {{"maximized", maximized}}
+        ));
+    }
 }
 
 void V2HostWindow::postJsonToUi(const std::string& utf8_json) {
@@ -2517,9 +2851,63 @@ LRESULT CALLBACK V2HostWindow::presenterWndProc(HWND hwnd, UINT msg, WPARAM wpar
 
 LRESULT V2HostWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     switch (msg) {
+        case WM_NCCALCSIZE: {
+            if (wparam == TRUE && lparam != 0) {
+                if (IsZoomed(hwnd)) {
+                    auto* ncp = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
+                    const UINT dpi = GetDpiForWindow(hwnd);
+                    const UINT safe_dpi = (dpi >= 48) ? dpi : 96;
+                    const int pad = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, safe_dpi);
+                    const int fx = GetSystemMetricsForDpi(SM_CXFRAME, safe_dpi) + pad;
+                    const int fy = GetSystemMetricsForDpi(SM_CYFRAME, safe_dpi) + pad;
+                    ncp->rgrc[0].left += fx;
+                    ncp->rgrc[0].top += fy;
+                    ncp->rgrc[0].right -= fx;
+                    ncp->rgrc[0].bottom -= fy;
+                }
+                return 0;
+            }
+            break;
+        }
+
+        case WM_NCHITTEST: {
+            if (!IsZoomed(hwnd)) {
+                RECT wr{};
+                GetWindowRect(hwnd, &wr);
+                const int px = GET_X_LPARAM(lparam);
+                const int py = GET_Y_LPARAM(lparam);
+                const UINT dpi = GetDpiForWindow(hwnd);
+                const int border = std::max(6, static_cast<int>(std::lround(6.0 * ((dpi >= 48) ? dpi : 96) / 96.0)));
+                const bool left = (px >= wr.left && px < wr.left + border);
+                const bool right = (px <= wr.right && px > wr.right - border);
+                const bool top = (py >= wr.top && py < wr.top + border);
+                const bool bottom = (py <= wr.bottom && py > wr.bottom - border);
+                if (top && left) return HTTOPLEFT;
+                if (top && right) return HTTOPRIGHT;
+                if (bottom && left) return HTBOTTOMLEFT;
+                if (bottom && right) return HTBOTTOMRIGHT;
+                if (left) return HTLEFT;
+                if (right) return HTRIGHT;
+                if (top) return HTTOP;
+                if (bottom) return HTBOTTOM;
+            }
+            return HTCLIENT;
+        }
+
         case WM_SIZE:
+            markRenderDirty();
             resizeWebView2ToClient();
             syncGlViewportBounds();
+            pushWindowStateToUi();
+            return 0;
+
+        case WM_PAINT:
+            markRenderDirty();
+            break;
+
+        case kMsgWindowStartDrag:
+            ReleaseCapture();
+            SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
             return 0;
 
         case WM_DPICHANGED: {
@@ -2534,6 +2922,15 @@ LRESULT V2HostWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     suggested->bottom - suggested->top,
                     SWP_NOZORDER | SWP_NOACTIVATE
                 );
+            }
+            if (webview_controller_) {
+                Microsoft::WRL::ComPtr<ICoreWebView2Controller3> ctrl3;
+                if (SUCCEEDED(webview_controller_.As(&ctrl3)) && ctrl3) {
+                    const UINT new_dpi = LOWORD(wparam);
+                    if (new_dpi >= 48) {
+                        ctrl3->put_RasterizationScale(static_cast<double>(new_dpi) / 96.0);
+                    }
+                }
             }
             resizeWebView2ToClient();
             syncGlViewportBounds();

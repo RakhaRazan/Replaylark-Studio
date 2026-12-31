@@ -19,6 +19,42 @@ const char* snapSourceToString(SnapSource src) noexcept {
     return "clip_edge";
 }
 
+uint64_t TimelineSnapIndex::hashExcludedSet(const std::unordered_set<std::string>& excluded) noexcept {
+    // Order-independent XOR/sum FNV-1a hash of excluded strip IDs + count.
+    uint64_t acc = static_cast<uint64_t>(excluded.size()) * 1099511628211ULL;
+    for (const auto& s : excluded) {
+        uint64_t h = 14695981039346656037ULL;
+        for (unsigned char c : s) {
+            h ^= c;
+            h *= 1099511628211ULL;
+        }
+        acc ^= (h + 0x9E3779B97F4A7C15ULL);
+    }
+    return acc;
+}
+
+void TimelineSnapIndex::ensureBuilt(
+    const SequenceModel& model,
+    const std::unordered_set<std::string>& excluded_strip_ids,
+    Ticks90k playhead_ticks
+) {
+    const uint64_t rev = model.mutationRevision();
+    const size_t cnt = model.strips().size();
+    const uint64_t ex_hash = hashExcludedSet(excluded_strip_ids);
+    if (!snap_index_dirty_ &&
+        rev == cached_model_revision_ &&
+        cnt == cached_strip_count_ &&
+        playhead_ticks == cached_playhead_ticks_ &&
+        ex_hash == cached_excluded_hash_) {
+        return;
+    }
+    build(model, excluded_strip_ids, playhead_ticks);
+    cached_model_revision_ = rev;
+    cached_strip_count_ = cnt;
+    cached_playhead_ticks_ = playhead_ticks;
+    cached_excluded_hash_ = ex_hash;
+}
+
 void TimelineSnapIndex::build(
     const SequenceModel& model,
     const std::unordered_set<std::string>& excluded_strip_ids,
@@ -71,6 +107,8 @@ void TimelineSnapIndex::build(
             return static_cast<int>(a.kind) < static_cast<int>(b.kind);
         }
     );
+    snap_index_dirty_ = false;
+    ++rebuild_count_;
 }
 
 MagneticSnapResult TimelineSnapIndex::computeMagneticSnap(

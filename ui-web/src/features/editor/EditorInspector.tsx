@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   rpcBridge,
   type AudioDuckingState,
@@ -7,9 +7,12 @@ import {
   type EffectDescriptorItem,
   type EffectInstanceItem,
   type GraphicObjectItem,
+  type JobsTelemetryPayload,
   type KeyframeInterpMode,
   type PitchModeId,
   type SceneDimmingState,
+  type StabilizationMode,
+  type StabilizationStatusPayload,
   type TimelineSequencePayload,
   type TimelineStripItem,
   type TurfKeyingState,
@@ -17,6 +20,7 @@ import {
 import { useI18n } from "../../i18n/useI18n";
 import { DragNumber } from "./DragNumber";
 import { KeyframeCurveDrawer } from "./KeyframeCurveDrawer";
+import { ProColorPicker } from "./ProColorPicker";
 
 const TICKS_PER_MS = 90;
 
@@ -108,6 +112,96 @@ export function EditorInspector({
   const [ltSub, setLtSub] = useState("");
   const [addFxOpen, setAddFxOpen] = useState(false);
   const [openCurveKeys, setOpenCurveKeys] = useState<Record<string, boolean>>({});
+  const [stabStatus, setStabStatus] = useState<StabilizationStatusPayload | null>(null);
+  const [stabBusy, setStabBusy] = useState(false);
+  const [customColorTarget, setCustomColorTarget] = useState<
+    null | "primary" | "text_color" | "text_bg_color" | "batch"
+  >(null);
+
+  const selectedVideoStripId =
+    selectedStrip && selectedStrip.track === 0 ? selectedStrip.id : null;
+
+  useEffect(() => {
+    if (!selectedVideoStripId) {
+      setStabStatus(null);
+      setStabBusy(false);
+      return;
+    }
+    let cancelled = false;
+    const fetchStatus = () => {
+      void rpcBridge
+        .invoke<StabilizationStatusPayload>("stabilize.getStatus", {
+          stripId: selectedVideoStripId,
+        })
+        .then((res) => {
+          if (!cancelled && res) setStabStatus(res);
+        })
+        .catch(() => {});
+    };
+    fetchStatus();
+
+    const unsub = rpcBridge.subscribeTelemetry<JobsTelemetryPayload>(
+      "telemetry.jobs",
+      (ev) => {
+        const myJob = (ev.jobs ?? []).find(
+          (j) => j.kind === "stabilize" && j.stripId === selectedVideoStripId
+        );
+        if (!myJob) return;
+        const active =
+          myJob.state === "waiting" ||
+          myJob.state === "processing" ||
+          myJob.state === "paused";
+        setStabBusy(active);
+        if (myJob.state === "done") {
+          fetchStatus();
+        }
+      }
+    );
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [selectedVideoStripId]);
+
+  const updateStabParams = (
+    patch: Partial<{
+      enabled: boolean;
+      mode: StabilizationMode;
+      smoothingFrames: number;
+      maxZoomPct: number;
+      zoomSpeed: number;
+    }>
+  ) => {
+    if (!selectedVideoStripId || !stabStatus) return;
+    const next = {
+      enabled: patch.enabled ?? stabStatus.settings.enabled,
+      mode: patch.mode ?? stabStatus.settings.mode,
+      smoothingFrames: patch.smoothingFrames ?? stabStatus.settings.smoothingFrames,
+      maxZoomPct: patch.maxZoomPct ?? stabStatus.settings.maxZoomPct,
+      zoomSpeed: patch.zoomSpeed ?? stabStatus.settings.zoomSpeed,
+    };
+    setStabStatus((prev) =>
+      prev
+        ? {
+            ...prev,
+            settings: {
+              ...prev.settings,
+              ...next,
+              maxZoomCap: next.maxZoomPct / 100,
+            },
+          }
+        : prev
+    );
+    void rpcBridge
+      .invoke<StabilizationStatusPayload>("stabilize.setParams", {
+        stripId: selectedVideoStripId,
+        ...next,
+      })
+      .then((res) => {
+        if (res && res.settings) setStabStatus(res);
+      })
+      .catch(() => {});
+  };
 
   const selectedObjects = objects.filter((o) => selectedIds.includes(o.id));
   const single = selectedObjects.length === 1 ? selectedObjects[0] : null;
@@ -635,22 +729,49 @@ export function EditorInspector({
               >
                 {t("multi_select.shared_color")}
               </div>
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 {QUICK_SWATCHES.map((hex) => (
                   <button
                     key={hex}
                     type="button"
-                    className="h-5 w-5 rounded-full border"
-                    style={{
-                      backgroundColor: hex,
-                      borderColor: "var(--rl-border-strong)",
-                    }}
+                    className="h-5 w-5 rounded-full border border-(--rl-border-strong)"
+                    style={{ backgroundColor: hex }}
                     onClick={() =>
                       onUpdateObjects(selectedIds, { primary_color: hex })
                     }
                   />
                 ))}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCustomColorTarget((prev) => (prev === "batch" ? null : "batch"))
+                  }
+                  className="flex items-center gap-1.5 rounded-full border border-(--rl-border-strong) bg-(--rl-bg-elevated) px-2 py-0.5 text-[10px] font-semibold text-(--rl-text-primary)"
+                >
+                  <span
+                    className="h-3.5 w-3.5 rounded-full"
+                    style={{
+                      background:
+                        "conic-gradient(#ef4444, #facc15, #10b981, #22d3ee, #5b4ce6, #e879f9, #ef4444)",
+                    }}
+                  />
+                  <span>{t("color_picker.custom")}</span>
+                </button>
               </div>
+              {customColorTarget === "batch" && (
+                <ProColorPicker
+                  color={selectedObjects[0]?.style.primary_color || "#F8B4CB"}
+                  alpha={selectedObjects[0]?.style.opacity ?? 0.9}
+                  onChange={(hex, a) =>
+                    onUpdateObjects(
+                      selectedIds,
+                      { primary_color: hex, opacity: a },
+                      "batch_color"
+                    )
+                  }
+                  onClose={() => setCustomColorTarget(null)}
+                />
+              )}
             </div>
 
             <label className="flex flex-col gap-1">
@@ -709,26 +830,258 @@ export function EditorInspector({
               </span>
             </div>
 
-            {/* Color Swatches */}
-            <div className="flex items-center gap-1.5">
-              {QUICK_SWATCHES.map((hex) => (
+            {/* Color Swatches + Inline Pro Color Picker */}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {QUICK_SWATCHES.map((hex) => (
+                  <button
+                    key={hex}
+                    type="button"
+                    className="h-5 w-5 rounded-full border"
+                    style={{
+                      backgroundColor: hex,
+                      borderColor:
+                        single.style.primary_color?.toUpperCase() === hex
+                          ? "var(--rl-accent-highlight)"
+                          : "var(--rl-border-strong)",
+                    }}
+                    onClick={() =>
+                      onUpdateObjects([single.id], { primary_color: hex })
+                    }
+                  />
+                ))}
                 <button
-                  key={hex}
                   type="button"
-                  className="h-5 w-5 rounded-full border"
-                  style={{
-                    backgroundColor: hex,
-                    borderColor:
-                      single.style.primary_color?.toUpperCase() === hex
-                        ? "var(--rl-accent-highlight)"
-                        : "var(--rl-border-strong)",
-                  }}
                   onClick={() =>
-                    onUpdateObjects([single.id], { primary_color: hex })
+                    setCustomColorTarget((prev) => (prev === "primary" ? null : "primary"))
                   }
+                  title={t("color_picker.open_custom")}
+                  className="flex items-center gap-1.5 rounded-full border border-(--rl-border-strong) bg-(--rl-bg-elevated) px-2 py-0.5 font-mono text-[10px] font-semibold text-(--rl-text-primary)"
+                >
+                  <span
+                    className="h-3.5 w-3.5 rounded-full border border-white/40"
+                    style={{ backgroundColor: single.style.primary_color || "#F8B4CB" }}
+                  />
+                  <span>{(single.style.primary_color || "#F8B4CB").toUpperCase()}</span>
+                </button>
+              </div>
+              {customColorTarget === "primary" && (
+                <ProColorPicker
+                  color={single.style.primary_color || "#F8B4CB"}
+                  alpha={single.style.opacity}
+                  onChange={(hex, a) =>
+                    onUpdateObjects(
+                      [single.id],
+                      { primary_color: hex, opacity: a },
+                      `color_${single.id}`
+                    )
+                  }
+                  onClose={() => setCustomColorTarget(null)}
                 />
-              ))}
+              )}
             </div>
+
+            {/* Rotation (DragNumber) */}
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="text-(--rl-text-secondary)">
+                {t("gizmo_telestration.rotation")}
+              </span>
+              <DragNumber
+                value={Number(single.rotation_deg ?? 0)}
+                min={-180}
+                max={180}
+                step={1}
+                defaultValue={0}
+                unit="deg"
+                precision={1}
+                ariaLabel={t("gizmo_telestration.rotation")}
+                onChange={(v) =>
+                  onUpdateObjects(
+                    [single.id],
+                    { rotation_deg: v },
+                    `rot_${single.id}`
+                  )
+                }
+              />
+            </div>
+
+            {/* Text Callout Full Controls */}
+            {single.object_type === "text_callout" && (
+              <div className="space-y-2.5 rounded-lg border border-(--rl-border-subtle) bg-(--rl-bg-elevated) p-2.5">
+                <div className="text-[11px] font-bold text-(--rl-text-primary)">
+                  {t("text_tool.inspector_title")}
+                </div>
+                <textarea
+                  rows={2}
+                  value={String(single.geometry.text ?? "")}
+                  onChange={(e) =>
+                    onUpdateObjects(
+                      [single.id],
+                      { text: e.target.value },
+                      `txt_${single.id}`
+                    )
+                  }
+                  placeholder={t("telestration.callout_placeholder")}
+                  aria-label={t("text_tool.content_label")}
+                  className="w-full resize-none rounded-md border border-(--rl-border-subtle) bg-(--rl-bg-surface) px-2 py-1.5 text-xs text-(--rl-text-primary) outline-none focus:border-(--rl-accent)"
+                />
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-(--rl-text-secondary)">
+                    {t("text_tool.font_size")}
+                  </span>
+                  <DragNumber
+                    value={Number(single.style.font_size_px ?? 28)}
+                    min={14}
+                    max={96}
+                    step={1}
+                    defaultValue={28}
+                    unit="px"
+                    precision={0}
+                    ariaLabel={t("text_tool.font_size")}
+                    onChange={(v) =>
+                      onUpdateObjects(
+                        [single.id],
+                        { font_size_px: Math.round(v) },
+                        `fsz_${single.id}`
+                      )
+                    }
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <label className="flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(single.style.font_bold ?? true)}
+                      onChange={(e) =>
+                        onUpdateObjects([single.id], { font_bold: e.target.checked })
+                      }
+                      className="accent-(--rl-accent)"
+                    />
+                    <span>{t("text_tool.bold")}</span>
+                  </label>
+                  <label className="flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(single.style.text_border_enabled ?? true)}
+                      onChange={(e) =>
+                        onUpdateObjects([single.id], {
+                          text_border_enabled: e.target.checked,
+                        })
+                      }
+                      className="accent-(--rl-accent)"
+                    />
+                    <span>{t("text_tool.border")}</span>
+                  </label>
+                </div>
+
+                {/* Text Color Trigger */}
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-(--rl-text-secondary)">
+                    {t("text_tool.text_color")}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCustomColorTarget((prev) =>
+                        prev === "text_color" ? null : "text_color"
+                      )
+                    }
+                    className="flex items-center gap-1.5 rounded-md border border-(--rl-border-strong) bg-(--rl-bg-surface) px-2 py-0.5 font-mono text-[10px]"
+                  >
+                    <span
+                      className="h-3 w-3 rounded-sm border border-white/40"
+                      style={{ backgroundColor: single.style.text_color || "#FFFFFF" }}
+                    />
+                    <span>{(single.style.text_color || "#FFFFFF").toUpperCase()}</span>
+                  </button>
+                </div>
+                {customColorTarget === "text_color" && (
+                  <ProColorPicker
+                    color={single.style.text_color || "#FFFFFF"}
+                    showAlpha={false}
+                    onChange={(hex) =>
+                      onUpdateObjects(
+                        [single.id],
+                        { text_color: hex },
+                        `tcol_${single.id}`
+                      )
+                    }
+                    onClose={() => setCustomColorTarget(null)}
+                  />
+                )}
+
+                {/* Background Pill Toggle + Color + Opacity */}
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <label className="flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(single.style.text_bg_enabled ?? true)}
+                      onChange={(e) =>
+                        onUpdateObjects([single.id], {
+                          text_bg_enabled: e.target.checked,
+                        })
+                      }
+                      className="accent-(--rl-accent)"
+                    />
+                    <span>{t("text_tool.bg_pill")}</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCustomColorTarget((prev) =>
+                        prev === "text_bg_color" ? null : "text_bg_color"
+                      )
+                    }
+                    className="flex items-center gap-1.5 rounded-md border border-(--rl-border-strong) bg-(--rl-bg-surface) px-2 py-0.5 font-mono text-[10px]"
+                  >
+                    <span
+                      className="h-3 w-3 rounded-sm border border-white/40"
+                      style={{ backgroundColor: single.style.text_bg_color || "#0F1012" }}
+                    />
+                    <span>{(single.style.text_bg_color || "#0F1012").toUpperCase()}</span>
+                  </button>
+                </div>
+                {customColorTarget === "text_bg_color" && (
+                  <ProColorPicker
+                    color={single.style.text_bg_color || "#0F1012"}
+                    alpha={Number(single.style.text_bg_opacity ?? 0.86)}
+                    onChange={(hex, a) =>
+                      onUpdateObjects(
+                        [single.id],
+                        { text_bg_color: hex, text_bg_opacity: a },
+                        `tbg_${single.id}`
+                      )
+                    }
+                    onClose={() => setCustomColorTarget(null)}
+                  />
+                )}
+                {Boolean(single.style.text_bg_enabled ?? true) && (
+                  <label className="flex flex-col gap-1">
+                    <div className="flex justify-between text-[10px] text-(--rl-text-secondary)">
+                      <span>{t("text_tool.bg_opacity")}</span>
+                      <span className="font-mono tabular-nums">
+                        {Math.round(Number(single.style.text_bg_opacity ?? 0.86) * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={Number(single.style.text_bg_opacity ?? 0.86)}
+                      onChange={(e) =>
+                        onUpdateObjects(
+                          [single.id],
+                          { text_bg_opacity: Number(e.target.value) },
+                          `tbgop_${single.id}`
+                        )
+                      }
+                      className="accent-(--rl-accent)"
+                    />
+                  </label>
+                )}
+              </div>
+            )}
 
             {/* Opacity */}
             <label className="flex flex-col gap-1">
@@ -1048,6 +1401,183 @@ export function EditorInspector({
                     <option value="s_curve">{t("audio_e3.curve_s_curve")}</option>
                   </select>
                 </div>
+              </div>
+            )}
+
+            {/* Phase E5: 2-Pass Sideline Stabilization Card (0 extra VRAM) */}
+            {selectedVideoStripId && (
+              <div className="space-y-2 rounded-lg border border-(--rl-border-subtle) bg-(--rl-bg-elevated) p-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-(--rl-text-primary)">
+                    {t("stabilize_e5.title")}
+                  </span>
+                  {stabStatus?.analyzed && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateStabParams({ enabled: !stabStatus.settings.enabled })
+                      }
+                      className={`rl-btn rl-btn-ghost px-1.5 py-0.5 text-[10px] ${
+                        stabStatus.settings.enabled
+                          ? "text-(--rl-accent-text)"
+                          : "text-(--rl-text-muted) line-through"
+                      }`}
+                    >
+                      {stabStatus.settings.enabled ? t("common.on") : t("common.off")}
+                    </button>
+                  )}
+                </div>
+
+                {!stabStatus?.analyzed ? (
+                  <div className="space-y-1.5">
+                    <p className="text-[10px] text-(--rl-text-muted)">
+                      {t("stabilize_e5.desc_card")}
+                    </p>
+                    <button
+                      type="button"
+                      disabled={stabBusy}
+                      onClick={() => {
+                        setStabBusy(true);
+                        void rpcBridge
+                          .invoke("stabilize.analyze", {
+                            stripId: selectedVideoStripId,
+                          })
+                          .catch(() => setStabBusy(false));
+                      }}
+                      className="rl-btn rl-btn-primary w-full py-1.5 text-[11px] disabled:opacity-50"
+                    >
+                      {stabBusy
+                        ? t("stabilize_e5.analyzing_pill")
+                        : t("stabilize_e5.analyze_btn")}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between font-mono text-[10px] text-(--rl-text-secondary) tabular-nums">
+                      <span>{stabStatus.frameCount} f</span>
+                      <span>
+                        {Math.round(stabStatus.avgConfidence * 100)}% conf
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="text-(--rl-text-secondary)">
+                        {t("stabilize_e5.mode_label")}
+                      </span>
+                      <select
+                        value={stabStatus.settings.mode}
+                        onChange={(e) =>
+                          updateStabParams({
+                            mode: e.target.value as StabilizationMode,
+                          })
+                        }
+                        className="rounded border border-(--rl-border-subtle) bg-(--rl-bg-surface) px-1.5 py-0.5 text-[10px] text-(--rl-text-primary)"
+                      >
+                        <option value="football_pan">
+                          {t("stabilize_e5.mode_football_pan")}
+                        </option>
+                        <option value="gaussian_smooth">
+                          {t("stabilize_e5.mode_gaussian")}
+                        </option>
+                        <option value="tripod_lock">
+                          {t("stabilize_e5.mode_tripod")}
+                        </option>
+                      </select>
+                    </div>
+
+                    <label className="flex flex-col gap-1">
+                      <div className="flex justify-between text-[10px]">
+                        <span className="text-(--rl-text-secondary)">
+                          {t("stabilize_e5.smoothing_label")}
+                        </span>
+                        <span className="font-mono tabular-nums">
+                          {stabStatus.settings.smoothingFrames} f
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={5}
+                        max={60}
+                        step={1}
+                        value={stabStatus.settings.smoothingFrames}
+                        onChange={(e) =>
+                          updateStabParams({
+                            smoothingFrames: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-(--rl-accent)"
+                      />
+                    </label>
+
+                    <label className="flex flex-col gap-1">
+                      <div className="flex justify-between text-[10px]">
+                        <span className="text-(--rl-text-secondary)">
+                          {t("stabilize_e5.max_zoom_label")}
+                        </span>
+                        <span className="font-mono tabular-nums">
+                          {stabStatus.settings.maxZoomPct}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={100}
+                        max={125}
+                        step={1}
+                        value={stabStatus.settings.maxZoomPct}
+                        onChange={(e) =>
+                          updateStabParams({
+                            maxZoomPct: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-(--rl-accent)"
+                      />
+                    </label>
+
+                    <label className="flex flex-col gap-1">
+                      <div className="flex justify-between text-[10px]">
+                        <span className="text-(--rl-text-secondary)">
+                          {t("stabilize_e5.zoom_speed_label")}
+                        </span>
+                        <span className="font-mono tabular-nums">
+                          {stabStatus.settings.zoomSpeed.toFixed(2)}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.05}
+                        max={0.5}
+                        step={0.05}
+                        value={stabStatus.settings.zoomSpeed}
+                        onChange={(e) =>
+                          updateStabParams({
+                            zoomSpeed: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-(--rl-accent)"
+                      />
+                    </label>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void rpcBridge
+                          .invoke("stabilize.clear", {
+                            stripId: selectedVideoStripId,
+                          })
+                          .then(() =>
+                            setStabStatus((prev) =>
+                              prev
+                                ? { ...prev, analyzed: false, frameCount: 0 }
+                                : null
+                            )
+                          );
+                      }}
+                      className="rl-btn w-full py-1 text-[10px] text-red-400"
+                    >
+                      {t("stabilize_e5.clear_btn")}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 

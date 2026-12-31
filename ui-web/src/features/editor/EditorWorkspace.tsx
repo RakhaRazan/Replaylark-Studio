@@ -12,6 +12,7 @@ import {
   type TrackingCompleteEvent,
   type TrackingProgressEvent,
   type TurfKeyingState,
+  type VideoContentRect,
   type ViewportCompositionMode,
 } from "../../bridge/rpc";
 import { TransportBar } from "../../components/TransportBar";
@@ -167,6 +168,121 @@ export default function EditorWorkspace({
 
   const stageWrapRef = useRef<HTMLDivElement | null>(null);
   const playheadMsRef = useRef<number>(0);
+  const [stageSize, setStageSize] = useState<{ width: number; height: number }>({
+    width: 1280,
+    height: 720,
+  });
+  const [normVideoRect, setNormVideoRect] = useState<{
+    normX: number;
+    normY: number;
+    normW: number;
+    normH: number;
+  } | null>(null);
+  const editingTextIdRef = useRef<string | null>(null);
+
+  // Track exact CSS pixel dimensions of stageRef AND sync native viewport.setRect (fixes <Suspense> mount!)
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    let cancelled = false;
+    const syncSize = () => {
+      const r = el.getBoundingClientRect();
+      if (r.width > 1 && r.height > 1) {
+        setStageSize({ width: r.width, height: r.height });
+        const rootRect = document.documentElement.getBoundingClientRect();
+        const dpr =
+          typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
+        void rpcBridge
+          .invoke<{ videoContentRect?: VideoContentRect }>("viewport.setRect", {
+            x: r.left,
+            y: r.top,
+            width: Math.max(1, r.width),
+            height: Math.max(1, r.height),
+            dpr,
+            clientWidth: rootRect.width > 1 ? rootRect.width : window.innerWidth,
+            clientHeight: rootRect.height > 1 ? rootRect.height : window.innerHeight,
+          })
+          .then((res) => {
+            if (cancelled) return;
+            const vc = res?.videoContentRect;
+            if (
+              vc &&
+              typeof vc.normX === "number" &&
+              typeof vc.normY === "number" &&
+              typeof vc.normW === "number" &&
+              typeof vc.normH === "number"
+            ) {
+              setNormVideoRect({
+                normX: vc.normX,
+                normY: vc.normY,
+                normW: vc.normW,
+                normH: vc.normH,
+              });
+            }
+          })
+          .catch(() => {});
+      }
+    };
+    syncSize();
+    const ro = new ResizeObserver(syncSize);
+    ro.observe(el);
+    ro.observe(document.documentElement);
+    window.addEventListener("resize", syncSize);
+    return () => {
+      cancelled = true;
+      ro.disconnect();
+      window.removeEventListener("resize", syncSize);
+    };
+  }, [stageRef]);
+
+  // Derive videoContentRect in exact CSS pixels from C++ normalized stage UV (DPI-independent!)
+  const videoContentRect: VideoContentRect = (() => {
+    const vwCss = Math.max(1, stageSize.width);
+    const vhCss = Math.max(1, stageSize.height);
+    if (normVideoRect) {
+      return {
+        x: normVideoRect.normX * vwCss,
+        y: normVideoRect.normY * vhCss,
+        width: normVideoRect.normW * vwCss,
+        height: normVideoRect.normH * vhCss,
+        ...normVideoRect,
+      };
+    }
+    const dpr =
+      typeof window !== "undefined"
+        ? Math.max(0.5, Math.min(4, window.devicePixelRatio || 1))
+        : 1;
+    const vw = vwCss * dpr;
+    const vh = vhCss * dpr;
+    const vidW = Math.max(1, scene.videoWidth || 1280);
+    const vidH = Math.max(1, scene.videoHeight || 720);
+    const videoAspect = vidW / vidH;
+    const viewAspect = vw / vh;
+    let drawW = vw;
+    let drawH = vh;
+    if (monitorZoom === "50") {
+      drawW = Math.max(1, vidW * 0.5);
+      drawH = Math.max(1, vidH * 0.5);
+    } else if (monitorZoom === "100") {
+      drawW = vidW;
+      drawH = vidH;
+    } else if (monitorZoom === "200") {
+      drawW = vidW * 2;
+      drawH = vidH * 2;
+    } else {
+      if (viewAspect > videoAspect) {
+        drawW = Math.max(1, vh * videoAspect);
+      } else {
+        drawH = Math.max(1, vw / videoAspect);
+      }
+    }
+    return {
+      x: ((vw - drawW) * 0.5) / dpr,
+      y: ((vh - drawH) * 0.5) / dpr,
+      width: drawW / dpr,
+      height: drawH / dpr,
+    };
+  })();
 
   // Register ExportModal with centralized ref-counted airspace lock (QW-1)
   useEffect(() => {
@@ -371,7 +487,7 @@ export default function EditorWorkspace({
   const handleCreateObject = async (
     type: Exclude<EditorToolId, "select">,
     coords: Record<string, unknown>
-  ) => {
+  ): Promise<string | null> => {
     onSetEditDomain("editor");
     try {
       const res = await rpcBridge.invoke<{
@@ -383,12 +499,17 @@ export default function EditorWorkspace({
         timeMs: playheadMsRef.current,
       });
       if (res.scene) setScene(res.scene);
-      if (res.object?.id) setSelectedIds([res.object.id]);
+      if (res.object?.id) {
+        setSelectedIds([res.object.id]);
+        return res.object.id;
+      }
+      return null;
     } catch (err) {
       onPushToast(
         err instanceof Error ? err.message : "Failed to create graphic",
         "error"
       );
+      return null;
     }
   };
 
@@ -560,6 +681,33 @@ export default function EditorWorkspace({
     });
   }, [gizmoActive, selectedStripId]);
 
+  const handleEditingTextChange = useCallback((id: string | null) => {
+    const prevId = editingTextIdRef.current;
+    editingTextIdRef.current = id;
+    if (prevId && prevId !== id) {
+      void rpcBridge
+        .invoke<{ scene?: FrameScenePayload }>(
+          "telestration.toggleVisibility",
+          { id: prevId, visible: true }
+        )
+        .then((res) => {
+          if (res.scene) setScene(res.scene);
+        })
+        .catch(() => {});
+    }
+    if (id) {
+      void rpcBridge
+        .invoke<{ scene?: FrameScenePayload }>(
+          "telestration.toggleVisibility",
+          { id, visible: false }
+        )
+        .then((res) => {
+          if (res.scene) setScene(res.scene);
+        })
+        .catch(() => {});
+    }
+  }, []);
+
   const selectedObjects = scene.objects.filter((o) =>
     selectedIds.includes(o.id)
   );
@@ -608,7 +756,29 @@ export default function EditorWorkspace({
             setMonitorZoom(next.zoomMode);
             setSafeAreaEnabled(next.safeArea);
             setRuleOfThirdsEnabled(next.ruleOfThirds);
-            void rpcBridge.invoke("viewport.setMonitorView", next).catch(() => {});
+            void rpcBridge
+              .invoke<{ videoContentRect?: VideoContentRect }>(
+                "viewport.setMonitorView",
+                next
+              )
+              .then((res) => {
+                const vc = res?.videoContentRect;
+                if (
+                  vc &&
+                  typeof vc.normX === "number" &&
+                  typeof vc.normY === "number" &&
+                  typeof vc.normW === "number" &&
+                  typeof vc.normH === "number"
+                ) {
+                  setNormVideoRect({
+                    normX: vc.normX,
+                    normY: vc.normY,
+                    normW: vc.normW,
+                    normH: vc.normH,
+                  });
+                }
+              })
+              .catch(() => {});
           }}
           viewportMode={viewportMode}
           activeTool={activeTool}
@@ -652,9 +822,18 @@ export default function EditorWorkspace({
           <MiniToolbar
             selectedObjects={selectedObjects}
             viewportMode={viewportMode}
-            onRecolor={(hex) =>
-              void handleUpdateObjects(selectedIds, { primary_color: hex })
-            }
+            acquireAirspaceLock={acquireAirspaceLock}
+            releaseAirspaceLock={releaseAirspaceLock}
+            onRecolor={(hex, alpha) => {
+              const isTextOnly =
+                selectedObjects.length === 1 &&
+                selectedObjects[0].object_type === "text_callout";
+              const patch: Record<string, unknown> = isTextOnly
+                ? { text_color: hex }
+                : { primary_color: hex };
+              if (typeof alpha === "number") patch.opacity = alpha;
+              void handleUpdateObjects(selectedIds, patch, "mini_recolor");
+            }}
             onToggleDashed={() => {
               const s = selectedObjects[0];
               if (s) {
@@ -682,95 +861,126 @@ export default function EditorWorkspace({
             ref={stageWrapRef}
             className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-transparent"
           >
-            <div
-              ref={stageRef}
-              className="min-h-0 w-full flex-1 bg-transparent"
-              data-tour="viewport-stage"
-            />
+            {/* Dedicated Stage Wrapper: strictly bounds CanvasHud + TransformGizmo + MiniToolbar to stageRef (EXCLUDING TransportBar!) */}
+            <div className="relative min-h-0 w-full flex-1 overflow-hidden bg-transparent">
+              <div
+                ref={stageRef}
+                className="h-full w-full bg-transparent"
+                data-tour="viewport-stage"
+              />
 
-          <CanvasHud
-            viewportMode={viewportMode}
-            activeTool={activeTool}
-            objects={scene.objects}
-            selectedIds={selectedIds}
-            calibratingManual={calibratingManual}
-            manualPoints={scene.manualPoints}
-            reanchoringObjectId={reanchoringObjectId}
-            acquireAirspaceLock={acquireAirspaceLock}
-            releaseAirspaceLock={releaseAirspaceLock}
-            onSelectIds={(ids) => {
-              onSetEditDomain("editor");
-              setSelectedIds(ids);
-            }}
-            onCreateObject={handleCreateObject}
-            onMoveHandle={handleMoveHandle}
-            onPromoteArrowMidpoint={handlePromoteArrowMidpoint}
-            onDragSelectedDelta={(dx, dy, coalesceKey) =>
-              void handleUpdateObjects(
-                selectedIds,
-                { deltaNorm: { dx, dy } },
-                coalesceKey
-              )
-            }
-            onUpdateText={(id, text) => void handleUpdateObjects([id], { text })}
-            onPlaceManualPoint={(idx, x, y) =>
-              void handlePlaceManualPoint(idx, x, y)
-            }
-            onReanchorAt={(objectId, x, y) => {
-              setReanchoringObjectId(null);
-              void rpcBridge
-                .invoke<{ scene?: FrameScenePayload }>(
-                  "tracking.reanchorPosition",
-                  { objectId, x, y, timeMs: playheadMsRef.current }
-                )
-                .then((res) => {
-                  if (res.scene) setScene(res.scene);
-                  onPushToast("Player position re-anchored", "success");
-                });
-            }}
-            onReturnToSelect={() => setActiveTool("select")}
-          />
-
-          {/* Phase E4: DirectComposition SVG Transform2D Gizmo (child_hwnd_fallback draws in GL) */}
-          {!isChildHwnd && gizmoActive && (
-            <TransformGizmo
-              active={gizmoActive}
-              stripId={selectedStripId}
-              autoKeyframe={autoKeyframe}
-              playheadMsRef={playheadMsRef}
-              onSequenceChange={setSequence}
-            />
-          )}
-
-          {/* In DirectComposition mode, float MiniToolbar over selected object */}
-          {!isChildHwnd && selectedObjects.length > 0 && (
-            <MiniToolbar
-              selectedObjects={selectedObjects}
-              viewportMode={viewportMode}
-              onRecolor={(hex) =>
-                void handleUpdateObjects(selectedIds, { primary_color: hex })
-              }
-              onToggleDashed={() => {
-                const s = selectedObjects[0];
-                if (s) {
-                  void handleUpdateObjects([s.id], { dashed: !s.style.dashed });
+              <CanvasHud
+                viewportMode={viewportMode}
+                activeTool={activeTool}
+                objects={scene.objects}
+                selectedIds={selectedIds}
+                videoContentRect={videoContentRect}
+                stageSize={stageSize}
+                calibratingManual={calibratingManual}
+                manualPoints={scene.manualPoints}
+                reanchoringObjectId={reanchoringObjectId}
+                acquireAirspaceLock={acquireAirspaceLock}
+                releaseAirspaceLock={releaseAirspaceLock}
+                onSelectIds={(ids) => {
+                  onSetEditDomain("editor");
+                  setSelectedIds(ids);
+                }}
+                onCreateObject={handleCreateObject}
+                onMoveHandle={handleMoveHandle}
+                onPromoteArrowMidpoint={handlePromoteArrowMidpoint}
+                onDragSelectedDelta={(dx, dy, coalesceKey) =>
+                  void handleUpdateObjects(
+                    selectedIds,
+                    { deltaNorm: { dx, dy } },
+                    coalesceKey
+                  )
                 }
-              }}
-              onSetMagnifierZoom={(z) =>
-                void handleUpdateObjects(selectedIds, { zoom_factor: z })
-              }
-              onAdjustSize={(d) => {
-                const s = selectedObjects[0];
-                if (s) {
-                  void handleUpdateObjects([s.id], {
-                    diameter_m: Math.max(0.6, s.style.diameter_m + d),
-                  });
+                onRotateObject={(id, rotationDeg, coalesceKey) =>
+                  void handleUpdateObjects(
+                    [id],
+                    { rotation_deg: rotationDeg },
+                    coalesceKey
+                  )
                 }
-              }}
-              onDuplicate={() => void handleDuplicate(selectedIds)}
-              onDelete={() => void handleDelete(selectedIds)}
-            />
-          )}
+                onScaleObject={(id, sx, sy, coalesceKey) =>
+                  void handleUpdateObjects(
+                    [id],
+                    { scaleFactor: { sx, sy } },
+                    coalesceKey
+                  )
+                }
+                onUpdateText={(id, text) => void handleUpdateObjects([id], { text })}
+                onEditingTextChange={handleEditingTextChange}
+                onPlaceManualPoint={(idx, x, y) =>
+                  void handlePlaceManualPoint(idx, x, y)
+                }
+                onReanchorAt={(objectId, x, y) => {
+                  setReanchoringObjectId(null);
+                  void rpcBridge
+                    .invoke<{ scene?: FrameScenePayload }>(
+                      "tracking.reanchorPosition",
+                      { objectId, x, y, timeMs: playheadMsRef.current }
+                    )
+                    .then((res) => {
+                      if (res.scene) setScene(res.scene);
+                      onPushToast("Player position re-anchored", "success");
+                    });
+                }}
+                onReturnToSelect={() => setActiveTool("select")}
+              />
+
+              {/* Phase E4: DirectComposition SVG Transform2D Gizmo (child_hwnd_fallback draws in GL) */}
+              {!isChildHwnd && gizmoActive && (
+                <TransformGizmo
+                  active={gizmoActive}
+                  stripId={selectedStripId}
+                  autoKeyframe={autoKeyframe}
+                  playheadMsRef={playheadMsRef}
+                  onSequenceChange={setSequence}
+                />
+              )}
+
+              {/* In DirectComposition mode, float MiniToolbar over selected object */}
+              {!isChildHwnd && selectedObjects.length > 0 && (
+                <MiniToolbar
+                  selectedObjects={selectedObjects}
+                  viewportMode={viewportMode}
+                  videoContentRect={videoContentRect}
+                  stageSize={stageSize}
+                  acquireAirspaceLock={acquireAirspaceLock}
+                  releaseAirspaceLock={releaseAirspaceLock}
+                  onRecolor={(hex, alpha) => {
+                    const isTextOnly =
+                      selectedObjects.length === 1 &&
+                      selectedObjects[0].object_type === "text_callout";
+                    const patch: Record<string, unknown> = isTextOnly
+                      ? { text_color: hex }
+                      : { primary_color: hex };
+                    if (typeof alpha === "number") patch.opacity = alpha;
+                    void handleUpdateObjects(selectedIds, patch, "mini_recolor");
+                  }}
+                  onToggleDashed={() => {
+                    const s = selectedObjects[0];
+                    if (s) {
+                      void handleUpdateObjects([s.id], { dashed: !s.style.dashed });
+                    }
+                  }}
+                  onSetMagnifierZoom={(z) =>
+                    void handleUpdateObjects(selectedIds, { zoom_factor: z })
+                  }
+                  onAdjustSize={(d) => {
+                    const s = selectedObjects[0];
+                    if (s) {
+                      void handleUpdateObjects([s.id], {
+                        diameter_m: Math.max(0.6, s.style.diameter_m + d),
+                      });
+                    }
+                  }}
+                  onDuplicate={() => void handleDuplicate(selectedIds)}
+                  onDelete={() => void handleDelete(selectedIds)}
+                />
+              )}
+            </div>
 
             <TransportBar
               viewportMode={viewportMode}
@@ -834,6 +1044,9 @@ export default function EditorWorkspace({
           <ExportModal
             open={exportOpen}
             hardwareTier={hardwareTier}
+            totalDurationMs={sequence.totalDurationMs}
+            markInMs={inMs}
+            markOutMs={outMs}
             activeFeatures={{
               hasSpeedRamps: sequence.strips.some((s) => s.speedRamps.length > 0),
               hasZoomKeyframes: sequence.cameraKeyframes.length > 0,

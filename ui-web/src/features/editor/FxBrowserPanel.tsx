@@ -12,12 +12,13 @@ type FxCategory =
   | "color"
   | "sharpen_blur"
   | "transform"
+  | "stabilize"
   | "transitions"
   | "audio";
 
 interface FxCatalogItem {
   id: string;
-  kind: "effect" | "transition";
+  kind: "effect" | "transition" | "stabilize";
   category: Exclude<FxCategory, "all">;
   titleKey: string;
   descKey: string;
@@ -52,6 +53,13 @@ const FX_CATALOG: FxCatalogItem[] = [
     category: "transform",
     titleKey: "effects_e3.fx_transform_2d",
     descKey: "fx_browser_e4.desc_transform_2d",
+  },
+  {
+    id: "sideline_stabilize",
+    kind: "stabilize",
+    category: "stabilize",
+    titleKey: "stabilize_e5.title",
+    descKey: "stabilize_e5.desc_card",
   },
   {
     id: "audio_gain_tone",
@@ -135,6 +143,22 @@ export function FxBrowserPanel({
   }, [category, query, t]);
 
   const applyItem = async (item: FxCatalogItem) => {
+    if (item.kind === "stabilize") {
+      if (!selectedStripId) {
+        onPushToast(t("fx_browser_e4.select_clip_first"), "info");
+        return;
+      }
+      try {
+        await rpcBridge.invoke("stabilize.analyze", { stripId: selectedStripId });
+        onPushToast(t("stabilize_e5.queued_toast"), "success");
+      } catch (err) {
+        onPushToast(
+          err instanceof Error ? err.message : "Failed to start stabilization",
+          "error"
+        );
+      }
+      return;
+    }
     if (item.kind === "effect") {
       if (!selectedStripId) {
         onPushToast(t("fx_browser_e4.select_clip_first"), "info");
@@ -221,6 +245,7 @@ export function FxBrowserPanel({
     { id: "color", labelKey: "fx_browser_e4.cat_color" },
     { id: "sharpen_blur", labelKey: "fx_browser_e4.cat_sharpen_blur" },
     { id: "transform", labelKey: "fx_browser_e4.cat_transform" },
+    { id: "stabilize", labelKey: "stabilize_e5.cat_stabilize" },
     { id: "transitions", labelKey: "fx_browser_e4.cat_transitions" },
     { id: "audio", labelKey: "fx_browser_e4.cat_audio" },
   ];

@@ -90,6 +90,7 @@ add_library(ReplaylarkCoreLib STATIC
     src/core/PortablePaths.cpp
     src/core/HardwareCapabilities.cpp
     src/core/ThreadPool.cpp
+    src/core/BackgroundJobManager.cpp
     src/core/CommandStack.cpp
     src/core/SettingsManager.cpp
     src/core/LocalizationManager.cpp
@@ -122,6 +123,7 @@ add_library(ReplaylarkCoreLib STATIC
     src/vision/HomographySolver.cpp
     src/vision/PitchAutoDetector.cpp
     src/vision/CameraMotionTracker.cpp
+    src/vision/VideoStabilizer.cpp
     src/vision/TurfSegmentation.cpp
     src/vision/ClassicalTracker.cpp
     src/vision/ByteTracker.cpp
@@ -274,6 +276,7 @@ endif()
 
 add_executable(ReplaylarkCore WIN32
     ${REPLAYLARK_CORE_SOURCES}
+    assets/app.rc
 )
 
 replaylark_apply_common_options(ReplaylarkCore)
@@ -642,7 +645,24 @@ add_test(
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 )
 
-set_tests_properties(test_coding_board_xml test_packet_index_vfr test_tagging_engine test_homography_accuracy test_telestration_scene test_time_remapper_stopframe test_board2d_and_report test_onnx_bytetrack test_i18n_parity test_hw_fallback_probe test_v2_broadcast_visuals test_v2_time_camera_audio test_e1_playback_engine test_e2_timeline_algebra test_e3_effects_audio test_e4_gizmo_shaders PROPERTIES
+add_executable(test_e5_bgtasks_vidstab
+    tests/test_e5_bgtasks_vidstab.cpp
+)
+
+replaylark_apply_common_options(test_e5_bgtasks_vidstab)
+
+target_link_libraries(test_e5_bgtasks_vidstab PRIVATE
+    ReplaylarkCoreLib
+    GTest::gtest_main
+)
+
+add_test(
+    NAME test_e5_bgtasks_vidstab
+    COMMAND test_e5_bgtasks_vidstab
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+)
+
+set_tests_properties(test_coding_board_xml test_packet_index_vfr test_tagging_engine test_homography_accuracy test_telestration_scene test_time_remapper_stopframe test_board2d_and_report test_onnx_bytetrack test_i18n_parity test_hw_fallback_probe test_v2_broadcast_visuals test_v2_time_camera_audio test_e1_playback_engine test_e2_timeline_algebra test_e3_effects_audio test_e4_gizmo_shaders test_e5_bgtasks_vidstab PROPERTIES
     ENVIRONMENT "PATH=${CMAKE_SOURCE_DIR}/runtime;$ENV{PATH}"
 )
 

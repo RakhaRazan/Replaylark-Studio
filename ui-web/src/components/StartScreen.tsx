@@ -15,9 +15,6 @@ interface StartScreenProps {
 }
 
 export function StartScreen({
-  hardwareTier,
-  gpuName,
-  viewportMode,
   recentProjects,
   onOpenDemo3D,
   onImportVideo,
@@ -51,27 +48,15 @@ export function StartScreen({
     <main className="rl-canvas rl-pitch-motif relative flex flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-8">
       <div className="w-full max-w-3xl space-y-6">
         {/* Hero Title */}
-        <div className="text-center">
-          <span
-            className="inline-flex items-center gap-2 rounded-full px-3 py-1 text-[11px] font-semibold text-(--rl-accent-text)"
-            style={{
-              backgroundColor: "var(--rl-accent-soft)",
-            }}
-          >
-            Replaylark v2.0 Studio - {t("start_screen.tier_label")} {hardwareTier} ({gpuName})
-          </span>
-          <h1 className="mt-3 text-2xl font-bold tracking-tight">
+        <div className="pt-2 text-center">
+          <h1 className="text-2xl font-bold tracking-tight">
             {t("start_screen.headline")}
           </h1>
           <p
-            className="mt-1 text-sm"
+            className="mt-1.5 text-sm"
             style={{ color: "var(--rl-text-secondary)" }}
           >
-            {t("start_screen.subtitle")} (
-            {viewportMode === "child_hwnd_fallback"
-              ? t("start_screen.mode_child_hwnd")
-              : t("start_screen.mode_dcomp")}
-            )
+            {t("start_screen.subtitle")}
           </p>
         </div>
 

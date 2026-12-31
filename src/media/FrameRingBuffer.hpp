@@ -75,6 +75,9 @@ public:
     // Returns cached frame and marks it most-recently-used, or nullptr on miss.
     std::shared_ptr<const DecodedVideoFrame> get(int64_t frame_index);
 
+    // Non-blocking try_lock lookup for 60 Hz UI render thread (never stalls on decode worker).
+    std::shared_ptr<const DecodedVideoFrame> tryGet(int64_t frame_index);
+
     // Non-mutating membership check.
     bool contains(int64_t frame_index) const;
 

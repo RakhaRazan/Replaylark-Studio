@@ -581,6 +581,7 @@ TimelineStrip* SequenceModel::addStrip(TimelineStrip strip) {
     }
     strip.ensureTicksSynced();
     strips_.push_back(std::move(strip));
+    invalidateSpatialIndex();
     return &strips_.back();
 }
 
@@ -594,6 +595,7 @@ bool SequenceModel::removeStrip(const std::string& strip_id) {
         return false;
     }
     strips_.erase(it);
+    invalidateSpatialIndex();
     return true;
 }
 
@@ -626,32 +628,153 @@ TimecodeMs SequenceModel::totalDurationMs() const noexcept {
     return max_end;
 }
 
+void SequenceModel::ensureStripIndexBuilt() const {
+    if (!strip_index_dirty_) {
+        return;
+    }
+    sorted_strip_index_.clear();
+    sorted_strip_index_.reserve(strips_.size());
+    for (size_t i = 0; i < strips_.size(); ++i) {
+        const auto& s = strips_[i];
+        sorted_strip_index_.push_back(SortedStripEntry{
+            i,
+            s.timeline_start_ms,
+            s.timelineEndMs(),
+            s.timelineEndMs()
+        });
+    }
+    std::sort(
+        sorted_strip_index_.begin(),
+        sorted_strip_index_.end(),
+        [](const SortedStripEntry& a, const SortedStripEntry& b) {
+            if (a.start_ms != b.start_ms) {
+                return a.start_ms < b.start_ms;
+            }
+            return a.strip_index < b.strip_index;
+        }
+    );
+    TimecodeMs running_max = 0;
+    for (auto& e : sorted_strip_index_) {
+        if (e.end_ms > running_max) {
+            running_max = e.end_ms;
+        }
+        e.prefix_max_end_ms = running_max;
+    }
+    strip_index_dirty_ = false;
+}
+
+void SequenceModel::ensureOverlapIndexBuilt() const {
+    if (!overlap_index_dirty_) {
+        return;
+    }
+    sorted_overlap_index_.clear();
+    sorted_overlap_index_.reserve(overlaps_.size());
+    for (size_t i = 0; i < overlaps_.size(); ++i) {
+        const auto& ov = overlaps_[i];
+        sorted_overlap_index_.push_back(SortedOverlapEntry{
+            i,
+            ov.start_ticks,
+            ov.end_ticks,
+            ov.end_ticks
+        });
+    }
+    std::sort(
+        sorted_overlap_index_.begin(),
+        sorted_overlap_index_.end(),
+        [](const SortedOverlapEntry& a, const SortedOverlapEntry& b) {
+            if (a.start_ticks != b.start_ticks) {
+                return a.start_ticks < b.start_ticks;
+            }
+            return a.overlap_index < b.overlap_index;
+        }
+    );
+    Ticks90k running_max = 0;
+    for (auto& e : sorted_overlap_index_) {
+        if (e.end_ticks > running_max) {
+            running_max = e.end_ticks;
+        }
+        e.prefix_max_end_ticks = running_max;
+    }
+    overlap_index_dirty_ = false;
+}
+
+void SequenceModel::findOverlapsAtTicks(
+    int track_index,
+    Ticks90k timeline_ticks,
+    std::vector<const OverlapTransition*>& out
+) const {
+    out.clear();
+    if (overlaps_.empty()) {
+        return;
+    }
+    ensureOverlapIndexBuilt();
+    const auto upper = std::upper_bound(
+        sorted_overlap_index_.begin(),
+        sorted_overlap_index_.end(),
+        timeline_ticks,
+        [](Ticks90k t, const SortedOverlapEntry& e) { return t < e.start_ticks; }
+    );
+    auto it = upper;
+    while (it != sorted_overlap_index_.begin()) {
+        --it;
+        if (it->prefix_max_end_ticks <= timeline_ticks) {
+            break;
+        }
+        if (timeline_ticks < it->end_ticks) {
+            const auto& ov = overlaps_[it->overlap_index];
+            if (ov.track_index == track_index) {
+                out.push_back(&ov);
+            }
+        }
+    }
+}
+
 std::vector<const TimelineStrip*> SequenceModel::stripsAtTime(TimecodeMs timeline_ms) const {
     std::vector<const TimelineStrip*> result;
-    result.reserve(strips_.size());
+    if (strips_.empty()) {
+        return result;
+    }
+    ensureStripIndexBuilt();
 
-    for (const auto& strip : strips_) {
-        if (strip.containsTimelineMs(timeline_ms)) {
-            result.push_back(&strip);
+    // O(log N) binary search for first strip with start_ms > timeline_ms,
+    // then walk backward only while prefix_max_end_ms > timeline_ms -> O(log N + K).
+    const auto upper = std::upper_bound(
+        sorted_strip_index_.begin(),
+        sorted_strip_index_.end(),
+        timeline_ms,
+        [](TimecodeMs t, const SortedStripEntry& e) { return t < e.start_ms; }
+    );
+
+    result.reserve(8);
+    auto it = upper;
+    while (it != sorted_strip_index_.begin()) {
+        --it;
+        if (it->prefix_max_end_ms <= timeline_ms) {
+            break;
+        }
+        if (timeline_ms < it->end_ms) {
+            result.push_back(&strips_[it->strip_index]);
         }
     }
 
-    std::sort(
-        result.begin(),
-        result.end(),
-        [](const TimelineStrip* a, const TimelineStrip* b) {
-            if (a->track_index != b->track_index) {
-                return a->track_index < b->track_index;
+    if (result.size() > 1) {
+        std::sort(
+            result.begin(),
+            result.end(),
+            [](const TimelineStrip* a, const TimelineStrip* b) {
+                if (a->track_index != b->track_index) {
+                    return a->track_index < b->track_index;
+                }
+                if (a->sort_order != b->sort_order) {
+                    return a->sort_order < b->sort_order;
+                }
+                if (a->timeline_start_ms != b->timeline_start_ms) {
+                    return a->timeline_start_ms < b->timeline_start_ms;
+                }
+                return a->id < b->id;
             }
-            if (a->sort_order != b->sort_order) {
-                return a->sort_order < b->sort_order;
-            }
-            if (a->timeline_start_ms != b->timeline_start_ms) {
-                return a->timeline_start_ms < b->timeline_start_ms;
-            }
-            return a->id < b->id;
-        }
-    );
+        );
+    }
 
     return result;
 }
@@ -707,6 +830,7 @@ void SequenceModel::normalizeSortOrders() {
             s->sort_order = order++;
         }
     }
+    invalidateSpatialIndex();
 }
 
 std::string SequenceModel::generateUniqueStripId(const std::string& prefix) const {
@@ -1165,6 +1289,7 @@ void SequenceModel::setMarkInOutTicks(Ticks90k mark_in, Ticks90k mark_out) noexc
     if (mark_in_ticks_ >= 0 && mark_out_ticks_ >= 0 && mark_out_ticks_ < mark_in_ticks_) {
         std::swap(mark_in_ticks_, mark_out_ticks_);
     }
+    ++mutation_revision_;
 }
 
 nlohmann::json SequenceModel::timelineE2StateToJson() const {
@@ -1233,6 +1358,7 @@ void SequenceModel::loadTimelineE2StateFromJson(const nlohmann::json& j) {
             }
         }
     }
+    invalidateSpatialIndex();
 }
 
 Result<void> SequenceModel::saveToDatabase(ProjectDatabase& db) const {

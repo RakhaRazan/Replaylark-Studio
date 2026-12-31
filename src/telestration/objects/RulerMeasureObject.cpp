@@ -11,8 +11,8 @@ RulerMeasureObject::RulerMeasureObject()
     : GraphicObject(GraphicObjectType::RulerMeasure) {
     style.primary_color = "#FFFFFF";
     style.fill_color = "#0F1012";
-    style.opacity = 0.92f;
-    style.stroke_width_m = 0.14f;
+    style.opacity = 0.96f;
+    style.stroke_width_m = 0.22f;
     style.text_bg_enabled = true;
     style.turf_keying = true;
 }
@@ -48,6 +48,9 @@ Vec2 RulerMeasureObject::resolvedPointB(const EvaluationContext& ctx) const noex
 }
 
 float RulerMeasureObject::distanceMeters(const EvaluationContext& ctx) const noexcept {
+    if (!ctx.has3DHomography()) {
+        return 0.0f;
+    }
     return vision::PitchModel::distanceMeters(resolvedPointA(ctx), resolvedPointB(ctx));
 }
 
@@ -55,7 +58,20 @@ std::string RulerMeasureObject::formattedLabel(const EvaluationContext& ctx) con
     if (!custom_text_override.empty()) {
         return custom_text_override;
     }
+    if (!ctx.has3DHomography()) {
+        const Vec2 a = resolvedPointA(ctx);
+        const Vec2 b = resolvedPointB(ctx);
+        const int dist_px = std::max(1, static_cast<int>(std::lround(std::hypot(b.x - a.x, b.y - a.y))));
+        return std::to_string(dist_px) + " px";
+    }
     const double meters = static_cast<double>(distanceMeters(ctx));
+    // Clamp unrealistic distances from skewed homographies (FIFA pitch diagonal <= ~125 m).
+    if (!std::isfinite(meters) || meters <= 0.01 || meters > 150.0) {
+        const Vec2 a_px = ctx.toScreenPx(resolvedPointA(ctx));
+        const Vec2 b_px = ctx.toScreenPx(resolvedPointB(ctx));
+        const int dist_px = std::max(1, static_cast<int>(std::lround(std::hypot(b_px.x - a_px.x, b_px.y - a_px.y))));
+        return std::to_string(dist_px) + " px";
+    }
     return LocalizationManager::formatDistance(meters, ctx.unit_system);
 }
 
@@ -175,7 +191,7 @@ void RulerMeasureObject::buildRenderCommands(
     }
 
     const bool use_3d = ctx.has3DHomography();
-    const float half_w = use_3d ? (0.5f * style.stroke_width_m) : std::max(1.5f, style.stroke_width_m * 14.0f);
+    const float half_w = use_3d ? (0.5f * style.stroke_width_m) : std::max(3.0f, style.stroke_width_m * 18.0f);
     const float nx = -dy / len;
     const float ny = dx / len;
 
@@ -212,6 +228,12 @@ void RulerMeasureObject::buildRenderCommands(
     const Vec2 mid{0.5f * (a.x + b.x), 0.5f * (a.y + b.y)};
     cmd.overlay_text = formattedLabel(ctx);
     cmd.overlay_anchor_px = ctx.toScreenPx(mid);
+    cmd.font_size_px = 22;
+    cmd.font_bold = true;
+    cmd.text_color = ColorRgba{1.0f, 1.0f, 1.0f, 1.0f};
+    cmd.text_bg_color = ColorRgba{15.0f / 255.0f, 16.0f / 255.0f, 18.0f / 255.0f, 0.86f};
+    cmd.text_bg_enabled = true;
+    cmd.text_border_enabled = true;
 
     out_cmds.push_back(std::move(cmd));
 }

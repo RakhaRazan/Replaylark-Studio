@@ -22,6 +22,10 @@ uniform vec2 uVideoResolution;
 // Default (0, 0, 1, 1) = identity; keeps 3D homography + turf keying + telestrations pixel-locked.
 uniform vec4 uCameraCropRect;
 
+// Phase E5: Zero-VRAM stabilization UV warp for pre-uploaded RGB path (identity when disabled).
+uniform int uStabApplyInComposite;
+uniform mat3 u_stab_uv_matrix;
+
 // Clip Transition (0 = None, 1 = Crossfade, 2 = DipToBlack).
 uniform int uTransitionMode;
 uniform float uTransitionBlend;
@@ -65,7 +69,11 @@ void main() {
     // Magnifiers -> Text/Logo Overlay -> LowerThird -> Watermark -> BurnoutText.
     vec2 cropW = max(uCameraCropRect.zw, vec2(1.0e-4, 1.0e-4));
     vec2 sceneUv = clamp(uCameraCropRect.xy + vTexCoord * cropW, vec2(0.0), vec2(1.0));
-    vec3 col = texture(uVideoTex, sceneUv).rgb;
+    vec2 videoUv = sceneUv;
+    if (uStabApplyInComposite != 0) {
+        videoUv = clamp((u_stab_uv_matrix * vec3(sceneUv, 1.0)).xy, vec2(0.0), vec2(1.0));
+    }
+    vec3 col = texture(uVideoTex, videoUv).rgb;
 
     // 0. Clip Transition
     if (uTransitionMode == 1) {

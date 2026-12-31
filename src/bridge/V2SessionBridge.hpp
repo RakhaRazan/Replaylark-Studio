@@ -3,6 +3,7 @@
 #include "board2d/BoardDocument.hpp"
 #include "board2d/BoardExporter.hpp"
 #include "bridge/RpcDispatcher.hpp"
+#include "core/BackgroundJobManager.hpp"
 #include "core/CommandStack.hpp"
 #include "core/HardwareCapabilities.hpp"
 #include "core/MatchMomentScanner.hpp"
@@ -30,6 +31,7 @@
 #include "timeline/TimelineSnapIndex.hpp"
 #include "vision/HomographySolver.hpp"
 #include "vision/PitchModel.hpp"
+#include "vision/VideoStabilizer.hpp"
 
 #include <Windows.h>
 #include <nlohmann/json.hpp>
@@ -74,6 +76,7 @@ struct V2HostCallbacks {
     std::function<int64_t()> get_playhead_ms;
     std::function<int64_t()> get_duration_ms;
     std::function<void(int64_t)> seek_to_ms;
+    std::function<void()> invalidate_render;
 };
 
 struct ActiveProjectSummary {
@@ -168,6 +171,17 @@ public:
         bool shift_down
     );
 
+    // Monotonic scene/effects/gizmo render revision for V2HostWindow idle-skip wakeup.
+    uint64_t renderRevision() const noexcept {
+        return render_revision_.load(std::memory_order_acquire);
+    }
+    void bumpRenderRevision() noexcept {
+        render_revision_.fetch_add(1, std::memory_order_release);
+        if (host_cb_.invalidate_render) {
+            host_cb_.invalidate_render();
+        }
+    }
+
 private:
     telestration::EvaluationContext makeEvalContextLocked(int video_w, int video_h, int64_t time_ms) const;
     nlohmann::json serializeGraphicObjectLocked(
@@ -213,12 +227,16 @@ private:
     void requestClipThumbnailsLocked();
     std::string thumbnailUrlForTimeMsLocked(TimecodeMs time_ms) const;
 
-    RpcResult openProjectInternal(const std::filesystem::path& db_or_dir_path);
-    RpcResult createProjectInternal(
-        const std::string& title,
-        const std::filesystem::path& video_path
+    RpcResult openProjectLocked(
+        const std::filesystem::path& db_or_dir_path,
+        std::filesystem::path& out_video_to_load
     );
-    RpcResult openDemo3DInternal();
+    RpcResult createProjectLocked(
+        const std::string& title,
+        const std::filesystem::path& video_path,
+        std::filesystem::path& out_video_to_load
+    );
+    RpcResult openDemo3DLocked(std::filesystem::path& out_video_to_load);
 
     static std::optional<std::filesystem::path> showWin32OpenFileDialog(
         HWND owner,
@@ -239,7 +257,16 @@ private:
     HardwareCapabilities hw_caps_;
     V2HostCallbacks host_cb_;
 
+    // Lock hierarchy (strict acquisition order — NEVER invert):
+    //   L1: V2SessionBridge::mutex_ (this mutex)
+    //   L2: V2HostWindow::playback_mutex_
+    //   L3: V2HostWindow::state_mutex_
+    //   L4: V2HostWindow::ui_post_mutex_
+    //   L5: VideoDecoder::request_mutex_ / FrameRingBuffer::mutex_ / DecoderPool::mutex_
+    // Rule: ZERO external callbacks (host_cb_.post_event_json, load_video, unload_video) or Win32
+    //       IFileDialog modal calls may be invoked while holding mutex_.
     mutable std::mutex mutex_;
+    std::atomic<uint64_t> render_revision_{1};
     SettingsManager settings_mgr_;
     ProjectDatabase project_db_;
     CommandStack command_stack_;
@@ -290,6 +317,7 @@ private:
 
     // Phase 3C 7-track Pro NLE Timeline, WASAPI Voice-Over Recorder, and Disk-Streaming Export Queue.
     timeline::SequenceModel sequence_model_;
+    timeline::TimelineSnapIndex snap_index_;
     CommandStack timeline_cmd_stack_;
     std::unique_ptr<timeline::TimelineOperations> timeline_ops_;
     media::VoiceOverRecorder vo_recorder_;
@@ -325,6 +353,11 @@ private:
     timeline::SequenceModelSnapshot gizmo_drag_before_snap_;
     bool gizmo_drag_has_before_snap_ = false;
     std::chrono::steady_clock::time_point last_gizmo_readout_emit_;
+
+    // Phase E5: Unified Priority BackgroundJobManager + 2-Pass Sideline Stabilization caches.
+    core::BackgroundJobManager job_manager_{1};
+    std::unordered_map<std::string, std::vector<vision::StabFrameMotion>> stab_motion_cache_;
+    std::unordered_map<std::string, vision::StabTrajectory> stab_trajectories_;
 };
 
 } // namespace replaylark::bridge

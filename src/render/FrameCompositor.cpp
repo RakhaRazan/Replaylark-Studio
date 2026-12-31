@@ -10,40 +10,27 @@ namespace replaylark {
 
 namespace {
 
-void setUniformVec2(const GlShaderProgram* prog, const std::string& name, float x, float y) {
-    const GLint loc = prog->uniformLocation(name);
-    if (loc >= 0) {
-        glUniform2f(loc, x, y);
-    }
+inline void setLoc1i(GLint loc, int v) noexcept {
+    if (loc >= 0) glUniform1i(loc, v);
 }
 
-void setUniformVec3(const GlShaderProgram* prog, const std::string& name, float x, float y, float z) {
-    const GLint loc = prog->uniformLocation(name);
-    if (loc >= 0) {
-        glUniform3f(loc, x, y, z);
-    }
+inline void setLoc1f(GLint loc, float v) noexcept {
+    if (loc >= 0) glUniform1f(loc, v);
 }
 
-void setUniformVec4(
-    const GlShaderProgram* prog,
-    const std::string& name,
-    float r,
-    float g,
-    float b,
-    float a
-) {
-    const GLint loc = prog->uniformLocation(name);
-    if (loc >= 0) {
-        glUniform4f(loc, r, g, b, a);
-    }
+inline void setLoc2f(GLint loc, float x, float y) noexcept {
+    if (loc >= 0) glUniform2f(loc, x, y);
 }
 
-void setUniformMat3RowMajor(
-    const GlShaderProgram* prog,
-    const std::string& name,
-    const Mat3x3& mat
-) {
-    const GLint loc = prog->uniformLocation(name);
+inline void setLoc3f(GLint loc, float x, float y, float z) noexcept {
+    if (loc >= 0) glUniform3f(loc, x, y, z);
+}
+
+inline void setLoc4f(GLint loc, float r, float g, float b, float a) noexcept {
+    if (loc >= 0) glUniform4f(loc, r, g, b, a);
+}
+
+inline void setLocMat3RowMajor(GLint loc, const Mat3x3& mat) noexcept {
     if (loc >= 0) {
         // GL_TRUE transposes row-major Mat3x3::m into OpenGL column-major mat3.
         glUniformMatrix3fv(loc, 1, GL_TRUE, mat.m.data());
@@ -165,6 +152,17 @@ Result<void> FrameCompositor::initialize(ShaderLibrary& shaders) {
     prog_gaussian_blur_ = p_blur.value();
     prog_transition_suite_ = p_trans.value();
     prog_gizmo_2d_ = p_gizmo.value();
+    cacheAllUniformLocations();
+
+    // Pre-allocate hot-loop scratch buffers once (zero per-frame heap alloc).
+    render_cmds_scratch_.reserve(64);
+    text_cmds_scratch_.reserve(16);
+    cutouts_scratch_.reserve(8);
+    mags_scratch_.reserve(4);
+    gizmo_line_verts_.reserve(96);
+    gizmo_tri_verts_.reserve(648);
+    frames_rendered_ = 0;
+    neutral_fast_path_frames_ = 0;
 
     glGenVertexArrays(1, &fullscreen_vao_);
 
@@ -211,7 +209,111 @@ Result<void> FrameCompositor::initialize(ShaderLibrary& shaders) {
     white_1x1_tex_.assign(white_id, 1, 1);
 
     initialized_ = true;
+    ++frames_rendered_;
     return Result<void>::success();
+}
+
+void FrameCompositor::cacheAllUniformLocations() noexcept {
+    auto loc = [](const GlShaderProgram* p, const char* name) noexcept -> GLint {
+        return (p && p->valid()) ? glGetUniformLocation(p->id(), name) : -1;
+    };
+
+    u_yuv_.uPixelFormat = loc(prog_yuv_, "uPixelFormat");
+    u_yuv_.uColorSpace = loc(prog_yuv_, "uColorSpace");
+    u_yuv_.uFullRange = loc(prog_yuv_, "uFullRange");
+    u_yuv_.uStabEnabled = loc(prog_yuv_, "uStabEnabled");
+    u_yuv_.u_stab_uv_matrix = loc(prog_yuv_, "u_stab_uv_matrix");
+    u_yuv_.uTexY = loc(prog_yuv_, "uTexY");
+    u_yuv_.uTexU = loc(prog_yuv_, "uTexU");
+    u_yuv_.uTexV = loc(prog_yuv_, "uTexV");
+
+    u_turf_.uVideoTex = loc(prog_turf_key_, "uVideoTex");
+    u_turf_.uHsvMin = loc(prog_turf_key_, "uHsvMin");
+    u_turf_.uHsvMax = loc(prog_turf_key_, "uHsvMax");
+    u_turf_.uSoftness = loc(prog_turf_key_, "uSoftness");
+    u_turf_.uKeyStrength = loc(prog_turf_key_, "uKeyStrength");
+
+    auto cacheTele = [&](UniformsTelestration& u, const GlShaderProgram* p) noexcept {
+        u.uHomographyInv = loc(p, "uHomographyInv");
+        u.uVideoResolution = loc(p, "uVideoResolution");
+        u.uUseHomography = loc(p, "uUseHomography");
+        u.uTurfMaskTex = loc(p, "uTurfMaskTex");
+        u.uUseTurfKey = loc(p, "uUseTurfKey");
+        u.uPrimaryColor = loc(p, "uPrimaryColor");
+        u.uFillColor = loc(p, "uFillColor");
+        u.uOpacity = loc(p, "uOpacity");
+        u.uAnimProgress = loc(p, "uAnimProgress");
+        u.uShapeType = loc(p, "uShapeType");
+        u.uCutoff = loc(p, "uCutoff");
+        u.uStrokeRatio = loc(p, "uStrokeRatio");
+        u.uDashed = loc(p, "uDashed");
+    };
+    cacheTele(u_tele_, prog_telestration_3d_);
+    cacheTele(u_offside_, prog_offside_plane_);
+
+    u_comp_.uStabApplyInComposite = loc(prog_compositor_blend_, "uStabApplyInComposite");
+    u_comp_.u_stab_uv_matrix = loc(prog_compositor_blend_, "u_stab_uv_matrix");
+    u_comp_.uVideoTex = loc(prog_compositor_blend_, "uVideoTex");
+    u_comp_.uTelestrationTex = loc(prog_compositor_blend_, "uTelestrationTex");
+    u_comp_.uOverlayTex = loc(prog_compositor_blend_, "uOverlayTex");
+    u_comp_.uBurnoutTex = loc(prog_compositor_blend_, "uBurnoutTex");
+    u_comp_.uTransitionVideoTex = loc(prog_compositor_blend_, "uTransitionVideoTex");
+    u_comp_.uLowerThirdTex = loc(prog_compositor_blend_, "uLowerThirdTex");
+    u_comp_.uWatermarkTex = loc(prog_compositor_blend_, "uWatermarkTex");
+    u_comp_.uVideoResolution = loc(prog_compositor_blend_, "uVideoResolution");
+    u_comp_.uCameraCropRect = loc(prog_compositor_blend_, "uCameraCropRect");
+    u_comp_.uColorMatte = loc(prog_compositor_blend_, "uColorMatte");
+    u_comp_.uHasOverlayTex = loc(prog_compositor_blend_, "uHasOverlayTex");
+    u_comp_.uHasBurnoutTex = loc(prog_compositor_blend_, "uHasBurnoutTex");
+    u_comp_.uTransitionMode = loc(prog_compositor_blend_, "uTransitionMode");
+    u_comp_.uTransitionBlend = loc(prog_compositor_blend_, "uTransitionBlend");
+    u_comp_.uDimmingEnabled = loc(prog_compositor_blend_, "uDimmingEnabled");
+    u_comp_.uDimmingOpacity = loc(prog_compositor_blend_, "uDimmingOpacity");
+    u_comp_.uDimmingFeatherPx = loc(prog_compositor_blend_, "uDimmingFeatherPx");
+    u_comp_.uDimmingCutoutCount = loc(prog_compositor_blend_, "uDimmingCutoutCount");
+    u_comp_.uDimmingCutouts = loc(prog_compositor_blend_, "uDimmingCutouts");
+    u_comp_.uMagnifierCount = loc(prog_compositor_blend_, "uMagnifierCount");
+    u_comp_.uMagPos = loc(prog_compositor_blend_, "uMagPos");
+    u_comp_.uMagParams = loc(prog_compositor_blend_, "uMagParams");
+    u_comp_.uMagBorderColor = loc(prog_compositor_blend_, "uMagBorderColor");
+    u_comp_.uHasLowerThirdTex = loc(prog_compositor_blend_, "uHasLowerThirdTex");
+    u_comp_.uLowerThirdRect = loc(prog_compositor_blend_, "uLowerThirdRect");
+    u_comp_.uLowerThirdOpacity = loc(prog_compositor_blend_, "uLowerThirdOpacity");
+    u_comp_.uHasWatermarkTex = loc(prog_compositor_blend_, "uHasWatermarkTex");
+    u_comp_.uWatermarkRect = loc(prog_compositor_blend_, "uWatermarkRect");
+    u_comp_.uWatermarkOpacity = loc(prog_compositor_blend_, "uWatermarkOpacity");
+
+    u_xform_.u_tex = loc(prog_transform_2d_, "u_tex");
+    u_xform_.u_invAffineRow0 = loc(prog_transform_2d_, "u_invAffineRow0");
+    u_xform_.u_invAffineRow1 = loc(prog_transform_2d_, "u_invAffineRow1");
+    u_xform_.u_inSize = loc(prog_transform_2d_, "u_inSize");
+    u_xform_.u_outSize = loc(prog_transform_2d_, "u_outSize");
+    u_xform_.u_cropBounds = loc(prog_transform_2d_, "u_cropBounds");
+    u_xform_.u_opacity = loc(prog_transform_2d_, "u_opacity");
+
+    u_grade_.u_tex = loc(prog_color_grade_, "u_tex");
+    u_grade_.u_exposure = loc(prog_color_grade_, "u_exposure");
+    u_grade_.u_brightness = loc(prog_color_grade_, "u_brightness");
+    u_grade_.u_contrast = loc(prog_color_grade_, "u_contrast");
+    u_grade_.u_saturation = loc(prog_color_grade_, "u_saturation");
+    u_grade_.u_gamma = loc(prog_color_grade_, "u_gamma");
+    u_grade_.u_temperature = loc(prog_color_grade_, "u_temperature");
+    u_grade_.u_tint = loc(prog_color_grade_, "u_tint");
+
+    u_cas_.u_tex = loc(prog_cas_sharpen_, "u_tex");
+    u_cas_.u_texelSize = loc(prog_cas_sharpen_, "u_texelSize");
+    u_cas_.u_strength = loc(prog_cas_sharpen_, "u_strength");
+
+    u_blur_.u_tex = loc(prog_gaussian_blur_, "u_tex");
+    u_blur_.u_texelSize = loc(prog_gaussian_blur_, "u_texelSize");
+    u_blur_.u_direction = loc(prog_gaussian_blur_, "u_direction");
+    u_blur_.u_radius = loc(prog_gaussian_blur_, "u_radius");
+
+    u_trans_.u_from = loc(prog_transition_suite_, "u_from");
+    u_trans_.u_to = loc(prog_transition_suite_, "u_to");
+    u_trans_.u_progress = loc(prog_transition_suite_, "u_progress");
+    u_trans_.u_type = loc(prog_transition_suite_, "u_type");
+    u_trans_.u_params = loc(prog_transition_suite_, "u_params");
 }
 
 void FrameCompositor::shutdown() noexcept {
@@ -224,7 +326,14 @@ void FrameCompositor::shutdown() noexcept {
     tex_y_.reset();
     tex_u_.reset();
     tex_v_.reset();
+    tex_u_internal_fmt_ = 0;
     white_1x1_tex_.reset();
+    text_overlay_tex_.reset();
+    text_overlay_w_ = 0;
+    text_overlay_h_ = 0;
+    text_overlay_cache_key_.clear();
+    text_overlay_has_content_ = false;
+    text_overlay_canvas_.release();
 
     if (gizmo_vbo_ != 0) {
         glDeleteBuffers(1, &gizmo_vbo_);
@@ -272,11 +381,12 @@ bool FrameCompositor::ensureResources(int width, int height) {
 }
 
 void FrameCompositor::uploadYuvPlanes(const CompositorVideoInput& video) {
-    auto ensurePlaneTex = [](GlTexture& tex, int w, int h, GLenum internal_fmt, GLenum fmt, const uint8_t* data, int stride) {
+    auto ensurePlaneTex = [](GlTexture& tex, GLenum* tracked_fmt, int w, int h, GLenum internal_fmt, GLenum fmt, const uint8_t* data, int stride) {
         if (data == nullptr || w <= 0 || h <= 0) {
             return;
         }
-        if (!tex.valid() || tex.width() != w || tex.height() != h) {
+        const bool fmt_changed = (tracked_fmt != nullptr && *tracked_fmt != internal_fmt);
+        if (!tex.valid() || tex.width() != w || tex.height() != h || fmt_changed) {
             GLuint id = 0;
             glGenTextures(1, &id);
             glBindTexture(GL_TEXTURE_2D, id);
@@ -289,6 +399,9 @@ void FrameCompositor::uploadYuvPlanes(const CompositorVideoInput& video) {
             glTexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(internal_fmt), w, h, 0, fmt, GL_UNSIGNED_BYTE, data);
             glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
             tex.assign(id, w, h);
+            if (tracked_fmt != nullptr) {
+                *tracked_fmt = internal_fmt;
+            }
         } else {
             glBindTexture(GL_TEXTURE_2D, tex.id());
             glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
@@ -301,19 +414,19 @@ void FrameCompositor::uploadYuvPlanes(const CompositorVideoInput& video) {
     const int cw = std::max(1, video.width / 2);
     const int ch = std::max(1, video.height / 2);
 
-    ensurePlaneTex(tex_y_, video.width, video.height, GL_R8, GL_RED, video.plane_y, video.stride_y);
+    ensurePlaneTex(tex_y_, nullptr, video.width, video.height, GL_R8, GL_RED, video.plane_y, video.stride_y);
     if (video.pixel_format == 0) {
         // NV12 interleaved UV
-        ensurePlaneTex(tex_u_, cw, ch, GL_RG8, GL_RG, video.plane_u, video.stride_u / 2);
+        ensurePlaneTex(tex_u_, &tex_u_internal_fmt_, cw, ch, GL_RG8, GL_RG, video.plane_u, video.stride_u / 2);
     } else {
         // YUV420P planar U and V
-        ensurePlaneTex(tex_u_, cw, ch, GL_R8, GL_RED, video.plane_u, video.stride_u);
-        ensurePlaneTex(tex_v_, cw, ch, GL_R8, GL_RED, video.plane_v, video.stride_v);
+        ensurePlaneTex(tex_u_, &tex_u_internal_fmt_, cw, ch, GL_R8, GL_RED, video.plane_u, video.stride_u);
+        ensurePlaneTex(tex_v_, nullptr, cw, ch, GL_R8, GL_RED, video.plane_v, video.stride_v);
     }
     glBindTexture(GL_TEXTURE_2D, 0);
 }
 
-void FrameCompositor::runPass1YuvToRgb(const CompositorVideoInput& video) {
+void FrameCompositor::runPass1YuvToRgb(const CompositorVideoInput& video, const CompositorOptions& options) {
     uploadYuvPlanes(video);
 
     glBindFramebuffer(GL_FRAMEBUFFER, video_fbo_.fboId());
@@ -321,12 +434,14 @@ void FrameCompositor::runPass1YuvToRgb(const CompositorVideoInput& video) {
     glDisable(GL_BLEND);
 
     prog_yuv_->use();
-    prog_yuv_->setInt("uPixelFormat", video.pixel_format);
-    prog_yuv_->setInt("uColorSpace", video.color_space);
-    prog_yuv_->setInt("uFullRange", video.full_range);
-    prog_yuv_->setInt("uTexY", 0);
-    prog_yuv_->setInt("uTexU", 1);
-    prog_yuv_->setInt("uTexV", 2);
+    setLoc1i(u_yuv_.uPixelFormat, video.pixel_format);
+    setLoc1i(u_yuv_.uColorSpace, video.color_space);
+    setLoc1i(u_yuv_.uFullRange, video.full_range);
+    setLoc1i(u_yuv_.uStabEnabled, options.stab_enabled ? 1 : 0);
+    setLocMat3RowMajor(u_yuv_.u_stab_uv_matrix, options.stab_uv_matrix);
+    setLoc1i(u_yuv_.uTexY, 0);
+    setLoc1i(u_yuv_.uTexU, 1);
+    setLoc1i(u_yuv_.uTexV, 2);
 
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, tex_y_.id());
@@ -349,23 +464,21 @@ void FrameCompositor::runPass2TurfKey(
     glDisable(GL_BLEND);
 
     prog_turf_key_->use();
-    prog_turf_key_->setInt("uVideoTex", 0);
-    setUniformVec3(
-        prog_turf_key_,
-        "uHsvMin",
+    setLoc1i(u_turf_.uVideoTex, 0);
+    setLoc3f(
+        u_turf_.uHsvMin,
         params.h_min / 180.0f,
         params.s_min / 255.0f,
         params.v_min / 255.0f
     );
-    setUniformVec3(
-        prog_turf_key_,
-        "uHsvMax",
+    setLoc3f(
+        u_turf_.uHsvMax,
         params.h_max / 180.0f,
         params.s_max / 255.0f,
         params.v_max / 255.0f
     );
-    prog_turf_key_->setFloat("uSoftness", params.feather);
-    prog_turf_key_->setFloat("uKeyStrength", params.key_strength);
+    setLoc1f(u_turf_.uSoftness, params.feather);
+    setLoc1f(u_turf_.uKeyStrength, params.key_strength);
 
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, video_rgb_tex);
@@ -376,8 +489,7 @@ void FrameCompositor::runPass2TurfKey(
 }
 
 void FrameCompositor::runPass3Telestration(
-    const telestration::SceneGraph* scene,
-    int64_t scene_time_ms,
+    const std::vector<telestration::RenderCommand>& cmds,
     const telestration::EvaluationContext& eval_ctx,
     bool turf_key_active
 ) {
@@ -386,11 +498,6 @@ void FrameCompositor::runPass3Telestration(
     glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
     glClear(GL_COLOR_BUFFER_BIT);
 
-    if (scene == nullptr) {
-        return;
-    }
-
-    const auto cmds = scene->buildRenderList(scene_time_ms, eval_ctx);
     if (cmds.empty()) {
         return;
     }
@@ -410,6 +517,9 @@ void FrameCompositor::runPass3Telestration(
     glBindVertexArray(mesh_vao_);
     glBindBuffer(GL_ARRAY_BUFFER, mesh_vbo_);
 
+    const float coord_w = static_cast<float>(eval_ctx.video_width > 0 ? eval_ctx.video_width : width_);
+    const float coord_h = static_cast<float>(eval_ctx.video_height > 0 ? eval_ctx.video_height : height_);
+
     for (const auto& cmd : cmds) {
         if (cmd.vertices.empty()) {
             continue;
@@ -423,54 +533,41 @@ void FrameCompositor::runPass3Telestration(
         glBufferSubData(GL_ARRAY_BUFFER, 0, static_cast<GLsizeiptr>(bytes), cmd.vertices.data());
 
         const GlShaderProgram* prog = cmd.is_offside_plane ? prog_offside_plane_ : prog_telestration_3d_;
+        const UniformsTelestration& u = cmd.is_offside_plane ? u_offside_ : u_tele_;
         prog->use();
-        setUniformMat3RowMajor(prog, "uHomographyInv", H_inv);
-        setUniformVec2(prog, "uVideoResolution", static_cast<float>(width_), static_cast<float>(height_));
-        prog->setInt("uUseHomography", cmd.use_homography ? 1 : 0);
-        prog->setInt("uTurfMaskTex", 0);
-        prog->setInt("uUseTurfKey", (turf_key_active && cmd.use_turf_key) ? 1 : 0);
-        setUniformVec4(
-            prog,
-            "uPrimaryColor",
+        setLocMat3RowMajor(u.uHomographyInv, H_inv);
+        setLoc2f(u.uVideoResolution, coord_w, coord_h);
+        setLoc1i(u.uUseHomography, cmd.use_homography ? 1 : 0);
+        setLoc1i(u.uTurfMaskTex, 0);
+        setLoc1i(u.uUseTurfKey, (turf_key_active && cmd.use_turf_key) ? 1 : 0);
+        setLoc4f(
+            u.uPrimaryColor,
             cmd.primary_color.r,
             cmd.primary_color.g,
             cmd.primary_color.b,
             cmd.primary_color.a
         );
-        setUniformVec4(
-            prog,
-            "uFillColor",
+        setLoc4f(
+            u.uFillColor,
             cmd.fill_color.r,
             cmd.fill_color.g,
             cmd.fill_color.b,
             cmd.fill_color.a
         );
-        prog->setFloat("uOpacity", cmd.opacity);
-        prog->setFloat("uAnimProgress", cmd.anim_progress);
+        setLoc1f(u.uOpacity, cmd.opacity);
+        setLoc1f(u.uAnimProgress, cmd.anim_progress);
 
         if (cmd.is_offside_plane) {
-            prog->setInt("uDashed", cmd.dashed ? 1 : 0);
+            setLoc1i(u.uDashed, cmd.dashed ? 1 : 0);
         } else {
-            prog->setInt("uShapeType", cmd.shape_type);
-            prog->setFloat("uCutoff", cmd.cutoff);
-            prog->setFloat("uStrokeRatio", cmd.stroke_ratio);
+            setLoc1i(u.uShapeType, cmd.shape_type);
+            setLoc1f(u.uCutoff, cmd.cutoff);
+            setLoc1f(u.uStrokeRatio, cmd.stroke_ratio);
         }
 
         glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(cmd.vertices.size()));
     }
 
-    glBindBuffer(GL_ARRAY_BUFFER, 0);
-    glBindVertexArray(0);
-
-    // Lightweight 2D Gizmo overlay VAO/VBO (pos_ndc: vec2, color_rgba: vec4)
-    glGenVertexArrays(1, &gizmo_vao_);
-    glGenBuffers(1, &gizmo_vbo_);
-    glBindVertexArray(gizmo_vao_);
-    glBindBuffer(GL_ARRAY_BUFFER, gizmo_vbo_);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(float) * 6, reinterpret_cast<const void*>(0));
-    glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(float) * 6, reinterpret_cast<const void*>(sizeof(float) * 2));
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     glBindVertexArray(0);
     glDisable(GL_BLEND);
@@ -483,100 +580,98 @@ void FrameCompositor::runPass4Composite(
     int64_t scene_time_ms,
     const telestration::EvaluationContext& eval_ctx,
     const CompositorOptions& options,
-    bool include_top_overlays
+    bool include_top_overlays,
+    bool apply_stab_in_composite
 ) {
     glBindFramebuffer(GL_FRAMEBUFFER, target_fbo);
     glViewport(0, 0, width_, height_);
     glDisable(GL_BLEND);
 
     prog_compositor_blend_->use();
-    prog_compositor_blend_->setInt("uVideoTex", 0);
-    prog_compositor_blend_->setInt("uTelestrationTex", 1);
-    prog_compositor_blend_->setInt("uOverlayTex", 2);
-    prog_compositor_blend_->setInt("uBurnoutTex", 3);
-    prog_compositor_blend_->setInt("uTransitionVideoTex", 4);
-    prog_compositor_blend_->setInt("uLowerThirdTex", 5);
-    prog_compositor_blend_->setInt("uWatermarkTex", 6);
-    setUniformVec2(
-        prog_compositor_blend_,
-        "uVideoResolution",
+    setLoc1i(u_comp_.uStabApplyInComposite, apply_stab_in_composite ? 1 : 0);
+    setLocMat3RowMajor(u_comp_.u_stab_uv_matrix, options.stab_uv_matrix);
+    setLoc1i(u_comp_.uVideoTex, 0);
+    setLoc1i(u_comp_.uTelestrationTex, 1);
+    setLoc1i(u_comp_.uOverlayTex, 2);
+    setLoc1i(u_comp_.uBurnoutTex, 3);
+    setLoc1i(u_comp_.uTransitionVideoTex, 4);
+    setLoc1i(u_comp_.uLowerThirdTex, 5);
+    setLoc1i(u_comp_.uWatermarkTex, 6);
+    setLoc2f(
+        u_comp_.uVideoResolution,
         static_cast<float>(width_),
         static_cast<float>(height_)
     );
-    setUniformVec4(
-        prog_compositor_blend_,
-        "uCameraCropRect",
+    setLoc4f(
+        u_comp_.uCameraCropRect,
         options.camera_crop_rect.x,
         options.camera_crop_rect.y,
         options.camera_crop_rect.w,
         options.camera_crop_rect.h
     );
-    setUniformVec4(
-        prog_compositor_blend_,
-        "uColorMatte",
+    setLoc4f(
+        u_comp_.uColorMatte,
         options.color_matte.r,
         options.color_matte.g,
         options.color_matte.b,
         options.color_matte.a
     );
-    prog_compositor_blend_->setInt("uHasOverlayTex", (include_top_overlays && options.overlay_tex != 0) ? 1 : 0);
-    prog_compositor_blend_->setInt("uHasBurnoutTex", (include_top_overlays && options.burnout_tex != 0) ? 1 : 0);
+    setLoc1i(u_comp_.uHasOverlayTex, (include_top_overlays && options.overlay_tex != 0) ? 1 : 0);
+    setLoc1i(u_comp_.uHasBurnoutTex, (include_top_overlays && options.burnout_tex != 0) ? 1 : 0);
 
     // Clip transition uniforms
     const int trans_mode = (options.transition_mode == 1 && options.transition_video_tex == 0)
         ? 0
         : options.transition_mode;
-    prog_compositor_blend_->setInt("uTransitionMode", trans_mode);
-    prog_compositor_blend_->setFloat("uTransitionBlend", std::clamp(options.transition_blend, 0.0f, 1.0f));
+    setLoc1i(u_comp_.uTransitionMode, trans_mode);
+    setLoc1f(u_comp_.uTransitionBlend, std::clamp(options.transition_blend, 0.0f, 1.0f));
 
-    // Scene Dimming uniforms (auto-populated from SceneGraph unless overridden)
+    // Scene Dimming uniforms (auto-populated from SceneGraph unless overridden; reuses scratch buffer)
     telestration::SceneDimmingParams dim_params;
-    std::vector<telestration::DimmingCutout> cutouts;
+    cutouts_scratch_.clear();
     if (options.override_dimming) {
         dim_params = options.dimming;
-        cutouts = options.dimming_cutouts;
+        cutouts_scratch_.assign(options.dimming_cutouts.begin(), options.dimming_cutouts.end());
     } else if (scene != nullptr) {
         dim_params = scene->scene().dimming;
         if (dim_params.enabled) {
-            cutouts = scene->collectDimmingCutouts(scene_time_ms, eval_ctx, 8);
+            auto collected = scene->collectDimmingCutouts(scene_time_ms, eval_ctx, 8);
+            cutouts_scratch_.assign(collected.begin(), collected.end());
         }
     }
     dim_params.clamp();
-    prog_compositor_blend_->setInt("uDimmingEnabled", dim_params.enabled ? 1 : 0);
-    prog_compositor_blend_->setFloat("uDimmingOpacity", dim_params.opacity);
-    prog_compositor_blend_->setFloat("uDimmingFeatherPx", dim_params.feather_px);
-    const int cutout_count = std::min(static_cast<int>(cutouts.size()), 8);
-    prog_compositor_blend_->setInt("uDimmingCutoutCount", cutout_count);
-    if (cutout_count > 0) {
+    setLoc1i(u_comp_.uDimmingEnabled, dim_params.enabled ? 1 : 0);
+    setLoc1f(u_comp_.uDimmingOpacity, dim_params.opacity);
+    setLoc1f(u_comp_.uDimmingFeatherPx, dim_params.feather_px);
+    const int cutout_count = std::min(static_cast<int>(cutouts_scratch_.size()), 8);
+    setLoc1i(u_comp_.uDimmingCutoutCount, cutout_count);
+    if (cutout_count > 0 && u_comp_.uDimmingCutouts >= 0) {
         std::array<float, 8 * 4> cutout_data{};
         for (int i = 0; i < cutout_count; ++i) {
-            cutout_data[static_cast<size_t>(i * 4 + 0)] = cutouts[static_cast<size_t>(i)].cx;
-            cutout_data[static_cast<size_t>(i * 4 + 1)] = cutouts[static_cast<size_t>(i)].cy;
-            cutout_data[static_cast<size_t>(i * 4 + 2)] = cutouts[static_cast<size_t>(i)].rx;
-            cutout_data[static_cast<size_t>(i * 4 + 3)] = cutouts[static_cast<size_t>(i)].ry;
+            cutout_data[static_cast<size_t>(i * 4 + 0)] = cutouts_scratch_[static_cast<size_t>(i)].cx;
+            cutout_data[static_cast<size_t>(i * 4 + 1)] = cutouts_scratch_[static_cast<size_t>(i)].cy;
+            cutout_data[static_cast<size_t>(i * 4 + 2)] = cutouts_scratch_[static_cast<size_t>(i)].rx;
+            cutout_data[static_cast<size_t>(i * 4 + 3)] = cutouts_scratch_[static_cast<size_t>(i)].ry;
         }
-        const GLint loc = prog_compositor_blend_->uniformLocation("uDimmingCutouts");
-        if (loc >= 0) {
-            glUniform4fv(loc, cutout_count, cutout_data.data());
-        }
+        glUniform4fv(u_comp_.uDimmingCutouts, cutout_count, cutout_data.data());
     }
 
-    // Magnifier / Zoom Loupes uniforms (up to 4 active loupes)
-    std::vector<telestration::MagnifierRenderParams> mags = options.magnifiers;
-    if (scene != nullptr && mags.size() < 4) {
-        auto scene_mags = scene->collectMagnifiers(scene_time_ms, 4 - static_cast<int>(mags.size()));
+    // Magnifier / Zoom Loupes uniforms (up to 4 active loupes; reuses scratch buffer)
+    mags_scratch_.assign(options.magnifiers.begin(), options.magnifiers.end());
+    if (scene != nullptr && mags_scratch_.size() < 4) {
+        auto scene_mags = scene->collectMagnifiers(scene_time_ms, 4 - static_cast<int>(mags_scratch_.size()));
         for (auto& m : scene_mags) {
-            mags.push_back(m);
+            mags_scratch_.push_back(m);
         }
     }
-    const int mag_count = std::min(static_cast<int>(mags.size()), 4);
-    prog_compositor_blend_->setInt("uMagnifierCount", mag_count);
+    const int mag_count = std::min(static_cast<int>(mags_scratch_.size()), 4);
+    setLoc1i(u_comp_.uMagnifierCount, mag_count);
     if (mag_count > 0) {
         std::array<float, 4 * 4> pos_data{};
         std::array<float, 4 * 4> param_data{};
         std::array<float, 4 * 4> border_data{};
         for (int i = 0; i < mag_count; ++i) {
-            const auto& m = mags[static_cast<size_t>(i)];
+            const auto& m = mags_scratch_[static_cast<size_t>(i)];
             pos_data[static_cast<size_t>(i * 4 + 0)] = m.source_pos.x;
             pos_data[static_cast<size_t>(i * 4 + 1)] = m.source_pos.y;
             pos_data[static_cast<size_t>(i * 4 + 2)] = m.display_pos.x;
@@ -592,40 +687,38 @@ void FrameCompositor::runPass4Composite(
             border_data[static_cast<size_t>(i * 4 + 2)] = m.border_color.b;
             border_data[static_cast<size_t>(i * 4 + 3)] = m.opacity;
         }
-        if (const GLint loc = prog_compositor_blend_->uniformLocation("uMagPos"); loc >= 0) {
-            glUniform4fv(loc, mag_count, pos_data.data());
+        if (u_comp_.uMagPos >= 0) {
+            glUniform4fv(u_comp_.uMagPos, mag_count, pos_data.data());
         }
-        if (const GLint loc = prog_compositor_blend_->uniformLocation("uMagParams"); loc >= 0) {
-            glUniform4fv(loc, mag_count, param_data.data());
+        if (u_comp_.uMagParams >= 0) {
+            glUniform4fv(u_comp_.uMagParams, mag_count, param_data.data());
         }
-        if (const GLint loc = prog_compositor_blend_->uniformLocation("uMagBorderColor"); loc >= 0) {
-            glUniform4fv(loc, mag_count, border_data.data());
+        if (u_comp_.uMagBorderColor >= 0) {
+            glUniform4fv(u_comp_.uMagBorderColor, mag_count, border_data.data());
         }
     }
 
     // Cached Broadcast Lower-Third uniforms
-    prog_compositor_blend_->setInt("uHasLowerThirdTex", (include_top_overlays && options.lower_third_tex != 0) ? 1 : 0);
-    setUniformVec4(
-        prog_compositor_blend_,
-        "uLowerThirdRect",
+    setLoc1i(u_comp_.uHasLowerThirdTex, (include_top_overlays && options.lower_third_tex != 0) ? 1 : 0);
+    setLoc4f(
+        u_comp_.uLowerThirdRect,
         options.lower_third_rect.x,
         options.lower_third_rect.y,
         options.lower_third_rect.w,
         options.lower_third_rect.h
     );
-    prog_compositor_blend_->setFloat("uLowerThirdOpacity", std::clamp(options.lower_third_opacity, 0.0f, 1.0f));
+    setLoc1f(u_comp_.uLowerThirdOpacity, std::clamp(options.lower_third_opacity, 0.0f, 1.0f));
 
     // Cached Club Watermark uniforms
-    prog_compositor_blend_->setInt("uHasWatermarkTex", (include_top_overlays && options.watermark_tex != 0) ? 1 : 0);
-    setUniformVec4(
-        prog_compositor_blend_,
-        "uWatermarkRect",
+    setLoc1i(u_comp_.uHasWatermarkTex, (include_top_overlays && options.watermark_tex != 0) ? 1 : 0);
+    setLoc4f(
+        u_comp_.uWatermarkRect,
         options.watermark_rect.x,
         options.watermark_rect.y,
         options.watermark_rect.w,
         options.watermark_rect.h
     );
-    prog_compositor_blend_->setFloat("uWatermarkOpacity", std::clamp(options.watermark_opacity, 0.0f, 1.0f));
+    setLoc1f(u_comp_.uWatermarkOpacity, std::clamp(options.watermark_opacity, 0.0f, 1.0f));
 
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, video_rgb_tex);
@@ -698,6 +791,26 @@ void FrameCompositor::applyCpuEffectsFallback(
     }
     const int w = rgba_in_out.cols;
     const int h = rgba_in_out.rows;
+
+    // 0. Phase E5: Sideline Stabilization warp FIRST (before Transform2D & Color Grade!)
+    if (options.stab_enabled) {
+        const auto& m = options.stab_uv_matrix.m;
+        const double dw = static_cast<double>(w);
+        const double dh = static_cast<double>(h);
+        cv::Mat Mstab = (cv::Mat_<double>(2, 3) <<
+            static_cast<double>(m[0]), static_cast<double>(m[1]) * (dw / dh), static_cast<double>(m[2]) * dw,
+            static_cast<double>(m[3]) * (dh / dw), static_cast<double>(m[4]), static_cast<double>(m[5]) * dh);
+        cv::Mat stabOut(h, w, CV_8UC4);
+        cv::warpAffine(
+            rgba_in_out,
+            stabOut,
+            Mstab,
+            cv::Size(w, h),
+            cv::INTER_CUBIC | cv::WARP_INVERSE_MAP,
+            cv::BORDER_REPLICATE
+        );
+        rgba_in_out = std::move(stabOut);
+    }
 
     // 1. Transform2D via cv::warpAffine (using exact inverse 2x3 affine matrix)
     if (options.transform_2d_enabled && !options.transform_2d.isIdentity(w, h, w, h)) {
@@ -835,20 +948,19 @@ void FrameCompositor::runPassTransform2D(
     glDisable(GL_BLEND);
 
     prog_transform_2d_->use();
-    prog_transform_2d_->setInt("u_tex", 0);
-    setUniformVec3(prog_transform_2d_, "u_invAffineRow0", inv.m00, inv.m01, inv.m02);
-    setUniformVec3(prog_transform_2d_, "u_invAffineRow1", inv.m10, inv.m11, inv.m12);
-    setUniformVec2(prog_transform_2d_, "u_inSize", static_cast<float>(width_), static_cast<float>(height_));
-    setUniformVec2(prog_transform_2d_, "u_outSize", static_cast<float>(width_), static_cast<float>(height_));
-    setUniformVec4(
-        prog_transform_2d_,
-        "u_cropBounds",
+    setLoc1i(u_xform_.u_tex, 0);
+    setLoc3f(u_xform_.u_invAffineRow0, inv.m00, inv.m01, inv.m02);
+    setLoc3f(u_xform_.u_invAffineRow1, inv.m10, inv.m11, inv.m12);
+    setLoc2f(u_xform_.u_inSize, static_cast<float>(width_), static_cast<float>(height_));
+    setLoc2f(u_xform_.u_outSize, static_cast<float>(width_), static_cast<float>(height_));
+    setLoc4f(
+        u_xform_.u_cropBounds,
         clean.cropL * static_cast<float>(width_),
         clean.cropT * static_cast<float>(height_),
         (1.0f - clean.cropR) * static_cast<float>(width_),
         (1.0f - clean.cropB) * static_cast<float>(height_)
     );
-    prog_transform_2d_->setFloat("u_opacity", std::clamp(clean.opacity, 0.0f, 1.0f));
+    setLoc1f(u_xform_.u_opacity, std::clamp(clean.opacity, 0.0f, 1.0f));
 
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, src_tex);
@@ -867,14 +979,14 @@ void FrameCompositor::runPassColorGrade(
     glDisable(GL_BLEND);
 
     prog_color_grade_->use();
-    prog_color_grade_->setInt("u_tex", 0);
-    prog_color_grade_->setFloat("u_exposure", grade.exposure);
-    prog_color_grade_->setFloat("u_brightness", grade.brightness);
-    prog_color_grade_->setFloat("u_contrast", grade.contrast);
-    prog_color_grade_->setFloat("u_saturation", grade.saturation);
-    prog_color_grade_->setFloat("u_gamma", grade.gamma);
-    prog_color_grade_->setFloat("u_temperature", grade.temperature);
-    prog_color_grade_->setFloat("u_tint", grade.tint);
+    setLoc1i(u_grade_.u_tex, 0);
+    setLoc1f(u_grade_.u_exposure, grade.exposure);
+    setLoc1f(u_grade_.u_brightness, grade.brightness);
+    setLoc1f(u_grade_.u_contrast, grade.contrast);
+    setLoc1f(u_grade_.u_saturation, grade.saturation);
+    setLoc1f(u_grade_.u_gamma, grade.gamma);
+    setLoc1f(u_grade_.u_temperature, grade.temperature);
+    setLoc1f(u_grade_.u_tint, grade.tint);
 
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, src_tex);
@@ -893,14 +1005,13 @@ void FrameCompositor::runPassCasSharpen(
     glDisable(GL_BLEND);
 
     prog_cas_sharpen_->use();
-    prog_cas_sharpen_->setInt("u_tex", 0);
-    setUniformVec2(
-        prog_cas_sharpen_,
-        "u_texelSize",
+    setLoc1i(u_cas_.u_tex, 0);
+    setLoc2f(
+        u_cas_.u_texelSize,
         1.0f / static_cast<float>(std::max(1, width_)),
         1.0f / static_cast<float>(std::max(1, height_))
     );
-    prog_cas_sharpen_->setFloat("u_strength", std::clamp(strength, 0.0f, 1.0f));
+    setLoc1f(u_cas_.u_strength, std::clamp(strength, 0.0f, 1.0f));
 
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, src_tex);
@@ -925,10 +1036,10 @@ void FrameCompositor::runPassGaussianBlur(
     glDisable(GL_BLEND);
 
     prog_gaussian_blur_->use();
-    prog_gaussian_blur_->setInt("u_tex", 0);
-    setUniformVec2(prog_gaussian_blur_, "u_texelSize", tx, ty);
-    setUniformVec2(prog_gaussian_blur_, "u_direction", 1.0f, 0.0f);
-    prog_gaussian_blur_->setFloat("u_radius", radius);
+    setLoc1i(u_blur_.u_tex, 0);
+    setLoc2f(u_blur_.u_texelSize, tx, ty);
+    setLoc2f(u_blur_.u_direction, 1.0f, 0.0f);
+    setLoc1f(u_blur_.u_radius, radius);
 
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, src_tex);
@@ -937,7 +1048,7 @@ void FrameCompositor::runPassGaussianBlur(
 
     // Pass B: Vertical
     glBindFramebuffer(GL_FRAMEBUFFER, dst_fbo);
-    setUniformVec2(prog_gaussian_blur_, "u_direction", 0.0f, 1.0f);
+    setLoc2f(u_blur_.u_direction, 0.0f, 1.0f);
     glBindTexture(GL_TEXTURE_2D, ping_tex);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glBindVertexArray(0);
@@ -953,11 +1064,11 @@ void FrameCompositor::runPassTransitionSuite(
     glDisable(GL_BLEND);
 
     prog_transition_suite_->use();
-    prog_transition_suite_->setInt("u_from", 0);
-    prog_transition_suite_->setInt("u_to", 1);
-    prog_transition_suite_->setFloat("u_progress", std::clamp(trans.progress, 0.0f, 1.0f));
-    prog_transition_suite_->setInt("u_type", trans.type);
-    setUniformVec4(prog_transition_suite_, "u_params", trans.param0, trans.param1, 0.0f, 0.0f);
+    setLoc1i(u_trans_.u_from, 0);
+    setLoc1i(u_trans_.u_to, 1);
+    setLoc1f(u_trans_.u_progress, std::clamp(trans.progress, 0.0f, 1.0f));
+    setLoc1i(u_trans_.u_type, trans.type);
+    setLoc4f(u_trans_.u_params, trans.param0, trans.param1, 0.0f, 0.0f);
 
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, from_tex);
@@ -981,29 +1092,31 @@ void FrameCompositor::runPassTopOverlays(
     // Reuse compositor_blend with identity crop, no dimming/telestration/magnifiers,
     // compositing ONLY top overlays (overlay_tex, lower_third, watermark, burnout) onto src_tex.
     prog_compositor_blend_->use();
-    prog_compositor_blend_->setInt("uVideoTex", 0);
-    prog_compositor_blend_->setInt("uTelestrationTex", 1);
-    prog_compositor_blend_->setInt("uOverlayTex", 2);
-    prog_compositor_blend_->setInt("uBurnoutTex", 3);
-    prog_compositor_blend_->setInt("uTransitionVideoTex", 4);
-    prog_compositor_blend_->setInt("uLowerThirdTex", 5);
-    prog_compositor_blend_->setInt("uWatermarkTex", 6);
-    setUniformVec2(prog_compositor_blend_, "uVideoResolution", static_cast<float>(width_), static_cast<float>(height_));
-    setUniformVec4(prog_compositor_blend_, "uCameraCropRect", 0.0f, 0.0f, 1.0f, 1.0f);
-    setUniformVec4(prog_compositor_blend_, "uColorMatte", 0.0f, 0.0f, 0.0f, 0.0f);
-    prog_compositor_blend_->setInt("uTransitionMode", 0);
-    prog_compositor_blend_->setFloat("uTransitionBlend", 0.0f);
-    prog_compositor_blend_->setInt("uDimmingEnabled", 0);
-    prog_compositor_blend_->setInt("uDimmingCutoutCount", 0);
-    prog_compositor_blend_->setInt("uMagnifierCount", 0);
-    prog_compositor_blend_->setInt("uHasOverlayTex", options.overlay_tex != 0 ? 1 : 0);
-    prog_compositor_blend_->setInt("uHasBurnoutTex", options.burnout_tex != 0 ? 1 : 0);
-    prog_compositor_blend_->setInt("uHasLowerThirdTex", options.lower_third_tex != 0 ? 1 : 0);
-    setUniformVec4(prog_compositor_blend_, "uLowerThirdRect", options.lower_third_rect.x, options.lower_third_rect.y, options.lower_third_rect.w, options.lower_third_rect.h);
-    prog_compositor_blend_->setFloat("uLowerThirdOpacity", std::clamp(options.lower_third_opacity, 0.0f, 1.0f));
-    prog_compositor_blend_->setInt("uHasWatermarkTex", options.watermark_tex != 0 ? 1 : 0);
-    setUniformVec4(prog_compositor_blend_, "uWatermarkRect", options.watermark_rect.x, options.watermark_rect.y, options.watermark_rect.w, options.watermark_rect.h);
-    prog_compositor_blend_->setFloat("uWatermarkOpacity", std::clamp(options.watermark_opacity, 0.0f, 1.0f));
+    setLoc1i(u_comp_.uStabApplyInComposite, 0);
+    setLocMat3RowMajor(u_comp_.u_stab_uv_matrix, Mat3x3::identity());
+    setLoc1i(u_comp_.uVideoTex, 0);
+    setLoc1i(u_comp_.uTelestrationTex, 1);
+    setLoc1i(u_comp_.uOverlayTex, 2);
+    setLoc1i(u_comp_.uBurnoutTex, 3);
+    setLoc1i(u_comp_.uTransitionVideoTex, 4);
+    setLoc1i(u_comp_.uLowerThirdTex, 5);
+    setLoc1i(u_comp_.uWatermarkTex, 6);
+    setLoc2f(u_comp_.uVideoResolution, static_cast<float>(width_), static_cast<float>(height_));
+    setLoc4f(u_comp_.uCameraCropRect, 0.0f, 0.0f, 1.0f, 1.0f);
+    setLoc4f(u_comp_.uColorMatte, 0.0f, 0.0f, 0.0f, 0.0f);
+    setLoc1i(u_comp_.uTransitionMode, 0);
+    setLoc1f(u_comp_.uTransitionBlend, 0.0f);
+    setLoc1i(u_comp_.uDimmingEnabled, 0);
+    setLoc1i(u_comp_.uDimmingCutoutCount, 0);
+    setLoc1i(u_comp_.uMagnifierCount, 0);
+    setLoc1i(u_comp_.uHasOverlayTex, options.overlay_tex != 0 ? 1 : 0);
+    setLoc1i(u_comp_.uHasBurnoutTex, options.burnout_tex != 0 ? 1 : 0);
+    setLoc1i(u_comp_.uHasLowerThirdTex, options.lower_third_tex != 0 ? 1 : 0);
+    setLoc4f(u_comp_.uLowerThirdRect, options.lower_third_rect.x, options.lower_third_rect.y, options.lower_third_rect.w, options.lower_third_rect.h);
+    setLoc1f(u_comp_.uLowerThirdOpacity, std::clamp(options.lower_third_opacity, 0.0f, 1.0f));
+    setLoc1i(u_comp_.uHasWatermarkTex, options.watermark_tex != 0 ? 1 : 0);
+    setLoc4f(u_comp_.uWatermarkRect, options.watermark_rect.x, options.watermark_rect.y, options.watermark_rect.w, options.watermark_rect.h);
+    setLoc1f(u_comp_.uWatermarkOpacity, std::clamp(options.watermark_opacity, 0.0f, 1.0f));
 
     // Clear telestration_fbo_ to transparent so it contributes 0 on top of src_tex
     glBindFramebuffer(GL_FRAMEBUFFER, telestration_fbo_.fboId());
@@ -1044,8 +1157,10 @@ void FrameCompositor::runPassGizmoOverlay(
         return Vec2{(p.x / fw) * 2.0f - 1.0f, (p.y / fh) * 2.0f - 1.0f};
     };
 
-    std::vector<float> lineVerts;
-    std::vector<float> triVerts;
+    gizmo_line_verts_.clear();
+    gizmo_tri_verts_.clear();
+    auto& lineVerts = gizmo_line_verts_;
+    auto& triVerts = gizmo_tri_verts_;
     auto pushV = [](std::vector<float>& dst, Vec2 ndc, float r, float g, float b, float a) {
         dst.push_back(ndc.x);
         dst.push_back(ndc.y);
@@ -1138,10 +1253,11 @@ Result<void> FrameCompositor::renderFrame(
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
     glGetIntegerv(GL_VIEWPORT, prev_viewport);
 
-    // Pass 1: YUV -> RGB (or use pre-uploaded RGB texture). [E5 Stabilization Slot = identity hook]
+    // Pass 1: YUV -> RGB with Phase E5 Zero-VRAM Stabilization UV warp (or use pre-uploaded RGB texture).
     GLuint active_video_tex = video.existing_rgb_tex;
+    const bool apply_stab_in_composite = (active_video_tex != 0 && options.stab_enabled);
     if (active_video_tex == 0) {
-        runPass1YuvToRgb(video);
+        runPass1YuvToRgb(video, options);
         active_video_tex = video_fbo_.textureId();
     }
 
@@ -1152,28 +1268,100 @@ Result<void> FrameCompositor::renderFrame(
         runPass2TurfKey(active_video_tex, options.turf_params);
     }
 
+    // Build SceneGraph render command list ONCE per frame into reusable scratch buffer.
+    render_cmds_scratch_.clear();
+    if (scene != nullptr) {
+        auto built = scene->buildRenderList(scene_time_ms, eval_ctx);
+        render_cmds_scratch_.assign(
+            std::make_move_iterator(built.begin()),
+            std::make_move_iterator(built.end())
+        );
+    }
+
     // Pass 3A & 3B: 3D Pitch Homography + Telestration + Offside Plane (premultiplied RGBA).
-    runPass3Telestration(scene, scene_time_ms, eval_ctx, use_turf_key);
+    runPass3Telestration(render_cmds_scratch_, eval_ctx, use_turf_key);
+
+    // Live viewport FreeType UTF-8 text overlay (TextCallout, RulerMeasure, PlayerRing badges).
+    // When caller didn't supply a pre-composited overlay_tex (live viewport), rasterize & cache here.
+    CompositorOptions effective_opts = options;
+    if (effective_opts.overlay_tex == 0 && !render_cmds_scratch_.empty()) {
+        const float sx = (eval_ctx.video_width > 0 && eval_ctx.video_width != width_)
+            ? (static_cast<float>(width_) / static_cast<float>(eval_ctx.video_width))
+            : 1.0f;
+        const float sy = (eval_ctx.video_height > 0 && eval_ctx.video_height != height_)
+            ? (static_cast<float>(height_) / static_cast<float>(eval_ctx.video_height))
+            : 1.0f;
+        text_cmds_scratch_.clear();
+        for (const auto& c : render_cmds_scratch_) {
+            if (!c.overlay_text.empty() && c.opacity > 0.02f) {
+                auto copy = c;
+                copy.overlay_anchor_px.x *= sx;
+                copy.overlay_anchor_px.y *= sy;
+                text_cmds_scratch_.push_back(std::move(copy));
+            }
+        }
+        if (!text_cmds_scratch_.empty()) {
+            const std::string key = render::TelestrationTextRasterizer::computeCacheKey(width_, height_, text_cmds_scratch_);
+            if (key != text_overlay_cache_key_ || text_overlay_w_ != width_ || text_overlay_h_ != height_ || !text_overlay_tex_.valid()) {
+                if (text_overlay_canvas_.cols != width_ || text_overlay_canvas_.rows != height_ || text_overlay_canvas_.type() != CV_8UC4) {
+                    text_overlay_canvas_.create(height_, width_, CV_8UC4);
+                }
+                text_overlay_canvas_.setTo(cv::Scalar(0, 0, 0, 0));
+                text_rasterizer_.renderCommands(text_overlay_canvas_, text_cmds_scratch_);
+                const bool need_alloc = !text_overlay_tex_.valid() ||
+                    text_overlay_tex_.width() != width_ ||
+                    text_overlay_tex_.height() != height_;
+                if (need_alloc) {
+                    GLuint id = 0;
+                    glGenTextures(1, &id);
+                    glBindTexture(GL_TEXTURE_2D, id);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+                    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width_, height_, 0, GL_RGBA, GL_UNSIGNED_BYTE, text_overlay_canvas_.data);
+                    text_overlay_tex_.assign(id, width_, height_);
+                } else {
+                    glBindTexture(GL_TEXTURE_2D, text_overlay_tex_.id());
+                    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+                    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width_, height_, GL_RGBA, GL_UNSIGNED_BYTE, text_overlay_canvas_.data);
+                }
+                glBindTexture(GL_TEXTURE_2D, 0);
+                text_overlay_w_ = width_;
+                text_overlay_h_ = height_;
+                text_overlay_cache_key_ = key;
+                text_overlay_has_content_ = true;
+            }
+            if (text_overlay_has_content_ && text_overlay_tex_.valid()) {
+                effective_opts.overlay_tex = text_overlay_tex_.id();
+            }
+        } else {
+            text_overlay_has_content_ = false;
+            text_overlay_cache_key_.clear();
+        }
+    }
 
     // Determine whether any Phase E4 post-scene passes are active.
-    const bool run_xform = options.transform_2d_enabled &&
-                           !options.transform_2d.isIdentity(width_, height_, width_, height_);
-    const bool run_grade = !options.color_grade.isNeutral();
-    const bool run_cas = options.cas_sharpen_strength > 1.0e-4f;
-    const bool run_blur = options.gaussian_blur_radius > 0.05f;
-    const bool run_trans = options.transition_suite.active &&
-                           (options.transition_suite.type == 1 || options.transition_suite.to_tex != 0);
+    const bool run_xform = effective_opts.transform_2d_enabled &&
+                           !effective_opts.transform_2d.isIdentity(width_, height_, width_, height_);
+    const bool run_grade = !effective_opts.color_grade.isNeutral();
+    const bool run_cas = effective_opts.cas_sharpen_strength > 1.0e-4f;
+    const bool run_blur = effective_opts.gaussian_blur_radius > 0.05f;
+    const bool run_trans = effective_opts.transition_suite.active &&
+                           (effective_opts.transition_suite.type == 1 || effective_opts.transition_suite.to_tex != 0);
     const bool any_e4_pass = run_xform || run_grade || run_cas || run_blur || run_trans;
 
     if (!any_e4_pass) {
         // Fast path: 0 extra FBO draws when no E4 transform/FX/transition is active.
-        runPass4Composite(final_output_fbo_.fboId(), active_video_tex, scene, scene_time_ms, eval_ctx, options, true);
+        ++neutral_fast_path_frames_;
+        runPass4Composite(final_output_fbo_.fboId(), active_video_tex, scene, scene_time_ms, eval_ctx, effective_opts, true, apply_stab_in_composite);
     } else {
         // LOCKED PIPELINE ORDER:
-        // 3D Pitch Homography + Turf Keying + Telestration -> Transform2D ->
+        // Source Video -> E5 Stabilization Warp -> 3D Pitch Homography + Turf Keying + Telestration -> Transform2D ->
         // Uber Color Grade / CAS Sharpen / Separable Blur / Overlap Transitions -> Lower-Third / Watermark
         // Ping-pong strictly between <= 2 RGBA8 FBOs (effect_ping_fbo_ and final_output_fbo_).
-        runPass4Composite(effect_ping_fbo_.fboId(), active_video_tex, scene, scene_time_ms, eval_ctx, options, false);
+        runPass4Composite(effect_ping_fbo_.fboId(), active_video_tex, scene, scene_time_ms, eval_ctx, effective_opts, false, apply_stab_in_composite);
 
         GlFramebuffer* cur_src = &effect_ping_fbo_;
         GlFramebuffer* cur_dst = &final_output_fbo_;
@@ -1182,30 +1370,30 @@ Result<void> FrameCompositor::renderFrame(
         };
 
         if (run_xform) {
-            runPassTransform2D(cur_src->textureId(), cur_dst->fboId(), options.transform_2d);
+            runPassTransform2D(cur_src->textureId(), cur_dst->fboId(), effective_opts.transform_2d);
             swapPingPong();
         }
         if (run_grade) {
-            runPassColorGrade(cur_src->textureId(), cur_dst->fboId(), options.color_grade);
+            runPassColorGrade(cur_src->textureId(), cur_dst->fboId(), effective_opts.color_grade);
             swapPingPong();
         }
         if (run_cas) {
-            runPassCasSharpen(cur_src->textureId(), cur_dst->fboId(), options.cas_sharpen_strength);
+            runPassCasSharpen(cur_src->textureId(), cur_dst->fboId(), effective_opts.cas_sharpen_strength);
             swapPingPong();
         }
         if (run_blur) {
             // 2-pass separable blur: cur_src -> cur_dst (H) -> cur_src (V); result stays in cur_src!
-            runPassGaussianBlur(cur_src->textureId(), cur_dst->fboId(), cur_dst->textureId(), cur_src->fboId(), options.gaussian_blur_radius);
+            runPassGaussianBlur(cur_src->textureId(), cur_dst->fboId(), cur_dst->textureId(), cur_src->fboId(), effective_opts.gaussian_blur_radius);
         }
         if (run_trans) {
-            runPassTransitionSuite(cur_src->textureId(), cur_dst->fboId(), options.transition_suite);
+            runPassTransitionSuite(cur_src->textureId(), cur_dst->fboId(), effective_opts.transition_suite);
             swapPingPong();
         }
 
-        const bool has_top_overlays = (options.overlay_tex != 0) ||
-                                      (options.lower_third_tex != 0) ||
-                                      (options.watermark_tex != 0) ||
-                                      (options.burnout_tex != 0);
+        const bool has_top_overlays = (effective_opts.overlay_tex != 0) ||
+                                      (effective_opts.lower_third_tex != 0) ||
+                                      (effective_opts.watermark_tex != 0) ||
+                                      (effective_opts.burnout_tex != 0);
         if (has_top_overlays || cur_src != &final_output_fbo_) {
             // Ensure final result lands in final_output_fbo_ with top overlays composited on top.
             if (cur_src == &final_output_fbo_) {
@@ -1215,7 +1403,7 @@ Result<void> FrameCompositor::renderFrame(
                 glBlitFramebuffer(0, 0, width_, height_, 0, 0, width_, height_, GL_COLOR_BUFFER_BIT, GL_NEAREST);
                 cur_src = &effect_ping_fbo_;
             }
-            runPassTopOverlays(cur_src->textureId(), final_output_fbo_.fboId(), options);
+            runPassTopOverlays(cur_src->textureId(), final_output_fbo_.fboId(), effective_opts);
         }
     }
 
@@ -1238,6 +1426,7 @@ Result<void> FrameCompositor::renderFrame(
         );
     }
 
+    ++frames_rendered_;
     return Result<void>::success();
 }
 

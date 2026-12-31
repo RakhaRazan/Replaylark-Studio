@@ -4,6 +4,7 @@
 #include "effects/EffectStack.hpp"
 #include "render/GlContextManager.hpp"
 #include "render/ShaderLibrary.hpp"
+#include "render/TelestrationTextOverlay.hpp"
 #include "render/Transform2D.hpp"
 #include "telestration/SceneGraph.hpp"
 #include "vision/TurfSegmentation.hpp"
@@ -145,6 +146,10 @@ struct CompositorOptions {
     // Keyframed Tactical Camera Zoom/Pan normalized crop rect (default = full frame).
     RectF camera_crop_rect{0.0f, 0.0f, 1.0f, 1.0f};
 
+    // Phase E5: Zero-VRAM Sideline Stabilization UV warp (applied FIRST on Source Video!)
+    bool stab_enabled = false;
+    Mat3x3 stab_uv_matrix = Mat3x3::identity();
+
     // Phase E4: Transform2D (applied AFTER 3D Homography + Turf Keying + Telestration)
     bool transform_2d_enabled = false;
     render::Transform2DParams transform_2d;
@@ -207,15 +212,121 @@ public:
     GLuint videoRgbTextureId() const noexcept { return video_fbo_.textureId(); }
     int width() const noexcept { return width_; }
     int height() const noexcept { return height_; }
+    uint64_t framesRendered() const noexcept { return frames_rendered_; }
+    uint64_t neutralFastPathFrames() const noexcept { return neutral_fast_path_frames_; }
+    size_t spriteCacheSize() const noexcept { return text_rasterizer_.spriteCacheSize(); }
 
 private:
+    struct UniformsYuv {
+        GLint uPixelFormat = -1;
+        GLint uColorSpace = -1;
+        GLint uFullRange = -1;
+        GLint uStabEnabled = -1;
+        GLint u_stab_uv_matrix = -1;
+        GLint uTexY = -1;
+        GLint uTexU = -1;
+        GLint uTexV = -1;
+    };
+    struct UniformsTurfKey {
+        GLint uVideoTex = -1;
+        GLint uHsvMin = -1;
+        GLint uHsvMax = -1;
+        GLint uSoftness = -1;
+        GLint uKeyStrength = -1;
+    };
+    struct UniformsTelestration {
+        GLint uHomographyInv = -1;
+        GLint uVideoResolution = -1;
+        GLint uUseHomography = -1;
+        GLint uTurfMaskTex = -1;
+        GLint uUseTurfKey = -1;
+        GLint uPrimaryColor = -1;
+        GLint uFillColor = -1;
+        GLint uOpacity = -1;
+        GLint uAnimProgress = -1;
+        GLint uShapeType = -1;
+        GLint uCutoff = -1;
+        GLint uStrokeRatio = -1;
+        GLint uDashed = -1;
+    };
+    struct UniformsComposite {
+        GLint uStabApplyInComposite = -1;
+        GLint u_stab_uv_matrix = -1;
+        GLint uVideoTex = -1;
+        GLint uTelestrationTex = -1;
+        GLint uOverlayTex = -1;
+        GLint uBurnoutTex = -1;
+        GLint uTransitionVideoTex = -1;
+        GLint uLowerThirdTex = -1;
+        GLint uWatermarkTex = -1;
+        GLint uVideoResolution = -1;
+        GLint uCameraCropRect = -1;
+        GLint uColorMatte = -1;
+        GLint uHasOverlayTex = -1;
+        GLint uHasBurnoutTex = -1;
+        GLint uTransitionMode = -1;
+        GLint uTransitionBlend = -1;
+        GLint uDimmingEnabled = -1;
+        GLint uDimmingOpacity = -1;
+        GLint uDimmingFeatherPx = -1;
+        GLint uDimmingCutoutCount = -1;
+        GLint uDimmingCutouts = -1;
+        GLint uMagnifierCount = -1;
+        GLint uMagPos = -1;
+        GLint uMagParams = -1;
+        GLint uMagBorderColor = -1;
+        GLint uHasLowerThirdTex = -1;
+        GLint uLowerThirdRect = -1;
+        GLint uLowerThirdOpacity = -1;
+        GLint uHasWatermarkTex = -1;
+        GLint uWatermarkRect = -1;
+        GLint uWatermarkOpacity = -1;
+    };
+    struct UniformsTransform2D {
+        GLint u_tex = -1;
+        GLint u_invAffineRow0 = -1;
+        GLint u_invAffineRow1 = -1;
+        GLint u_inSize = -1;
+        GLint u_outSize = -1;
+        GLint u_cropBounds = -1;
+        GLint u_opacity = -1;
+    };
+    struct UniformsColorGrade {
+        GLint u_tex = -1;
+        GLint u_exposure = -1;
+        GLint u_brightness = -1;
+        GLint u_contrast = -1;
+        GLint u_saturation = -1;
+        GLint u_gamma = -1;
+        GLint u_temperature = -1;
+        GLint u_tint = -1;
+    };
+    struct UniformsCas {
+        GLint u_tex = -1;
+        GLint u_texelSize = -1;
+        GLint u_strength = -1;
+    };
+    struct UniformsBlur {
+        GLint u_tex = -1;
+        GLint u_texelSize = -1;
+        GLint u_direction = -1;
+        GLint u_radius = -1;
+    };
+    struct UniformsTransition {
+        GLint u_from = -1;
+        GLint u_to = -1;
+        GLint u_progress = -1;
+        GLint u_type = -1;
+        GLint u_params = -1;
+    };
+
+    void cacheAllUniformLocations() noexcept;
     bool ensureResources(int width, int height);
     void uploadYuvPlanes(const CompositorVideoInput& video);
-    void runPass1YuvToRgb(const CompositorVideoInput& video);
+    void runPass1YuvToRgb(const CompositorVideoInput& video, const CompositorOptions& options);
     void runPass2TurfKey(GLuint video_rgb_tex, const vision::TurfHsvParams& params);
     void runPass3Telestration(
-        const telestration::SceneGraph* scene,
-        int64_t scene_time_ms,
+        const std::vector<telestration::RenderCommand>& cmds,
         const telestration::EvaluationContext& eval_ctx,
         bool turf_key_active
     );
@@ -226,7 +337,8 @@ private:
         int64_t scene_time_ms,
         const telestration::EvaluationContext& eval_ctx,
         const CompositorOptions& options,
-        bool include_top_overlays
+        bool include_top_overlays,
+        bool apply_stab_in_composite = false
     );
     void runPassTransform2D(GLuint src_tex, GLuint dst_fbo, const render::Transform2DParams& params);
     void runPassColorGrade(GLuint src_tex, GLuint dst_fbo, const UberColorGradeParams& grade);
@@ -265,7 +377,39 @@ private:
     GlTexture tex_y_;
     GlTexture tex_u_;
     GlTexture tex_v_;
+    GLenum tex_u_internal_fmt_ = 0;
     GlTexture white_1x1_tex_;
+
+    // Link-time cached uniform locations (ZERO glGetUniformLocation or string map lookups per frame).
+    UniformsYuv u_yuv_;
+    UniformsTurfKey u_turf_;
+    UniformsTelestration u_tele_;
+    UniformsTelestration u_offside_;
+    UniformsComposite u_comp_;
+    UniformsTransform2D u_xform_;
+    UniformsColorGrade u_grade_;
+    UniformsCas u_cas_;
+    UniformsBlur u_blur_;
+    UniformsTransition u_trans_;
+
+    // Cached FreeType UTF-8 text overlay texture for live viewport TextCallout & RulerMeasure badges.
+    render::TelestrationTextRasterizer text_rasterizer_;
+    GlTexture text_overlay_tex_;
+    int text_overlay_w_ = 0;
+    int text_overlay_h_ = 0;
+    std::string text_overlay_cache_key_;
+    bool text_overlay_has_content_ = false;
+    cv::Mat text_overlay_canvas_;
+
+    // Reusable per-frame scratch buffers (zero heap allocation in 60 Hz hot loop).
+    std::vector<telestration::RenderCommand> render_cmds_scratch_;
+    std::vector<telestration::RenderCommand> text_cmds_scratch_;
+    std::vector<telestration::DimmingCutout> cutouts_scratch_;
+    std::vector<telestration::MagnifierRenderParams> mags_scratch_;
+    std::vector<float> gizmo_line_verts_;
+    std::vector<float> gizmo_tri_verts_;
+    uint64_t frames_rendered_ = 0;
+    uint64_t neutral_fast_path_frames_ = 0;
 
     // RAII VAO/VBO handles.
     GLuint fullscreen_vao_ = 0;

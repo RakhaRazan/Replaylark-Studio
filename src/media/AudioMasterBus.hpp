@@ -95,7 +95,7 @@ private:
         timeline::Ticks90k clip_local_ticks
     ) noexcept;
 
-    static float computeOverlapWeightAtTicks(
+    float computeOverlapWeightAtTicks(
         const timeline::SequenceModel& sequence,
         const timeline::TimelineStrip& strip,
         timeline::Ticks90k timeline_ticks
@@ -118,6 +118,7 @@ private:
     std::vector<float> strip_scratch_;
     std::vector<float> duck_scratch_;
     std::vector<float> music_duck_gain_;
+    std::vector<const timeline::OverlapTransition*> overlap_scratch_;
 
     // Lock-free meter atomics.
     std::atomic<float> left_rms_db_{-60.0f};

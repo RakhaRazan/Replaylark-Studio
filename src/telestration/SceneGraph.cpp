@@ -133,6 +133,12 @@ std::unique_ptr<GraphicObject> GraphicObject::fromJson(const nlohmann::json& j) 
     obj->anim_out_ms = j.value("anim_out_ms", int64_t{250});
     obj->z_order = j.value("z_order", 0);
     obj->is_visible = j.value("is_visible", true);
+    if (j.contains("rotation_deg") && j["rotation_deg"].is_number()) {
+        obj->rotation_deg = j["rotation_deg"].get<float>();
+    } else if (j.contains("geometry") && j["geometry"].is_object() &&
+               j["geometry"].contains("rotation_deg") && j["geometry"]["rotation_deg"].is_number()) {
+        obj->rotation_deg = j["geometry"]["rotation_deg"].get<float>();
+    }
 
     if (j.contains("style") && j["style"].is_object()) {
         obj->style = StyleProps::fromJson(j["style"]);
@@ -303,7 +309,35 @@ std::vector<RenderCommand> SceneGraph::buildRenderList(
     cmds.reserve(objects_.size() * 2);
     for (const auto& obj : objects_) {
         if (obj && obj->is_visible) {
+            const size_t before = cmds.size();
             obj->buildRenderCommands(scene_time_ms, ctx, cmds);
+            if (std::abs(obj->rotation_deg) > 0.01f) {
+                const float rad = obj->rotation_deg * 3.14159265358979323846f / 180.0f;
+                const float cs = std::cos(rad);
+                const float sn = std::sin(rad);
+                for (size_t i = before; i < cmds.size(); ++i) {
+                    auto& c = cmds[i];
+                    c.rotation_deg = obj->rotation_deg;
+                    if (!c.vertices.empty() && !c.is_text_callout) {
+                        float min_x = c.vertices[0].x, max_x = c.vertices[0].x;
+                        float min_y = c.vertices[0].y, max_y = c.vertices[0].y;
+                        for (const auto& v : c.vertices) {
+                            min_x = std::min(min_x, v.x);
+                            max_x = std::max(max_x, v.x);
+                            min_y = std::min(min_y, v.y);
+                            max_y = std::max(max_y, v.y);
+                        }
+                        const float cx = 0.5f * (min_x + max_x);
+                        const float cy = 0.5f * (min_y + max_y);
+                        for (auto& v : c.vertices) {
+                            const float dx = v.x - cx;
+                            const float dy = v.y - cy;
+                            v.x = cx + dx * cs - dy * sn;
+                            v.y = cy + dx * sn + dy * cs;
+                        }
+                    }
+                }
+            }
         }
     }
     return cmds;
@@ -445,6 +479,7 @@ Result<void> SceneGraph::saveToDatabase(ProjectDatabase& db) const {
         nlohmann::json geom = obj->serializeGeometry();
         geom["anim_in_ms"] = obj->anim_in_ms;
         geom["anim_out_ms"] = obj->anim_out_ms;
+        geom["rotation_deg"] = obj->rotation_deg;
         grow.geometry_json = geom.dump();
         grow.style_json = obj->style.toJson().dump();
         grow.is_visible = obj->is_visible;

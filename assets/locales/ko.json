@@ -1476,5 +1476,78 @@
     "dir_rl": "Right -> Left",
     "dir_tb": "Top -> Bottom",
     "dir_bt": "Bottom -> Top"
+  },
+  "jobs_e5": {
+    "drawer_title": "백그라운드 작업",
+    "drawer_subtitle": "Priority queue for export, stabilization & proxies",
+    "active_suffix": "active",
+    "idle_label": "작업",
+    "no_jobs": "No background jobs running",
+    "pause": "일시정지",
+    "resume": "재개",
+    "dismiss": "닫기",
+    "state_waiting": "Queued",
+    "state_processing": "Running",
+    "state_paused": "Paused",
+    "state_done": "Done",
+    "state_failed": "Failed",
+    "state_cancelled": "Cancelled"
+  },
+  "stabilize_e5": {
+    "title": "사이드라인 안정화",
+    "cat_stabilize": "안정화",
+    "desc_card": "2-pass sideline motion stabilization (0 extra VRAM)",
+    "analyze_btn": "움직임 분석",
+    "analyzing_pill": "Analyzing motion...",
+    "queued_toast": "Sideline stabilization queued in Background Jobs",
+    "mode_label": "Mode",
+    "mode_football_pan": "Football Pan",
+    "mode_gaussian": "Gaussian Smooth",
+    "mode_tripod": "Tripod Lock",
+    "smoothing_label": "Smoothing",
+    "max_zoom_label": "Max Auto-Zoom Cap",
+    "zoom_speed_label": "Zoom Speed",
+    "clear_btn": "분석 지우기"
+  },
+  "export_e5": {
+    "preset_whatsapp": "WhatsApp / Coach 720p",
+    "preset_match_hd": "Match HD 1080p",
+    "preset_broadcast_4k": "Broadcast 4K",
+    "preset_custom": "Custom",
+    "in_out_range": "In/Out 범위 내보내기",
+    "advanced_codec": "고급 코덱 설정",
+    "bitrate_label": "Video Bitrate",
+    "queued_toast": "Export queued in Background Jobs"
+  },
+  "color_picker": {
+    "title": "프로 색상 선택기",
+    "eyedropper": "영상에서 색상 추출",
+    "pick": "스포이드",
+    "alpha": "불투명도",
+    "hex_label": "HEX 색상",
+    "broadcast_palette": "방송 팔레트",
+    "recent": "최근 색상",
+    "open_custom": "사용자 색상",
+    "custom": "사용자"
+  },
+  "gizmo_telestration": {
+    "rotation": "회전"
+  },
+  "text_tool": {
+    "default_text": "전술 메모",
+    "inspector_title": "텍스트 콜아웃",
+    "content_label": "텍스트",
+    "font_size": "글꼴 크기",
+    "bold": "굵게",
+    "border": "테두리",
+    "text_color": "글자 색상",
+    "bg_pill": "배경 알약",
+    "bg_opacity": "배경 불투명도"
+  },
+  "window": {
+    "minimize": "최소화",
+    "maximize": "최대화",
+    "restore": "이전 크기로 복원",
+    "close": "닫기"
   }
 }

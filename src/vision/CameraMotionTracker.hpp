@@ -84,12 +84,13 @@ public:
         const std::vector<CameraTrackFrameResult>& results
     );
 
-private:
-    static cv::Mat toGray(const cv::Mat& frame_bgr);
     static cv::Mat buildFieldFeatureMask(
         const cv::Mat& frame_bgr,
-        const cv::Mat& optional_turf_mask
+        const cv::Mat& optional_turf_mask = cv::Mat()
     );
+
+private:
+    static cv::Mat toGray(const cv::Mat& frame_bgr);
     bool validateDeltaHomography(
         const cv::Mat& delta_H,
         std::string& out_reason

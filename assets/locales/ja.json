@@ -1476,5 +1476,78 @@
     "dir_rl": "Right -> Left",
     "dir_tb": "Top -> Bottom",
     "dir_bt": "Bottom -> Top"
+  },
+  "jobs_e5": {
+    "drawer_title": "バックグラウンドジョブ",
+    "drawer_subtitle": "Priority queue for export, stabilization & proxies",
+    "active_suffix": "active",
+    "idle_label": "ジョブ",
+    "no_jobs": "No background jobs running",
+    "pause": "一時停止",
+    "resume": "再開",
+    "dismiss": "閉じる",
+    "state_waiting": "Queued",
+    "state_processing": "Running",
+    "state_paused": "Paused",
+    "state_done": "Done",
+    "state_failed": "Failed",
+    "state_cancelled": "Cancelled"
+  },
+  "stabilize_e5": {
+    "title": "サイドライン手ブレ補正",
+    "cat_stabilize": "スタビライズ",
+    "desc_card": "2-pass sideline motion stabilization (0 extra VRAM)",
+    "analyze_btn": "動きを解析",
+    "analyzing_pill": "Analyzing motion...",
+    "queued_toast": "Sideline stabilization queued in Background Jobs",
+    "mode_label": "Mode",
+    "mode_football_pan": "Football Pan",
+    "mode_gaussian": "Gaussian Smooth",
+    "mode_tripod": "Tripod Lock",
+    "smoothing_label": "Smoothing",
+    "max_zoom_label": "Max Auto-Zoom Cap",
+    "zoom_speed_label": "Zoom Speed",
+    "clear_btn": "解析をクリア"
+  },
+  "export_e5": {
+    "preset_whatsapp": "WhatsApp / Coach 720p",
+    "preset_match_hd": "Match HD 1080p",
+    "preset_broadcast_4k": "Broadcast 4K",
+    "preset_custom": "Custom",
+    "in_out_range": "In/Out範囲を書き出し",
+    "advanced_codec": "詳細コーデック設定",
+    "bitrate_label": "Video Bitrate",
+    "queued_toast": "Export queued in Background Jobs"
+  },
+  "color_picker": {
+    "title": "プロカラーピッカー",
+    "eyedropper": "映像から色を取得",
+    "pick": "スポイト",
+    "alpha": "不透明度",
+    "hex_label": "HEXカラー",
+    "broadcast_palette": "ブロードキャストパレット",
+    "recent": "最近使った色",
+    "open_custom": "カスタムカラー",
+    "custom": "カスタム"
+  },
+  "gizmo_telestration": {
+    "rotation": "回転"
+  },
+  "text_tool": {
+    "default_text": "戦術メモ",
+    "inspector_title": "テキストコールアウト",
+    "content_label": "テキスト",
+    "font_size": "フォントサイズ",
+    "bold": "太字",
+    "border": "枠線",
+    "text_color": "文字色",
+    "bg_pill": "背景ピル",
+    "bg_opacity": "背景の不透明度"
+  },
+  "window": {
+    "minimize": "最小化",
+    "maximize": "最大化",
+    "restore": "元に戻す",
+    "close": "閉じる"
   }
 }

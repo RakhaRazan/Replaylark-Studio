@@ -1476,5 +1476,78 @@
     "dir_rl": "Right -> Left",
     "dir_tb": "Top -> Bottom",
     "dir_bt": "Bottom -> Top"
+  },
+  "jobs_e5": {
+    "drawer_title": "后台任务",
+    "drawer_subtitle": "Priority queue for export, stabilization & proxies",
+    "active_suffix": "active",
+    "idle_label": "任务",
+    "no_jobs": "No background jobs running",
+    "pause": "暂停",
+    "resume": "继续",
+    "dismiss": "关闭",
+    "state_waiting": "Queued",
+    "state_processing": "Running",
+    "state_paused": "Paused",
+    "state_done": "Done",
+    "state_failed": "Failed",
+    "state_cancelled": "Cancelled"
+  },
+  "stabilize_e5": {
+    "title": "边线防抖稳定",
+    "cat_stabilize": "稳定",
+    "desc_card": "2-pass sideline motion stabilization (0 extra VRAM)",
+    "analyze_btn": "分析画面运动",
+    "analyzing_pill": "Analyzing motion...",
+    "queued_toast": "Sideline stabilization queued in Background Jobs",
+    "mode_label": "Mode",
+    "mode_football_pan": "Football Pan",
+    "mode_gaussian": "Gaussian Smooth",
+    "mode_tripod": "Tripod Lock",
+    "smoothing_label": "Smoothing",
+    "max_zoom_label": "Max Auto-Zoom Cap",
+    "zoom_speed_label": "Zoom Speed",
+    "clear_btn": "清除分析"
+  },
+  "export_e5": {
+    "preset_whatsapp": "WhatsApp / Coach 720p",
+    "preset_match_hd": "Match HD 1080p",
+    "preset_broadcast_4k": "Broadcast 4K",
+    "preset_custom": "Custom",
+    "in_out_range": "导出入点/出点范围",
+    "advanced_codec": "高级编码设置",
+    "bitrate_label": "Video Bitrate",
+    "queued_toast": "Export queued in Background Jobs"
+  },
+  "color_picker": {
+    "title": "专业取色器",
+    "eyedropper": "从视频取色",
+    "pick": "取色",
+    "alpha": "不透明度",
+    "hex_label": "十六进制色值",
+    "broadcast_palette": "转播色板",
+    "recent": "最近颜色",
+    "open_custom": "自定义颜色",
+    "custom": "自定义"
+  },
+  "gizmo_telestration": {
+    "rotation": "旋转"
+  },
+  "text_tool": {
+    "default_text": "战术标注",
+    "inspector_title": "文字标注",
+    "content_label": "文字内容",
+    "font_size": "字号",
+    "bold": "粗体",
+    "border": "边框",
+    "text_color": "文字颜色",
+    "bg_pill": "背景胶囊",
+    "bg_opacity": "背景不透明度"
+  },
+  "window": {
+    "minimize": "最小化",
+    "maximize": "最大化",
+    "restore": "还原",
+    "close": "关闭"
   }
 }

@@ -52,11 +52,34 @@ struct V2HostConfig {
 };
 
 struct ViewportRect {
-    int x = 0;
-    int y = 44;
-    int width = 1280;
-    int height = 720;
+    double x = 0.0;
+    double y = 44.0;
+    double width = 1280.0;
+    double height = 720.0;
     double dpr = 1.0;
+    double client_width = 0.0;
+    double client_height = 0.0;
+};
+
+struct PhysicalStageRect {
+    int x = 0;
+    int y_top = 0;     // Win32 top-down Y (for SetWindowPos in child_hwnd_fallback)
+    int y_gl = 0;      // OpenGL bottom-up Y (for glViewport/glScissor in direct_composition)
+    int width = 1;
+    int height = 1;
+    double scale_x = 1.0;
+    double scale_y = 1.0;
+};
+
+struct VideoContentLayout {
+    double phys_x = 0.0; // Relative to stage left in physical pixels
+    double phys_y = 0.0; // Relative to stage top in physical pixels
+    double phys_w = 1.0;
+    double phys_h = 1.0;
+    double norm_x = 0.0; // Normalized [0, 1] relative to stage width
+    double norm_y = 0.0; // Normalized [0, 1] relative to stage height
+    double norm_w = 1.0;
+    double norm_h = 1.0;
 };
 
 class V2HostWindow {
@@ -80,6 +103,22 @@ public:
         const V2HostConfig& config
     ) noexcept;
 
+    // Single source of truth for CSS -> physical framebuffer stage rect across all DPIs & modes.
+    static PhysicalStageRect computePhysicalStageRect(
+        int fb_w,
+        int fb_h,
+        const ViewportRect& rect
+    ) noexcept;
+
+    // Single source of truth for video quad placement inside a stage rect (DPI-independent normalized UV).
+    static VideoContentLayout computeVideoContentLayout(
+        int video_w,
+        int video_h,
+        double stage_phys_w,
+        double stage_phys_h,
+        const std::string& zoom_mode
+    ) noexcept;
+
     // Registers the core Phase 0 + Phase 1 RPC methods on the given dispatcher (also used by headless self-test).
     void registerPhase0RpcMethods(bridge::RpcDispatcher& dispatcher);
     void registerAllRpcMethods(bridge::RpcDispatcher& dispatcher);
@@ -87,6 +126,46 @@ public:
     // Controls native OpenGL viewport visibility (critical 2015 Child-HWND airspace guard).
     void setViewportVisible(bool visible);
     bool isViewportVisible() const noexcept { return viewport_visible_.load(); }
+
+    // Bumps dirty revision so paused idle-skip wakes on the next 16 ms tick.
+    void markRenderDirty() noexcept {
+        frame_revision_.fetch_add(1, std::memory_order_release);
+    }
+    uint64_t frameRevision() const noexcept {
+        return frame_revision_.load(std::memory_order_acquire);
+    }
+    uint64_t skippedIdleFrames() const noexcept {
+        return skipped_idle_frames_;
+    }
+
+    // Pure idle-skip predicate used by renderOpenGlFrame() and verified by --self-test-perf-budget.
+    static bool shouldSkipIdleRender(
+        bool is_playing,
+        bool is_scrubbing,
+        bool has_pending_scrub,
+        uint64_t cur_frame_rev,
+        uint64_t last_frame_rev,
+        uint64_t cur_scene_rev,
+        uint64_t last_scene_rev,
+        int64_t cur_frame_pts,
+        int64_t last_frame_pts,
+        int fb_w,
+        int fb_h,
+        int last_fb_w,
+        int last_fb_h,
+        bool viewport_visible,
+        bool last_viewport_visible
+    ) noexcept {
+        if (is_playing || is_scrubbing || has_pending_scrub) {
+            return false;
+        }
+        return cur_frame_rev == last_frame_rev &&
+               cur_scene_rev == last_scene_rev &&
+               cur_frame_pts == last_frame_pts &&
+               fb_w == last_fb_w &&
+               fb_h == last_fb_h &&
+               viewport_visible == last_viewport_visible;
+    }
 
     // Toggles native Win32 Dual-Screen Presenter window (F11).
     bool togglePresenterWindow();
@@ -129,6 +208,8 @@ private:
     void onWebView2CompositionControllerCreated(HRESULT hr, ICoreWebView2CompositionController* comp_controller);
     void finalizeWebView2Setup();
     void resizeWebView2ToClient();
+    void applyDwmTheme(bool is_dark);
+    void pushWindowStateToUi();
     void postJsonToUi(const std::string& utf8_json);
     void enqueueJsonToUiThreadSafe(const std::string& utf8_json);
     void drainUiPostQueue();
@@ -187,9 +268,32 @@ private:
     unsigned int gl_program_ = 0;
     unsigned int gl_blit_program_ = 0;
     unsigned int gl_vao_ = 0;
+    // Link-time cached uniform locations (ZERO glGetUniformLocation per frame).
+    int u_poc_time_ = -1;
+    int u_poc_resolution_ = -1;
+    int u_poc_pattern_mode_ = -1;
+    int u_blit_tex_ = -1;
+    int u_blit_draw_size_ = -1;
+    int u_blit_safe_area_ = -1;
+    int u_blit_rule_of_thirds_ = -1;
     bool gl_ready_ = false;
     bool shut_down_ = false;
+    bool last_maximized_state_ = false;
     std::atomic<bool> viewport_visible_{false};
+
+    // Smart Dirty-Frame Idle Skip state (cuts paused idle CPU/GPU utilization to < 1%).
+    std::atomic<uint64_t> frame_revision_{1};
+    uint64_t last_rendered_revision_ = 0;
+    uint64_t last_rendered_scene_revision_ = 0;
+    int64_t last_rendered_frame_pts_ = INT64_MIN;
+    int last_rendered_fb_w_ = 0;
+    int last_rendered_fb_h_ = 0;
+    bool last_rendered_viewport_visible_ = false;
+    uint64_t skipped_idle_frames_ = 0;
+
+    // Coalesced non-blocking scrub target (prevents multi-second seek backlog during rapid drags).
+    std::atomic<int64_t> pending_scrub_ms_{-1};
+    std::atomic<bool> pending_scrub_audio_probe_{false};
 
     ShaderLibrary shaders_;
     FrameCompositor compositor_;
@@ -211,6 +315,13 @@ private:
     bool monitor_rule_of_thirds_ = false;
     std::chrono::steady_clock::time_point last_audio_levels_time_;
 
+    // Lock hierarchy (strict acquisition order to prevent AB-BA deadlocks):
+    //   L1: V2SessionBridge::mutex_
+    //   L2: V2HostWindow::playback_mutex_
+    //   L3: V2HostWindow::state_mutex_
+    //   L4: V2HostWindow::ui_post_mutex_
+    //   L5: VideoDecoder::request_mutex_ / FrameRingBuffer::mutex_ / scrub_frame_mutex_ / DecoderPool::mutex_
+    // Rule: Never invoke external callbacks, WebView2 PostWebMessageAsJson, or Win32 modal dialogs while holding L1-L4.
     mutable std::mutex playback_mutex_;
     bool video_loaded_ = false;
     bool force_test_pattern_ = false;
