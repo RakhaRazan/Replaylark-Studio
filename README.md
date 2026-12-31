@@ -2,7 +2,7 @@
 
 **"A play button that takes flight."**
 
-Replaylark is a portable, local-first football tactical video analysis studio and non-linear video editor (NLE) for Windows 10/11 (x64). Powered by a **Hybrid C++20 + OpenGL 3.30 Core + Windows WebView2** architecture, Replaylark delivers native zero-copy GPU video playback, real-time GLSL 3.30 shaders, and 3D pitch-anchored telestration beneath a modern studio interface—engineered from the ground up to run smoothly on 2015-era 8 GB RAM laptops as well as modern workstations.
+Replaylark is a portable, local-first football tactical video analysis studio and non-linear video editor (NLE) for Windows 10/11 (x64). Powered by a **Hybrid C++20 + OpenGL 3.30 Core + Windows WebView2** architecture, Replaylark delivers native zero-copy GPU video playback, real-time GLSL 3.30 shaders, and 3D pitch-anchored telestration beneath a modern studio interface engineered from the ground up to run smoothly on 2015-era 8 GB RAM laptops as well as modern workstations.
 
 ---
 
