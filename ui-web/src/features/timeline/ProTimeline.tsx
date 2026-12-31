@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  createCoalescedInvoker,
   rpcBridge,
   type CameraKeyframeItem,
   type PlayheadTelemetry,
@@ -118,7 +119,7 @@ export interface ProTimelineProps {
   onPushToast: (message: string, kind?: ToastKind) => void;
 }
 
-export function ProTimeline({
+export const ProTimeline = memo(function ProTimeline({
   sequence,
   viewportMode,
   resolvedTheme,
@@ -147,7 +148,6 @@ export function ProTimeline({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [selectedTrack, setSelectedTrack] = useState<number>(0);
   const [hoverCursor, setHoverCursor] = useState<string>("pointer");
-  const [razorHoverMs, setRazorHoverMs] = useState<number | null>(null);
   const [lockedPulseTrack, setLockedPulseTrack] = useState<number | null>(null);
   const [compactHeader, setCompactHeader] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth < 1280 : false
@@ -171,24 +171,49 @@ export function ProTimeline({
   const [kfEditorIndex, setKfEditorIndex] = useState<number | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
 
-  // Active pointer drag / marquee / media-bin drop preview
+  // Active pointer drag (base-layer clip/fade/mark preview only; marquee & hover live on imperative overlay!)
   const [dragState, setDragState] = useState<ActiveDragState | null>(null);
-  const [dropPreview, setDropPreview] = useState<{
-    track: number;
-    timeMs: number;
-    label: string;
-  } | null>(null);
 
   // 4-Level LOD Waveform cache keyed by strip id (debounced on zoom/scroll, zero self-loops)
   const [waveforms, setWaveforms] = useState<Record<string, Array<[number, number]>>>({});
   const waveformReqIdRef = useRef(0);
+  const lockedPulseTimerRef = useRef<number | null>(null);
 
   const sectionRef = useRef<HTMLElement | null>(null);
   const trackViewportRef = useRef<HTMLDivElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const playheadLineRef = useRef<HTMLDivElement | null>(null);
+  // Dual-Layer Canvas2D split:
+  // 1. baseCanvasRef: static ruler, tracks, clips, overlaps, fades, waveforms (repaints ONLY on model/zoom/selection change)
+  // 2. overlayCanvasRef: 60 Hz imperative playhead needle, snap guide, razor line, marquee rect, floating timecode pill (0 React re-renders!)
+  const baseCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const holdBadgeRef = useRef<HTMLSpanElement | null>(null);
   const [viewportW, setViewportW] = useState(720);
+
+  // Imperative 60Hz overlay refs (ZERO React re-renders on playhead move, razor hover, marquee, or ruler scrub)
+  const razorHoverMsRef = useRef<number | null>(null);
+  const dropPreviewMsRef = useRef<number | null>(null);
+  const snapGuideMsRef = useRef<number | null>(null);
+  const marqueeRectRef = useRef<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
+  const scrubPillMsRef = useRef<number | null>(null);
+  const rulerScrubbingRef = useRef(false);
+
+  // Latest-wins in-flight RPC coalescer for timeline ruler scrubbing (playback.scrubTo)
+  const coalescedScrub = useMemo(
+    () =>
+      createCoalescedInvoker((timeMs: number, audioProbe: boolean) =>
+        rpcBridge.invoke("playback.scrubTo", { timeMs, audioProbe })
+      ),
+    []
+  );
+
+  useEffect(() => {
+    return () => {
+      coalescedScrub.cancel();
+      if (lockedPulseTimerRef.current !== null) {
+        window.clearTimeout(lockedPulseTimerRef.current);
+      }
+    };
+  }, [coalescedScrub]);
 
   // Responsive track header width (148px default, 96px on < 1280px)
   useEffect(() => {
@@ -264,7 +289,11 @@ export function ProTimeline({
     (trackIndex: number) => {
       setLockedPulseTrack(trackIndex);
       onPushToast(t("timeline_e2.track_locked_toast"), "warning");
-      window.setTimeout(() => {
+      if (lockedPulseTimerRef.current !== null) {
+        window.clearTimeout(lockedPulseTimerRef.current);
+      }
+      lockedPulseTimerRef.current = window.setTimeout(() => {
+        lockedPulseTimerRef.current = null;
         setLockedPulseTrack((cur) => (cur === trackIndex ? null : cur));
       }, 650);
     },
@@ -330,15 +359,26 @@ export function ProTimeline({
       ? sequence.markOutMs
       : outMs ?? null;
 
-  // Observe track viewport width
+  // Observe track viewport width (debounced cleanly via requestAnimationFrame)
   useEffect(() => {
     const el = trackViewportRef.current;
     if (!el) return;
-    const syncW = () => setViewportW(Math.max(200, el.clientWidth));
-    syncW();
+    let rafId = 0;
+    const syncW = () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        const nextW = Math.max(200, el.clientWidth);
+        setViewportW((prev) => (prev === nextW ? prev : nextW));
+      });
+    };
+    setViewportW(Math.max(200, el.clientWidth));
     const obs = new ResizeObserver(syncW);
     obs.observe(el);
-    return () => obs.disconnect();
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      obs.disconnect();
+    };
   }, []);
 
   // Voice-Over live recording timer
@@ -380,20 +420,107 @@ export function ProTimeline({
     };
   }, [sequence.strips, pps]);
 
-  // Imperative 60Hz playhead cursor + Stop-Frame hold badge sync (0 React re-renders!)
+  // Layer 2 (Dynamic 60Hz Imperative Overlay): Playhead needle, snap guide, razor line, marquee, drop line, timecode pill
+  const paintOverlay = useCallback(() => {
+    const canvas = overlayCanvasRef.current;
+    if (!canvas) return;
+    const dpr = window.devicePixelRatio || 1;
+    const totalH = trackLayout.totalH;
+    const targetW = Math.max(1, Math.round(viewportW * dpr));
+    const targetH = Math.max(1, Math.round(totalH * dpr));
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, viewportW, totalH);
+
+    // 1. Magnetic Snap 2px Full-Height Vertical Guide Line
+    if (snapGuideMsRef.current !== null) {
+      const gx = (snapGuideMsRef.current / 1000) * pps - scrollX;
+      ctx.fillStyle = canvasColors.accentHighlight;
+      ctx.fillRect(gx - 1, 0, 2, totalH);
+    }
+
+    // 2. Razor Hover Line
+    if (toolMode === "razor" && razorHoverMsRef.current !== null) {
+      const rx = (razorHoverMsRef.current / 1000) * pps - scrollX;
+      ctx.strokeStyle = "#f43f5e";
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(rx, RULER_H);
+      ctx.lineTo(rx, totalH);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // 3. Media Bin Drag-and-Drop Cursor Line
+    if (dropPreviewMsRef.current !== null) {
+      const dx = (dropPreviewMsRef.current / 1000) * pps - scrollX;
+      ctx.fillStyle = canvasColors.accent;
+      ctx.fillRect(dx - 1, 0, 2, totalH);
+    }
+
+    // 4. Marquee Rubber-Band Selection Box
+    if (marqueeRectRef.current) {
+      const m = marqueeRectRef.current;
+      const rx = Math.min(m.x1, m.x2);
+      const ry = Math.min(m.y1, m.y2);
+      const rw = Math.abs(m.x2 - m.x1);
+      const rh = Math.abs(m.y2 - m.y1);
+      ctx.fillStyle = "rgba(91, 76, 230, 0.2)";
+      ctx.strokeStyle = canvasColors.accentHighlight;
+      ctx.lineWidth = 1;
+      ctx.fillRect(rx, ry, rw, rh);
+      ctx.strokeRect(rx, ry, rw, rh);
+    }
+
+    // 5. 2px Playhead Needle + Diamond Head
+    const px = (playheadMsRef.current / 1000) * pps - scrollX;
+    if (px >= -10 && px <= viewportW + 10) {
+      ctx.fillStyle = canvasColors.accentHighlight;
+      ctx.fillRect(px - 1, 0, 2, totalH);
+      ctx.fillStyle = canvasColors.accent;
+      ctx.beginPath();
+      ctx.moveTo(px, 0);
+      ctx.lineTo(px + 6, 6);
+      ctx.lineTo(px, 12);
+      ctx.lineTo(px - 6, 6);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // 6. Floating Timecode Pill during Ruler Scrubbing
+    if (scrubPillMsRef.current !== null) {
+      const label = formatTimecodePill(scrubPillMsRef.current);
+      ctx.font = "600 10px monospace";
+      const tw = ctx.measureText(label).width + 10;
+      const pillX = Math.max(4, Math.min(viewportW - tw - 4, px - tw * 0.5));
+      ctx.fillStyle = "rgba(15, 16, 18, 0.92)";
+      ctx.fillRect(pillX, 4, tw, 16);
+      ctx.strokeStyle = canvasColors.accentHighlight;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(pillX + 0.5, 4.5, tw - 1, 15);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(label, pillX + 5, 15);
+    }
+  }, [canvasColors.accent, canvasColors.accentHighlight, playheadMsRef, pps, scrollX, toolMode, trackLayout.totalH, viewportW]);
+
+  // Imperative 60Hz playhead overlay + Stop-Frame hold badge sync (0 React re-renders, 0 base-layer repaints!)
   useEffect(() => {
-    const updateCursor = (timeMs: number) => {
-      if (!playheadLineRef.current) return;
-      const x = (timeMs / 1000) * pps - scrollX;
-      playheadLineRef.current.style.transform = `translateX(${x.toFixed(1)}px)`;
-    };
-    updateCursor(playheadMsRef.current);
+    paintOverlay();
     return rpcBridge.subscribeTelemetry<PlayheadTelemetry>(
       "telemetry.playhead",
       (ev) => {
         const tMs = typeof ev.timeMs === "number" ? ev.timeMs : ev.time_ms ?? 0;
-        playheadMsRef.current = tMs;
-        updateCursor(tMs);
+        if (!rulerScrubbingRef.current) {
+          playheadMsRef.current = tMs;
+        }
+        paintOverlay();
 
         const badge = holdBadgeRef.current;
         if (badge) {
@@ -413,7 +540,7 @@ export function ProTimeline({
         }
       }
     );
-  }, [playheadMsRef, pps, scrollX]);
+  }, [paintOverlay, playheadMsRef]);
 
   // Local exact magnetic snap matching C++ TimelineSnapIndex (20px attract, 4px break-free)
   const computeLocalSnap = useCallback(
@@ -597,14 +724,19 @@ export function ProTimeline({
     updateInOut,
   ]);
 
-  // Paint 60fps Canvas Track Renderer (Ruler + In/Out Curtains + 7 Tracks + Waveforms + Overlaps + Snap Guide + Marquee)
+  // Layer 1 (Base Static Canvas): Ruler + In/Out Curtains + 7 Tracks + Waveforms + Overlaps
+  // Repaints ONLY on sequence, zoom/scroll, selection, waveform, theme, or clip-drag preview changes!
   useEffect(() => {
-    const canvas = canvasRef.current;
+    const canvas = baseCanvasRef.current;
     if (!canvas) return;
     const dpr = window.devicePixelRatio || 1;
     const totalH = trackLayout.totalH;
-    canvas.width = Math.max(1, Math.round(viewportW * dpr));
-    canvas.height = Math.max(1, Math.round(totalH * dpr));
+    const targetW = Math.max(1, Math.round(viewportW * dpr));
+    const targetH = Math.max(1, Math.round(totalH * dpr));
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
@@ -937,65 +1069,16 @@ export function ProTimeline({
         ctx.fillRect(Math.max(0, xOut), RULER_H, viewportW - Math.max(0, xOut), totalH - RULER_H);
       }
     }
-
-    // 8. Magnetic Snap 2px Full-Height Vertical Guide Line
-    if (dragState?.snapped && dragState.guideMs !== null) {
-      const gx = (dragState.guideMs / 1000) * pps - scrollX;
-      ctx.fillStyle = canvasColors.accentHighlight;
-      ctx.fillRect(gx - 1, 0, 2, totalH);
-    }
-
-    // 9. Razor Hover Line
-    if (toolMode === "razor" && razorHoverMs !== null) {
-      const rx = (razorHoverMs / 1000) * pps - scrollX;
-      ctx.strokeStyle = "#f43f5e";
-      ctx.lineWidth = 1.5;
-      ctx.setLineDash([4, 3]);
-      ctx.beginPath();
-      ctx.moveTo(rx, RULER_H);
-      ctx.lineTo(rx, totalH);
-      ctx.stroke();
-      ctx.setLineDash([]);
-    }
-
-    // 10. Media Bin Drag-and-Drop Cursor Line
-    if (dropPreview) {
-      const dx = (dropPreview.timeMs / 1000) * pps - scrollX;
-      ctx.fillStyle = canvasColors.accent;
-      ctx.fillRect(dx - 1, 0, 2, totalH);
-    }
-
-    // 11. Marquee Rubber-Band Selection Box
-    if (
-      dragState?.kind === "marquee" &&
-      dragState.anchorX !== undefined &&
-      dragState.anchorY !== undefined &&
-      dragState.currX !== undefined &&
-      dragState.currY !== undefined
-    ) {
-      const rx = Math.min(dragState.anchorX, dragState.currX);
-      const ry = Math.min(dragState.anchorY, dragState.currY);
-      const rw = Math.abs(dragState.currX - dragState.anchorX);
-      const rh = Math.abs(dragState.currY - dragState.anchorY);
-      ctx.fillStyle = "rgba(91, 76, 230, 0.2)";
-      ctx.strokeStyle = canvasColors.accentHighlight;
-      ctx.lineWidth = 1;
-      ctx.fillRect(rx, ry, rw, rh);
-      ctx.strokeRect(rx, ry, rw, rh);
-    }
   }, [
     canvasColors,
     dragState,
-    dropPreview,
     effectiveInMs,
     effectiveOutMs,
     getTrackState,
     pps,
-    razorHoverMs,
     scrollX,
     selectedIds,
     sequence,
-    toolMode,
     trackLayout,
     viewportW,
     waveforms,
@@ -1041,7 +1124,7 @@ export function ProTimeline({
 
   // Canvas Hover: dynamic directional cursors (Razor, Rolling, Trim, Slip, Select)
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const canvas = canvasRef.current;
+    const canvas = baseCanvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
     const lx = e.clientX - rect.left;
@@ -1049,11 +1132,15 @@ export function ProTimeline({
     const hoverMs = Math.max(0, Math.round(((lx + scrollX) / pps) * 1000));
 
     if (toolMode === "razor" && ly >= RULER_H) {
-      setRazorHoverMs(hoverMs);
-      setHoverCursor("crosshair");
+      razorHoverMsRef.current = hoverMs;
+      paintOverlay();
+      if (hoverCursor !== "crosshair") setHoverCursor("crosshair");
       return;
     }
-    if (razorHoverMs !== null) setRazorHoverMs(null);
+    if (razorHoverMsRef.current !== null) {
+      razorHoverMsRef.current = null;
+      paintOverlay();
+    }
 
     if (ly < RULER_H) {
       setHoverCursor("pointer");
@@ -1094,7 +1181,17 @@ export function ProTimeline({
 
   // Start interactive drag (Move / Trim / Ripple / Rolling / Slip / Stop-Frame / In-Out / Marquee)
   const beginDragSession = (initial: ActiveDragState) => {
-    setDragState(initial);
+    if (initial.kind === "marquee") {
+      marqueeRectRef.current = {
+        x1: initial.anchorX ?? 0,
+        y1: initial.anchorY ?? 0,
+        x2: initial.currX ?? initial.anchorX ?? 0,
+        y2: initial.currY ?? initial.anchorY ?? 0,
+      };
+      paintOverlay();
+    } else {
+      setDragState(initial);
+    }
     let latest = initial;
 
     const onMove = (ev: PointerEvent) => {
@@ -1102,15 +1199,23 @@ export function ProTimeline({
       const rawDeltaMs = Math.round((dxPx / pps) * 1000);
 
       if (initial.kind === "marquee") {
-        const rect = canvasRef.current?.getBoundingClientRect();
+        const rect = baseCanvasRef.current?.getBoundingClientRect();
+        const cx = rect ? ev.clientX - rect.left : initial.anchorX ?? 0;
+        const cy = rect ? ev.clientY - rect.top : initial.anchorY ?? 0;
         latest = {
           ...latest,
-          currX: rect ? ev.clientX - rect.left : initial.anchorX,
-          currY: rect ? ev.clientY - rect.top : initial.anchorY,
+          currX: cx,
+          currY: cy,
           clientX: ev.clientX,
           clientY: ev.clientY,
         };
-        setDragState(latest);
+        marqueeRectRef.current = {
+          x1: initial.anchorX ?? 0,
+          y1: initial.anchorY ?? 0,
+          x2: cx,
+          y2: cy,
+        };
+        paintOverlay();
         return;
       }
 
@@ -1139,6 +1244,9 @@ export function ProTimeline({
           ? { snappedDeltaMs: rawDeltaMs, snapped: false, guideMs: null }
           : computeLocalSnap(movingEdges, rawDeltaMs, excluded, latest.guideMs);
 
+      snapGuideMsRef.current = snap.snapped ? snap.guideMs : null;
+      paintOverlay();
+
       latest = {
         ...latest,
         deltaMs: snap.snappedDeltaMs,
@@ -1155,7 +1263,12 @@ export function ProTimeline({
     const onUp = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
-      setDragState(null);
+      snapGuideMsRef.current = null;
+      marqueeRectRef.current = null;
+      paintOverlay();
+      if (initial.kind !== "marquee") {
+        setDragState(null);
+      }
 
       if (latest.kind === "marquee") {
         if (
@@ -1352,7 +1465,41 @@ export function ProTimeline({
         setKfEditorIndex(kfIdx);
         return;
       }
-      void rpcBridge.invoke("playback.seek", { timeMs: clickMs }).catch(() => {});
+      // Coalesced imperative ruler scrub (0 React re-renders, 0 base-layer repaints!)
+      rulerScrubbingRef.current = true;
+      playheadMsRef.current = clickMs;
+      scrubPillMsRef.current = clickMs;
+      paintOverlay();
+      void rpcBridge.invoke("playback.scrubStart").catch(() => {});
+      coalescedScrub.call(clickMs, true);
+
+      const onScrubMove = (ev: PointerEvent) => {
+        const r = baseCanvasRef.current?.getBoundingClientRect();
+        if (!r) return;
+        const x = ev.clientX - r.left;
+        const ms = Math.max(0, Math.round(((x + scrollX) / pps) * 1000));
+        playheadMsRef.current = ms;
+        scrubPillMsRef.current = ms;
+        paintOverlay();
+        coalescedScrub.call(ms, true);
+      };
+      const onScrubUp = (ev: PointerEvent) => {
+        window.removeEventListener("pointermove", onScrubMove);
+        window.removeEventListener("pointerup", onScrubUp);
+        const r = baseCanvasRef.current?.getBoundingClientRect();
+        const ms = r
+          ? Math.max(0, Math.round(((ev.clientX - r.left + scrollX) / pps) * 1000))
+          : playheadMsRef.current;
+        rulerScrubbingRef.current = false;
+        playheadMsRef.current = ms;
+        scrubPillMsRef.current = null;
+        paintOverlay();
+        void coalescedScrub.flush(ms, false).then(() => {
+          void rpcBridge.invoke("playback.scrubEnd").catch(() => {});
+        });
+      };
+      window.addEventListener("pointermove", onScrubMove);
+      window.addEventListener("pointerup", onScrubUp);
       return;
     }
 
@@ -1688,30 +1835,22 @@ export function ProTimeline({
     if (!hasMedia && !hasFx && !hasTrans) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = "copy";
-    const rect = canvasRef.current?.getBoundingClientRect();
+    const rect = baseCanvasRef.current?.getBoundingClientRect();
     if (!rect) return;
     const lx = e.clientX - rect.left;
-    const ly = e.clientY - rect.top;
-    const trackIdx = Math.max(0, trackIndexAtY(ly));
     const timeMs = Math.max(0, Math.round(((lx + scrollX) / pps) * 1000));
-    setDropPreview({
-      track: trackIdx,
-      timeMs,
-      label: hasFx
-        ? t("fx_browser_e4.drop_fx_badge")
-        : hasTrans
-        ? t("fx_browser_e4.drop_transition_badge")
-        : formatTimecodePill(timeMs),
-    });
+    dropPreviewMsRef.current = timeMs;
+    paintOverlay();
   };
 
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
     const fxId = e.dataTransfer.getData("application/x-replaylark-fx");
     const transType = e.dataTransfer.getData("application/x-replaylark-transition");
     const raw = e.dataTransfer.getData(MEDIA_BIN_DRAG_MIME);
-    setDropPreview(null);
+    dropPreviewMsRef.current = null;
+    paintOverlay();
 
-    const rect = canvasRef.current?.getBoundingClientRect();
+    const rect = baseCanvasRef.current?.getBoundingClientRect();
     const lx = rect ? e.clientX - rect.left : 0;
     const ly = rect ? e.clientY - rect.top : RULER_H;
     const targetTrack = Math.max(0, trackIndexAtY(ly));
@@ -2421,20 +2560,28 @@ export function ProTimeline({
           })}
         </div>
 
-        {/* Right Scrollable 60fps Canvas + Imperative Playhead Line */}
+        {/* Right Scrollable Dual-Layer Canvas2D (Base Static + 60Hz Imperative Overlay) */}
         <div
           ref={trackViewportRef}
           className="relative min-w-0 flex-1 overflow-hidden"
           onWheel={handleWheel}
           onDragOver={handleDragOver}
-          onDragLeave={() => setDropPreview(null)}
+          onDragLeave={() => {
+            dropPreviewMsRef.current = null;
+            paintOverlay();
+          }}
           onDrop={handleDrop}
         >
           <canvas
-            ref={canvasRef}
+            ref={baseCanvasRef}
             onPointerDown={handleCanvasPointerDown}
             onPointerMove={handleCanvasPointerMove}
-            onPointerLeave={() => setRazorHoverMs(null)}
+            onPointerLeave={() => {
+              if (razorHoverMsRef.current !== null) {
+                razorHoverMsRef.current = null;
+                paintOverlay();
+              }
+            }}
             onContextMenu={handleCanvasContextMenu}
             className="block w-full"
             style={{
@@ -2442,16 +2589,13 @@ export function ProTimeline({
               cursor: hoverCursor,
             }}
           />
-          <div
-            ref={playheadLineRef}
-            className="pointer-events-none absolute top-0 bottom-0 left-0 w-0.5"
-            style={{ backgroundColor: "var(--rl-accent-highlight)" }}
-          >
-            <div
-              className="h-2.5 w-2.5 -translate-x-1 rotate-45"
-              style={{ backgroundColor: "var(--rl-accent)" }}
-            />
-          </div>
+          <canvas
+            ref={overlayCanvasRef}
+            className="pointer-events-none absolute top-0 left-0 block w-full"
+            style={{
+              height: `${trackLayout.totalH}px`,
+            }}
+          />
         </div>
       </div>
 
@@ -3087,4 +3231,4 @@ export function ProTimeline({
       )}
     </section>
   );
-}
+});

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { useI18n } from "../i18n/useI18n";
 import { rpcBridge, type ActiveProjectSummary, type PresenterState } from "../bridge/rpc";
 import { JobsHeaderPill } from "../features/jobs/BackgroundJobsDrawer";
@@ -52,7 +52,7 @@ const WORKSPACES: Array<{
   },
 ];
 
-export function StudioHeader({
+export const StudioHeader = memo(function StudioHeader({
   workspace,
   onSelectWorkspace,
   activeProject,
@@ -524,7 +524,7 @@ export function StudioHeader({
       </div>
     </header>
   );
-}
+});
 
 function MenuRow({
   label,

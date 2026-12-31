@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   rpcBridge,
   type MediaBinAssetItem,
@@ -22,7 +22,7 @@ export interface MediaBinPanelProps {
   onPushToast: (message: string, kind?: ToastKind) => void;
 }
 
-export function MediaBinPanel({
+export const MediaBinPanel = memo(function MediaBinPanel({
   projectId,
   onSequenceChange,
   onPushToast,
@@ -34,7 +34,12 @@ export function MediaBinPanel({
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState<"all" | "video" | "audio">("all");
   const [sortBy, setSortBy] = useState<"name" | "duration">("name");
-  const [scrubState, setScrubState] = useState<{ id: string; ratio: number } | null>(null);
+
+  // Imperative hover-scrub refs + decoded URL cache (ZERO React re-renders & ZERO image churn on mousemove!)
+  const thumbImgRefs = useRef<Map<string, HTMLImageElement>>(new Map());
+  const hairlineRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const lastThumbIdxRef = useRef<Map<string, number>>(new Map());
+  const preloadedUrlsRef = useRef<Set<string>>(new Set());
 
   const loadAssets = useCallback(async () => {
     setLoading(true);
@@ -209,15 +214,7 @@ export function MediaBinPanel({
         )}
 
         {filteredAssets.map((asset) => {
-          const isScrubbing = scrubState?.id === asset.id;
-          const thumbIdx =
-            asset.thumbnailUrls.length > 0 && isScrubbing
-              ? Math.min(
-                  asset.thumbnailUrls.length - 1,
-                  Math.floor(scrubState.ratio * asset.thumbnailUrls.length)
-                )
-              : 0;
-          const activeThumb = asset.thumbnailUrls[thumbIdx] ?? "";
+          const defaultThumb = asset.thumbnailUrls[0] ?? "";
 
           if (asset.missing) {
             return (
@@ -289,22 +286,64 @@ export function MediaBinPanel({
                 borderColor: "var(--rl-border-subtle)",
               }}
             >
-              {/* Zero-click hover-scrubbing thumbnail preview */}
+              {/* Zero-click imperative hover-scrubbing thumbnail preview (0 React re-renders, cached URLs) */}
               <div
                 className="relative h-22 w-full overflow-hidden bg-black/50"
+                onMouseEnter={() => {
+                  // Pre-warm browser decode cache once per asset thumbnail strip
+                  for (const url of asset.thumbnailUrls) {
+                    if (url && !preloadedUrlsRef.current.has(url)) {
+                      preloadedUrlsRef.current.add(url);
+                      const img = new Image();
+                      img.src = url;
+                    }
+                  }
+                }}
                 onMouseMove={(e) => {
                   const rect = e.currentTarget.getBoundingClientRect();
                   const ratio = Math.max(
                     0,
                     Math.min(0.999, (e.clientX - rect.left) / Math.max(1, rect.width))
                   );
-                  setScrubState({ id: asset.id, ratio });
+                  const hairline = hairlineRefs.current.get(asset.id);
+                  if (hairline) {
+                    hairline.style.display = "block";
+                    hairline.style.left = `${(ratio * 100).toFixed(1)}%`;
+                  }
+                  if (asset.thumbnailUrls.length > 1) {
+                    const nextIdx = Math.min(
+                      asset.thumbnailUrls.length - 1,
+                      Math.floor(ratio * asset.thumbnailUrls.length)
+                    );
+                    if (lastThumbIdxRef.current.get(asset.id) !== nextIdx) {
+                      lastThumbIdxRef.current.set(asset.id, nextIdx);
+                      const imgEl = thumbImgRefs.current.get(asset.id);
+                      const nextSrc = asset.thumbnailUrls[nextIdx];
+                      if (imgEl && nextSrc && imgEl.src !== nextSrc) {
+                        imgEl.src = nextSrc;
+                      }
+                    }
+                  }
                 }}
-                onMouseLeave={() => setScrubState(null)}
+                onMouseLeave={() => {
+                  const hairline = hairlineRefs.current.get(asset.id);
+                  if (hairline) hairline.style.display = "none";
+                  if (lastThumbIdxRef.current.get(asset.id) !== 0) {
+                    lastThumbIdxRef.current.set(asset.id, 0);
+                    const imgEl = thumbImgRefs.current.get(asset.id);
+                    if (imgEl && defaultThumb) {
+                      imgEl.src = defaultThumb;
+                    }
+                  }
+                }}
               >
-                {activeThumb ? (
+                {defaultThumb ? (
                   <img
-                    src={activeThumb}
+                    ref={(el) => {
+                      if (el) thumbImgRefs.current.set(asset.id, el);
+                      else thumbImgRefs.current.delete(asset.id);
+                    }}
+                    src={defaultThumb}
                     alt={asset.filename}
                     className="h-full w-full object-cover"
                     draggable={false}
@@ -315,13 +354,14 @@ export function MediaBinPanel({
                   </div>
                 )}
 
-                {/* Hover-scrub vertical hairline */}
-                {isScrubbing && (
-                  <div
-                    className="pointer-events-none absolute top-0 bottom-0 w-0.5 bg-(--rl-accent-highlight)"
-                    style={{ left: `${(scrubState.ratio * 100).toFixed(1)}%` }}
-                  />
-                )}
+                {/* Imperative hover-scrub vertical hairline */}
+                <div
+                  ref={(el) => {
+                    if (el) hairlineRefs.current.set(asset.id, el);
+                    else hairlineRefs.current.delete(asset.id);
+                  }}
+                  className="pointer-events-none absolute top-0 bottom-0 hidden w-0.5 bg-(--rl-accent-highlight)"
+                />
 
                 {/* Duration badge */}
                 <span className="pointer-events-none absolute right-1 bottom-1 rounded bg-black/75 px-1 py-0.5 font-mono text-[9px] text-white">
@@ -360,4 +400,4 @@ export function MediaBinPanel({
       </div>
     </div>
   );
-}
+});

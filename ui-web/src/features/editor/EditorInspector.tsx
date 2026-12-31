@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
+  createCoalescedInvoker,
   rpcBridge,
   type AudioDuckingState,
   type AudioFadeCurve,
@@ -73,7 +74,7 @@ export interface EditorInspectorProps {
   onToggleAutoKeyframe?: () => void;
 }
 
-export function EditorInspector({
+export const EditorInspector = memo(function EditorInspector({
   pitchMode,
   objects,
   selectedIds,
@@ -163,6 +164,41 @@ export function EditorInspector({
     };
   }, [selectedVideoStripId]);
 
+  const onSequenceChangeRef = useRef(onSequenceChange);
+  onSequenceChangeRef.current = onSequenceChange;
+
+  // Latest-wins in-flight RPC coalescers for high-frequency Inspector sliders & DragNumber
+  const coalescedStabParams = useMemo(
+    () =>
+      createCoalescedInvoker((payload: Record<string, unknown>) =>
+        rpcBridge
+          .invoke<StabilizationStatusPayload>("stabilize.setParams", payload)
+          .then((res) => {
+            if (res && res.settings) setStabStatus(res);
+          })
+      ),
+    []
+  );
+
+  const coalescedEffectParam = useMemo(
+    () =>
+      createCoalescedInvoker((payload: Record<string, unknown>) =>
+        rpcBridge
+          .invoke<{ sequence?: TimelineSequencePayload }>("effects.setParam", payload)
+          .then((res) => {
+            if (res.sequence) onSequenceChangeRef.current?.(res.sequence);
+          })
+      ),
+    []
+  );
+
+  useEffect(() => {
+    return () => {
+      coalescedStabParams.cancel();
+      coalescedEffectParam.cancel();
+    };
+  }, [coalescedEffectParam, coalescedStabParams]);
+
   const updateStabParams = (
     patch: Partial<{
       enabled: boolean;
@@ -192,15 +228,10 @@ export function EditorInspector({
           }
         : prev
     );
-    void rpcBridge
-      .invoke<StabilizationStatusPayload>("stabilize.setParams", {
-        stripId: selectedVideoStripId,
-        ...next,
-      })
-      .then((res) => {
-        if (res && res.settings) setStabStatus(res);
-      })
-      .catch(() => {});
+    coalescedStabParams.call({
+      stripId: selectedVideoStripId,
+      ...next,
+    });
   };
 
   const selectedObjects = objects.filter((o) => selectedIds.includes(o.id));
@@ -241,6 +272,10 @@ export function EditorInspector({
   };
 
   const invokeEffectRpc = (method: string, params: Record<string, unknown>) => {
+    if (method === "effects.setParam") {
+      coalescedEffectParam.call(params);
+      return;
+    }
     void rpcBridge
       .invoke<{ sequence?: TimelineSequencePayload }>(method, params)
       .then((res) => {
@@ -1889,4 +1924,4 @@ export function EditorInspector({
       </div>
     </aside>
   );
-}
+});

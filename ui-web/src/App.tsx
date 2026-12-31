@@ -1,5 +1,5 @@
-import { lazy, Suspense, useEffect, useRef } from "react";
-import { rpcBridge, type FileDroppedEvent } from "./bridge/rpc";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef } from "react";
+import { createCoalescedInvoker, rpcBridge, type FileDroppedEvent } from "./bridge/rpc";
 import { CommandPalette } from "./components/CommandPalette";
 import { GuidedTour } from "./components/GuidedTour";
 import { StartScreen } from "./components/StartScreen";
@@ -54,7 +54,24 @@ export function App() {
       .catch(() => {});
   }, [shouldShowGlViewport]);
 
-  // Sync ResizeObserver bounding rect to native GL viewport
+  // Latest-wins coalescer for viewport.setRect on ResizeObserver
+  const coalescedViewportRect = useMemo(
+    () =>
+      createCoalescedInvoker(
+        (payload: {
+          x: number;
+          y: number;
+          width: number;
+          height: number;
+          dpr: number;
+          clientWidth: number;
+          clientHeight: number;
+        }) => rpcBridge.invoke("viewport.setRect", payload)
+      ),
+    []
+  );
+
+  // Sync ResizeObserver bounding rect to native GL viewport (coalesced)
   useEffect(() => {
     if (!shouldShowGlViewport) return;
     const el = stageRef.current;
@@ -65,17 +82,15 @@ export function App() {
       if (rect.width < 2 || rect.height < 2) return;
       const rootRect = document.documentElement.getBoundingClientRect();
       const dpr = window.devicePixelRatio || 1;
-      void rpcBridge
-        .invoke("viewport.setRect", {
-          x: rect.left,
-          y: rect.top,
-          width: Math.max(1, rect.width),
-          height: Math.max(1, rect.height),
-          dpr,
-          clientWidth: rootRect.width > 1 ? rootRect.width : window.innerWidth,
-          clientHeight: rootRect.height > 1 ? rootRect.height : window.innerHeight,
-        })
-        .catch(() => {});
+      coalescedViewportRect.call({
+        x: rect.left,
+        y: rect.top,
+        width: Math.max(1, rect.width),
+        height: Math.max(1, rect.height),
+        dpr,
+        clientWidth: rootRect.width > 1 ? rootRect.width : window.innerWidth,
+        clientHeight: rootRect.height > 1 ? rootRect.height : window.innerHeight,
+      });
     };
 
     sendRect();
@@ -83,14 +98,20 @@ export function App() {
     obs.observe(el);
     window.addEventListener("resize", sendRect);
     return () => {
+      coalescedViewportRect.cancel();
       obs.disconnect();
       window.removeEventListener("resize", sendRect);
     };
-  }, [shouldShowGlViewport, store.workspace]);
+  }, [coalescedViewportRect, shouldShowGlViewport, store.workspace]);
+
+  // Stable ref so global keydown + telemetry subscriptions mount ONCE (zero listener churn on toast/state changes)
+  const storeRef = useRef(store);
+  storeRef.current = store;
 
   // Global keyboard shortcuts (Ctrl+K, Ctrl+I, Ctrl+O, Ctrl+S, Ctrl+,, F11, Esc) + native host drag-drop/shortcut events
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const s = storeRef.current;
       const target = e.target as HTMLElement | null;
       const inEditable = Boolean(
         target &&
@@ -102,16 +123,16 @@ export function App() {
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        store.setMenuOpen(false);
-        store.setSettingsOpen(false);
-        store.setPaletteOpen((prev) => !prev);
+        s.setMenuOpen(false);
+        s.setSettingsOpen(false);
+        s.setPaletteOpen((prev) => !prev);
         return;
       }
 
       if (e.key === "Escape") {
-        if (store.paletteOpen) store.setPaletteOpen(false);
-        else if (store.settingsOpen) store.setSettingsOpen(false);
-        else if (store.menuOpen) store.setMenuOpen(false);
+        if (s.paletteOpen) s.setPaletteOpen(false);
+        else if (s.settingsOpen) s.setSettingsOpen(false);
+        else if (s.menuOpen) s.setMenuOpen(false);
         return;
       }
 
@@ -119,24 +140,24 @@ export function App() {
 
       if (e.key === "F11") {
         e.preventDefault();
-        void store.togglePresenter();
+        void s.togglePresenter();
       } else if ((e.ctrlKey || e.metaKey) && !e.altKey) {
         const lower = e.key.toLowerCase();
         if (lower === "i") {
           e.preventDefault();
-          void store.importVideoDialog();
+          void s.importVideoDialog();
         } else if (lower === "o") {
           e.preventDefault();
-          void store.openProjectDialog();
-        } else if (lower === "s" && store.activeProject) {
+          void s.openProjectDialog();
+        } else if (lower === "s" && s.activeProject) {
           e.preventDefault();
-          void store.saveProject();
+          void s.saveProject();
         } else if (e.key === ",") {
           e.preventDefault();
-          if (store.settingsOpen) {
-            store.setSettingsOpen(false);
+          if (s.settingsOpen) {
+            s.setSettingsOpen(false);
           } else {
-            store.openSettingsAt("appearance");
+            s.openSettingsAt("appearance");
           }
         }
       }
@@ -147,9 +168,10 @@ export function App() {
       "shortcut.triggered",
       (ev) => {
         if (ev.key === "Ctrl+K") {
-          store.setMenuOpen(false);
-          store.setSettingsOpen(false);
-          store.setPaletteOpen((prev) => !prev);
+          const s = storeRef.current;
+          s.setMenuOpen(false);
+          s.setSettingsOpen(false);
+          s.setPaletteOpen((prev) => !prev);
         }
       }
     );
@@ -158,12 +180,13 @@ export function App() {
       "host.fileDropped",
       (ev) => {
         if (!ev.primaryPath) return;
+        const s = storeRef.current;
         if (ev.kind === "project") {
-          void store.openProjectByPath(ev.primaryPath);
+          void s.openProjectByPath(ev.primaryPath);
         } else if (ev.kind === "video") {
-          void store.importVideoByPath(ev.primaryPath);
+          void s.importVideoByPath(ev.primaryPath);
         } else {
-          store.pushI18nToast("toasts.unsupported_file", "warning");
+          s.pushI18nToast("toasts.unsupported_file", "warning");
         }
       }
     );
@@ -173,7 +196,37 @@ export function App() {
       unsubShortcut();
       unsubDrop();
     };
-  }, [store]);
+  }, []);
+
+  // Stable header callbacks so StudioHeader (React.memo) does not re-render on toasts or unrelated state
+  const handleToggleMenu = useCallback(() => {
+    storeRef.current.setMenuOpen((o) => !o);
+  }, []);
+  const handleCloseMenu = useCallback(() => {
+    storeRef.current.setMenuOpen(false);
+  }, []);
+  const handleOpenPalette = useCallback(() => {
+    storeRef.current.setMenuOpen(false);
+    storeRef.current.setPaletteOpen(true);
+  }, []);
+  const handleTogglePresenter = useCallback(() => {
+    void storeRef.current.togglePresenter();
+  }, []);
+  const handleOpenDemo3D = useCallback(() => {
+    void storeRef.current.openDemo3D();
+  }, []);
+  const handleImportVideo = useCallback(() => {
+    void storeRef.current.importVideoDialog();
+  }, []);
+  const handleOpenProject = useCallback(() => {
+    void storeRef.current.openProjectDialog();
+  }, []);
+  const handleSaveProject = useCallback(() => {
+    void storeRef.current.saveProject();
+  }, []);
+  const handleCloseProject = useCallback(() => {
+    void storeRef.current.closeProject();
+  }, []);
 
   return (
     <I18nProvider
@@ -189,19 +242,16 @@ export function App() {
           activeProject={store.activeProject}
           presenter={store.presenter}
           menuOpen={store.menuOpen}
-          onToggleMenu={() => store.setMenuOpen((o) => !o)}
-          onCloseMenu={() => store.setMenuOpen(false)}
-          onOpenPalette={() => {
-            store.setMenuOpen(false);
-            store.setPaletteOpen(true);
-          }}
-          onTogglePresenter={() => void store.togglePresenter()}
+          onToggleMenu={handleToggleMenu}
+          onCloseMenu={handleCloseMenu}
+          onOpenPalette={handleOpenPalette}
+          onTogglePresenter={handleTogglePresenter}
           onOpenSettings={store.openSettingsAt}
-          onOpenDemo3D={() => void store.openDemo3D()}
-          onImportVideo={() => void store.importVideoDialog()}
-          onOpenProject={() => void store.openProjectDialog()}
-          onSaveProject={() => void store.saveProject()}
-          onCloseProject={() => void store.closeProject()}
+          onOpenDemo3D={handleOpenDemo3D}
+          onImportVideo={handleImportVideo}
+          onOpenProject={handleOpenProject}
+          onSaveProject={handleSaveProject}
+          onCloseProject={handleCloseProject}
           resolvedTheme={store.resolvedTheme}
           acquireAirspaceLock={store.acquireAirspaceLock}
           releaseAirspaceLock={store.releaseAirspaceLock}

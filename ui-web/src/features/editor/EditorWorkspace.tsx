@@ -1,5 +1,6 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  createCoalescedInvoker,
   rpcBridge,
   type BrandingStatePayload,
   type EffectDescriptorItem,
@@ -179,48 +180,143 @@ export default function EditorWorkspace({
     normH: number;
   } | null>(null);
   const editingTextIdRef = useRef<string | null>(null);
+  const draggingObjectRef = useRef(false);
 
-  // Track exact CSS pixel dimensions of stageRef AND sync native viewport.setRect (fixes <Suspense> mount!)
+  // Latest-wins in-flight RPC coalescers for high-frequency editor channels
+  const coalescedViewportRect = useMemo(
+    () =>
+      createCoalescedInvoker(
+        (payload: {
+          x: number;
+          y: number;
+          width: number;
+          height: number;
+          dpr: number;
+          clientWidth: number;
+          clientHeight: number;
+        }) =>
+          rpcBridge
+            .invoke<{ videoContentRect?: VideoContentRect }>(
+              "viewport.setRect",
+              payload
+            )
+            .then((res) => {
+              const vc = res?.videoContentRect;
+              if (
+                vc &&
+                typeof vc.normX === "number" &&
+                typeof vc.normY === "number" &&
+                typeof vc.normW === "number" &&
+                typeof vc.normH === "number"
+              ) {
+                setNormVideoRect((prev) =>
+                  prev &&
+                  Math.abs(prev.normX - vc.normX!) < 1e-4 &&
+                  Math.abs(prev.normY - vc.normY!) < 1e-4 &&
+                  Math.abs(prev.normW - vc.normW!) < 1e-4 &&
+                  Math.abs(prev.normH - vc.normH!) < 1e-4
+                    ? prev
+                    : {
+                        normX: vc.normX!,
+                        normY: vc.normY!,
+                        normW: vc.normW!,
+                        normH: vc.normH!,
+                      }
+                );
+              }
+            })
+      ),
+    []
+  );
+
+  const coalescedUpdateObjects = useMemo(
+    () =>
+      createCoalescedInvoker(
+        (
+          ids: string[],
+          patch: Record<string, unknown>,
+          coalesceKey: string | undefined,
+          commit: boolean
+        ) =>
+          rpcBridge
+            .invoke<{ scene?: FrameScenePayload }>("telestration.updateObjects", {
+              ids,
+              patch,
+              coalesceKey,
+              timeMs: playheadMsRef.current,
+            })
+            .then((res) => {
+              // Suppress full scene list replacement mid-drag; commit on pointerup!
+              if (res.scene && (commit || !draggingObjectRef.current)) {
+                setScene(res.scene);
+              }
+            })
+      ),
+    []
+  );
+
+  const coalescedMoveHandle = useMemo(
+    () =>
+      createCoalescedInvoker(
+        (
+          id: string,
+          handleIndex: number,
+          x: number,
+          y: number,
+          commit: boolean
+        ) =>
+          rpcBridge
+            .invoke<{ scene?: FrameScenePayload }>(
+              "telestration.setControlHandle",
+              {
+                id,
+                handleIndex,
+                x,
+                y,
+                commit,
+              }
+            )
+            .then((res) => {
+              if (res.scene && (commit || !draggingObjectRef.current)) {
+                setScene(res.scene);
+              }
+            })
+      ),
+    []
+  );
+
+  useEffect(() => {
+    return () => {
+      coalescedViewportRect.cancel();
+      coalescedUpdateObjects.cancel();
+      coalescedMoveHandle.cancel();
+    };
+  }, [coalescedMoveHandle, coalescedUpdateObjects, coalescedViewportRect]);
+
+  // Track exact CSS pixel dimensions of stageRef AND sync native viewport.setRect (coalesced)
   useEffect(() => {
     const el = stageRef.current;
     if (!el) return;
-    let cancelled = false;
     const syncSize = () => {
       const r = el.getBoundingClientRect();
       if (r.width > 1 && r.height > 1) {
-        setStageSize({ width: r.width, height: r.height });
+        setStageSize((prev) =>
+          Math.abs(prev.width - r.width) < 0.5 && Math.abs(prev.height - r.height) < 0.5
+            ? prev
+            : { width: r.width, height: r.height }
+        );
         const rootRect = document.documentElement.getBoundingClientRect();
         const dpr =
           typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
-        void rpcBridge
-          .invoke<{ videoContentRect?: VideoContentRect }>("viewport.setRect", {
-            x: r.left,
-            y: r.top,
-            width: Math.max(1, r.width),
-            height: Math.max(1, r.height),
-            dpr,
-            clientWidth: rootRect.width > 1 ? rootRect.width : window.innerWidth,
-            clientHeight: rootRect.height > 1 ? rootRect.height : window.innerHeight,
-          })
-          .then((res) => {
-            if (cancelled) return;
-            const vc = res?.videoContentRect;
-            if (
-              vc &&
-              typeof vc.normX === "number" &&
-              typeof vc.normY === "number" &&
-              typeof vc.normW === "number" &&
-              typeof vc.normH === "number"
-            ) {
-              setNormVideoRect({
-                normX: vc.normX,
-                normY: vc.normY,
-                normW: vc.normW,
-                normH: vc.normH,
-              });
-            }
-          })
-          .catch(() => {});
+        coalescedViewportRect.call({
+          x: r.left,
+          y: r.top,
+          width: Math.max(1, r.width),
+          height: Math.max(1, r.height),
+          dpr,
+          clientWidth: rootRect.width > 1 ? rootRect.width : window.innerWidth,
+          clientHeight: rootRect.height > 1 ? rootRect.height : window.innerHeight,
+        });
       }
     };
     syncSize();
@@ -229,11 +325,11 @@ export default function EditorWorkspace({
     ro.observe(document.documentElement);
     window.addEventListener("resize", syncSize);
     return () => {
-      cancelled = true;
+      coalescedViewportRect.cancel();
       ro.disconnect();
       window.removeEventListener("resize", syncSize);
     };
-  }, [stageRef]);
+  }, [coalescedViewportRect, stageRef]);
 
   // Derive videoContentRect in exact CSS pixels from C++ normalized stage UV (DPI-independent!)
   const videoContentRect: VideoContentRect = (() => {
@@ -513,45 +609,56 @@ export default function EditorWorkspace({
     }
   };
 
-  const handleUpdateObjects = async (
-    ids: string[],
-    patch: Record<string, unknown>,
-    coalesceKey?: string
-  ) => {
-    if (ids.length === 0) return;
-    onSetEditDomain("editor");
-    try {
-      const res = await rpcBridge.invoke<{ scene?: FrameScenePayload }>(
-        "telestration.updateObjects",
-        { ids, patch, coalesceKey, timeMs: playheadMsRef.current }
-      );
-      if (res.scene) setScene(res.scene);
-    } catch {
-      // Ignore
-    }
-  };
+  const handleUpdateObjects = useCallback(
+    (
+      ids: string[],
+      patch: Record<string, unknown>,
+      coalesceKey?: string,
+      commit = true
+    ) => {
+      if (ids.length === 0) return;
+      onSetEditDomain("editor");
+      if (commit) {
+        void coalescedUpdateObjects.flush(ids, patch, coalesceKey, true);
+      } else {
+        coalescedUpdateObjects.call(ids, patch, coalesceKey, false);
+      }
+    },
+    [coalescedUpdateObjects, onSetEditDomain]
+  );
 
-  const handleMoveHandle = (
-    id: string,
-    handleIndex: number,
-    x: number,
-    y: number,
-    commit: boolean
-  ) => {
-    onSetEditDomain("editor");
-    void rpcBridge
-      .invoke<{ scene?: FrameScenePayload }>("telestration.setControlHandle", {
-        id,
-        handleIndex,
-        x,
-        y,
-        commit,
-      })
-      .then((res) => {
-        if (res.scene) setScene(res.scene);
-      })
-      .catch(() => {});
-  };
+  const handleMoveHandle = useCallback(
+    (
+      id: string,
+      handleIndex: number,
+      x: number,
+      y: number,
+      commit: boolean
+    ) => {
+      onSetEditDomain("editor");
+      draggingObjectRef.current = !commit;
+      if (commit) {
+        void coalescedMoveHandle.flush(id, handleIndex, x, y, true);
+      } else {
+        coalescedMoveHandle.call(id, handleIndex, x, y, false);
+      }
+    },
+    [coalescedMoveHandle, onSetEditDomain]
+  );
+
+  const handleCommitCanvasDrag = useCallback(() => {
+    draggingObjectRef.current = false;
+    void coalescedUpdateObjects.flush().then(() => {
+      void rpcBridge
+        .invoke<FrameScenePayload>("telestration.getFrameScene", {
+          timeMs: playheadMsRef.current,
+        })
+        .then((sc) => {
+          if (sc && Array.isArray(sc.objects)) setScene(sc);
+        })
+        .catch(() => {});
+    });
+  }, [coalescedUpdateObjects]);
 
   const handlePromoteArrowMidpoint = async (
     id: string,
@@ -888,27 +995,34 @@ export default function EditorWorkspace({
                 onCreateObject={handleCreateObject}
                 onMoveHandle={handleMoveHandle}
                 onPromoteArrowMidpoint={handlePromoteArrowMidpoint}
-                onDragSelectedDelta={(dx, dy, coalesceKey) =>
-                  void handleUpdateObjects(
+                onDragSelectedDelta={(dx, dy, coalesceKey) => {
+                  draggingObjectRef.current = true;
+                  handleUpdateObjects(
                     selectedIds,
                     { deltaNorm: { dx, dy } },
-                    coalesceKey
-                  )
-                }
-                onRotateObject={(id, rotationDeg, coalesceKey) =>
-                  void handleUpdateObjects(
+                    coalesceKey,
+                    false
+                  );
+                }}
+                onRotateObject={(id, rotationDeg, coalesceKey) => {
+                  draggingObjectRef.current = true;
+                  handleUpdateObjects(
                     [id],
                     { rotation_deg: rotationDeg },
-                    coalesceKey
-                  )
-                }
-                onScaleObject={(id, sx, sy, coalesceKey) =>
-                  void handleUpdateObjects(
+                    coalesceKey,
+                    false
+                  );
+                }}
+                onScaleObject={(id, sx, sy, coalesceKey) => {
+                  draggingObjectRef.current = true;
+                  handleUpdateObjects(
                     [id],
                     { scaleFactor: { sx, sy } },
-                    coalesceKey
-                  )
-                }
+                    coalesceKey,
+                    false
+                  );
+                }}
+                onCommitObjectDrag={handleCommitCanvasDrag}
                 onUpdateText={(id, text) => void handleUpdateObjects([id], { text })}
                 onEditingTextChange={handleEditingTextChange}
                 onPlaceManualPoint={(idx, x, y) =>

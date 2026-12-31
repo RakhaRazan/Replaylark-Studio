@@ -40,6 +40,7 @@ export interface CanvasHudProps {
   onDragSelectedDelta: (dx: number, dy: number, coalesceKey: string) => void;
   onRotateObject: (id: string, rotationDeg: number, coalesceKey: string) => void;
   onScaleObject: (id: string, sx: number, sy: number, coalesceKey: string) => void;
+  onCommitObjectDrag?: () => void;
   onUpdateText: (id: string, text: string) => void;
   onEditingTextChange?: (objectId: string | null) => void;
   onPlaceManualPoint: (index: number, x: number, y: number) => void;
@@ -124,6 +125,7 @@ export function CanvasHud({
   onDragSelectedDelta,
   onRotateObject,
   onScaleObject,
+  onCommitObjectDrag,
   onUpdateText,
   onEditingTextChange,
   onPlaceManualPoint,
@@ -612,11 +614,13 @@ export function CanvasHud({
     if (activeRotateDragRef.current) {
       activeRotateDragRef.current = null;
       setLiveRotPill(null);
+      onCommitObjectDrag?.();
       return;
     }
 
     if (activeResizeDragRef.current) {
       activeResizeDragRef.current = null;
+      onCommitObjectDrag?.();
       return;
     }
 
@@ -630,6 +634,7 @@ export function CanvasHud({
 
     if (moveSelectedDragRef.current) {
       moveSelectedDragRef.current = null;
+      onCommitObjectDrag?.();
       return;
     }
 

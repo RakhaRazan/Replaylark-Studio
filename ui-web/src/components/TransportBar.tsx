@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  createCoalescedInvoker,
   rpcBridge,
   type PlaybackStatePayload,
   type PlayheadTelemetry,
@@ -26,7 +27,7 @@ export interface TransportBarProps {
   onSetOutMs?: (ms: number) => void;
 }
 
-export function TransportBar({
+export const TransportBar = memo(function TransportBar({
   viewportMode,
   hardwareTier,
   stageContainerRef,
@@ -260,19 +261,32 @@ export function TransportBar({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onSetInMs, onSetOutMs, playheadMsRef, updateShuttleBadgeDom]);
 
+  // Latest-wins in-flight RPC coalescer for playback.scrubTo (max 1 in-flight call)
+  const coalescedScrub = useMemo(
+    () =>
+      createCoalescedInvoker((timeMs: number, audioProbe: boolean) =>
+        rpcBridge.invoke("playback.scrubTo", { timeMs, audioProbe })
+      ),
+    []
+  );
+
+  useEffect(() => () => coalescedScrub.cancel(), [coalescedScrub]);
+
   const scrubToClientX = useCallback(
-    (clientX: number, audioProbe: boolean) => {
+    (clientX: number, audioProbe: boolean, flushFinal = false) => {
       const track = scrubberTrackRef.current;
       if (!track || durationMsRef.current <= 0) return;
       const rect = track.getBoundingClientRect();
       const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
       const targetMs = Math.round(ratio * durationMsRef.current);
       updateScrubberDom(targetMs, durationMsRef.current, mediaFpsRef.current);
-      void rpcBridge
-        .invoke("playback.scrubTo", { timeMs: targetMs, audioProbe })
-        .catch(() => {});
+      if (flushFinal) {
+        void coalescedScrub.flush(targetMs, audioProbe);
+      } else {
+        coalescedScrub.call(targetMs, audioProbe);
+      }
     },
-    [updateScrubberDom]
+    [coalescedScrub, updateScrubberDom]
   );
 
   const handleScrubberPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -305,7 +319,7 @@ export function TransportBar({
     } catch {
       // Ignore
     }
-    scrubToClientX(e.clientX, false);
+    scrubToClientX(e.clientX, false, true);
     void rpcBridge.invoke("playback.scrubEnd").catch(() => {});
   };
 
@@ -588,4 +602,4 @@ export function TransportBar({
       {barContent}
     </div>
   );
-}
+});

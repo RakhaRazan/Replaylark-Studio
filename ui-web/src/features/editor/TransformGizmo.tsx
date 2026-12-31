@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef } from "react";
 import {
+  createCoalescedInvoker,
   rpcBridge,
   type TimelineSequencePayload,
   type Transform2DParamsItem,
@@ -134,7 +135,7 @@ function calcCornersLocal(
 
 // 60 Hz hygiene: zero React re-renders during pointer drag!
 // All SVG geometry and floating readout pill updates are applied imperatively via DOM refs.
-export function TransformGizmo({
+export const TransformGizmo = memo(function TransformGizmo({
   active,
   stripId,
   autoKeyframe,
@@ -158,8 +159,40 @@ export function TransformGizmo({
     handle: HandleId;
     startParams: Transform2DParamsItem;
     startPx: [number, number];
-    lastRpcMs: number;
   } | null>(null);
+
+  const onSequenceChangeRef = useRef(onSequenceChange);
+  onSequenceChangeRef.current = onSequenceChange;
+
+  // Latest-wins in-flight RPC coalescer for transform.setParams (max 1 in-flight call)
+  const coalescedSetParams = useMemo(
+    () =>
+      createCoalescedInvoker(
+        (
+          targetStripId: string | undefined,
+          timeMs: number,
+          p: Transform2DParamsItem,
+          autoKf: boolean,
+          commit: boolean
+        ) =>
+          rpcBridge
+            .invoke<TransformCornersPayload>("transform.setParams", {
+              stripId: targetStripId,
+              timeMs,
+              patch: p,
+              autoKeyframe: autoKf,
+              commit,
+            })
+            .then((res) => {
+              if (commit && res.sequence) {
+                onSequenceChangeRef.current?.(res.sequence);
+              }
+            })
+      ),
+    []
+  );
+
+  useEffect(() => () => coalescedSetParams.cancel(), [coalescedSetParams]);
 
   const paintSvgImperative = useCallback(
     (p: Transform2DParamsItem, showSnapCrosshair: boolean, cursorClient?: [number, number]) => {
@@ -288,20 +321,13 @@ export function TransformGizmo({
   };
 
   const pushParams = (p: Transform2DParamsItem, commit: boolean) => {
-    void rpcBridge
-      .invoke<TransformCornersPayload>("transform.setParams", {
-        stripId: resolvedStripIdRef.current || stripId || undefined,
-        timeMs: playheadMsRef.current,
-        patch: p,
-        autoKeyframe,
-        commit,
-      })
-      .then((res) => {
-        if (commit && res.sequence) {
-          onSequenceChange?.(res.sequence);
-        }
-      })
-      .catch(() => {});
+    const targetId = resolvedStripIdRef.current || stripId || undefined;
+    const tMs = playheadMsRef.current;
+    if (commit) {
+      void coalescedSetParams.flush(targetId, tMs, p, autoKeyframe, true);
+    } else {
+      coalescedSetParams.call(targetId, tMs, p, autoKeyframe, false);
+    }
   };
 
   const beginDrag = (handle: HandleId, e: React.PointerEvent) => {
@@ -313,7 +339,6 @@ export function TransformGizmo({
       handle,
       startParams: { ...paramsRef.current },
       startPx: pt,
-      lastRpcMs: 0,
     };
     paintSvgImperative(paramsRef.current, true, [e.clientX, e.clientY]);
   };
@@ -419,12 +444,7 @@ export function TransformGizmo({
 
     paramsRef.current = next;
     paintSvgImperative(next, true, [e.clientX, e.clientY]);
-
-    const now = performance.now();
-    if (now - d.lastRpcMs >= 33) {
-      d.lastRpcMs = now;
-      pushParams(next, false);
-    }
+    pushParams(next, false);
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -570,4 +590,4 @@ export function TransformGizmo({
       />
     </div>
   );
-}
+});

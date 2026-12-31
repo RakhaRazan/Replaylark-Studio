@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import {
   rpcBridge,
   type BroadcastTransitionType,
@@ -118,7 +118,7 @@ export interface FxBrowserPanelProps {
   onActivateGizmoForStrip?: (stripId: string) => void;
 }
 
-export function FxBrowserPanel({
+export const FxBrowserPanel = memo(function FxBrowserPanel({
   selectedStripId,
   selectedOverlapId,
   onSequenceChange,
@@ -321,4 +321,4 @@ export function FxBrowserPanel({
       </div>
     </div>
   );
-}
+});

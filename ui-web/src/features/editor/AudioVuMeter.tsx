@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { memo, useEffect, useMemo, useRef } from "react";
 import { rpcBridge, type AudioLevelsTelemetry } from "../../bridge/rpc";
 import { useI18n } from "../../i18n/useI18n";
 import type { ResolvedTheme } from "../../stores/appStore";
@@ -20,7 +20,7 @@ function dbToNorm(db: number): number {
  * Driven purely by imperative telemetry.audioLevels + requestAnimationFrame Canvas2D paint:
  * ZERO React re-renders per second.
  */
-export function AudioVuMeter({ resolvedTheme }: AudioVuMeterProps) {
+export const AudioVuMeter = memo(function AudioVuMeter({ resolvedTheme }: AudioVuMeterProps) {
   const { t } = useI18n();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const clipLedRef = useRef<HTMLButtonElement | null>(null);
@@ -62,9 +62,110 @@ export function AudioVuMeter({ resolvedTheme }: AudioVuMeterProps) {
     };
   }, [resolvedTheme]);
 
-  // Imperative 30 Hz telemetry subscription (0 React state updates)
+  // Event-driven imperative 30 Hz telemetry + on-demand RAF decay (ZERO idle RAF loops when paused/silent!)
   useEffect(() => {
-    return rpcBridge.subscribeTelemetry<AudioLevelsTelemetry>(
+    let rafId = 0;
+
+    const paintFrame = (ts: number) => {
+      rafId = 0;
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const rect = canvas.getBoundingClientRect();
+      const w = Math.max(1, Math.round(rect.width));
+      const h = Math.max(1, Math.round(rect.height));
+      const dpr = window.devicePixelRatio || 1;
+      const targetW = Math.round(w * dpr);
+      const targetH = Math.round(h * dpr);
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+
+      const s = levelsRef.current;
+      const dtSec = s.lastTs > 0 ? Math.min(0.1, (ts - s.lastTs) / 1000) : 0.016;
+      s.lastTs = ts;
+      // Smooth peak-hold decay (~18 dB/sec)
+      s.holdLeft = Math.max(s.leftPeak, s.holdLeft - 18 * dtSec);
+      s.holdRight = Math.max(s.rightPeak, s.holdRight - 18 * dtSec);
+
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+      ctx.fillStyle = palette.bg;
+      ctx.fillRect(0, 0, w, h);
+
+      const padX = 4;
+      const gap = 3;
+      const barW = Math.max(4, Math.floor((w - padX * 2 - gap) / 2));
+      const padTop = 4;
+      const padBot = 4;
+      const barH = Math.max(12, h - padTop - padBot);
+
+      const drawChannel = (x: number, rmsDb: number, holdDb: number) => {
+        ctx.fillStyle = palette.track;
+        ctx.fillRect(x, padTop, barW, barH);
+
+        const segments = 24;
+        const segGap = 1.5;
+        const segH = Math.max(1, (barH - (segments - 1) * segGap) / segments);
+        const norm = dbToNorm(rmsDb);
+        const lit = Math.round(norm * segments);
+
+        for (let i = 0; i < lit; ++i) {
+          const frac = (i + 1) / segments;
+          const segDb = MIN_DB + frac * (MAX_DB - MIN_DB);
+          ctx.fillStyle =
+            segDb > -3 ? palette.err : segDb > -12 ? palette.warn : palette.ok;
+          const y = padTop + barH - (i + 1) * segH - i * segGap;
+          ctx.fillRect(x, y, barW, segH);
+        }
+
+        // Decaying peak-hold tick
+        const holdNorm = dbToNorm(holdDb);
+        if (holdNorm > 0.02) {
+          const hy = padTop + barH - holdNorm * barH;
+          ctx.fillStyle = holdDb > -3 ? palette.err : palette.warn;
+          ctx.fillRect(x, Math.max(padTop, hy - 1), barW, 2);
+        }
+      };
+
+      drawChannel(padX, s.leftRms, s.holdLeft);
+      drawChannel(padX + barW + gap, s.rightRms, s.holdRight);
+
+      // Scale ticks (-24 dB, -12 dB and -6 dB markers)
+      ctx.fillStyle = palette.tick;
+      for (const markDb of [-24, -12, -6]) {
+        const my = padTop + barH - dbToNorm(markDb) * barH;
+        ctx.fillRect(1, my, 2, 1);
+        ctx.fillRect(w - 3, my, 2, 1);
+      }
+
+      // Continue RAF only while peak-hold is still decaying above floor
+      const stillDecaying =
+        s.holdLeft > Math.max(s.leftPeak, MIN_DB + 0.5) ||
+        s.holdRight > Math.max(s.rightPeak, MIN_DB + 0.5);
+      if (stillDecaying) {
+        rafId = window.requestAnimationFrame(paintFrame);
+      } else {
+        s.lastTs = 0;
+      }
+    };
+
+    const schedulePaint = () => {
+      if (rafId === 0) {
+        rafId = window.requestAnimationFrame(paintFrame);
+      }
+    };
+
+    // Paint initial idle state once + repaint on resize
+    schedulePaint();
+    const ro =
+      canvasRef.current ? new ResizeObserver(schedulePaint) : null;
+    if (ro && canvasRef.current) ro.observe(canvasRef.current);
+
+    const unsub = rpcBridge.subscribeTelemetry<AudioLevelsTelemetry>(
       "telemetry.audioLevels",
       (ev) => {
         const s = levelsRef.current;
@@ -83,94 +184,15 @@ export function AudioVuMeter({ resolvedTheme }: AudioVuMeterProps) {
             ? palette.err
             : palette.track;
         }
+        schedulePaint();
       }
     );
-  }, [palette.err, palette.track]);
 
-  // requestAnimationFrame Canvas2D paint loop
-  useEffect(() => {
-    let rafId = 0;
-
-    const paint = (ts: number) => {
-      const canvas = canvasRef.current;
-      if (canvas) {
-        const rect = canvas.getBoundingClientRect();
-        const w = Math.max(1, Math.round(rect.width));
-        const h = Math.max(1, Math.round(rect.height));
-        const dpr = window.devicePixelRatio || 1;
-        const targetW = Math.round(w * dpr);
-        const targetH = Math.round(h * dpr);
-        if (canvas.width !== targetW || canvas.height !== targetH) {
-          canvas.width = targetW;
-          canvas.height = targetH;
-        }
-
-        const ctx = canvas.getContext("2d");
-        if (ctx) {
-          const s = levelsRef.current;
-          const dtSec = s.lastTs > 0 ? Math.min(0.1, (ts - s.lastTs) / 1000) : 0.016;
-          s.lastTs = ts;
-          // Smooth peak-hold decay (~18 dB/sec)
-          s.holdLeft = Math.max(s.leftPeak, s.holdLeft - 18 * dtSec);
-          s.holdRight = Math.max(s.rightPeak, s.holdRight - 18 * dtSec);
-
-          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-          ctx.clearRect(0, 0, w, h);
-          ctx.fillStyle = palette.bg;
-          ctx.fillRect(0, 0, w, h);
-
-          const padX = 4;
-          const gap = 3;
-          const barW = Math.max(4, Math.floor((w - padX * 2 - gap) / 2));
-          const padTop = 4;
-          const padBot = 4;
-          const barH = Math.max(12, h - padTop - padBot);
-
-          const drawChannel = (x: number, rmsDb: number, holdDb: number) => {
-            ctx.fillStyle = palette.track;
-            ctx.fillRect(x, padTop, barW, barH);
-
-            const segments = 24;
-            const segGap = 1.5;
-            const segH = Math.max(1, (barH - (segments - 1) * segGap) / segments);
-            const norm = dbToNorm(rmsDb);
-            const lit = Math.round(norm * segments);
-
-            for (let i = 0; i < lit; ++i) {
-              const frac = (i + 1) / segments;
-              const segDb = MIN_DB + frac * (MAX_DB - MIN_DB);
-              ctx.fillStyle =
-                segDb > -3 ? palette.err : segDb > -12 ? palette.warn : palette.ok;
-              const y = padTop + barH - (i + 1) * segH - i * segGap;
-              ctx.fillRect(x, y, barW, segH);
-            }
-
-            // Decaying peak-hold tick
-            const holdNorm = dbToNorm(holdDb);
-            if (holdNorm > 0.02) {
-              const hy = padTop + barH - holdNorm * barH;
-              ctx.fillStyle = holdDb > -3 ? palette.err : palette.warn;
-              ctx.fillRect(x, Math.max(padTop, hy - 1), barW, 2);
-            }
-          };
-
-          drawChannel(padX, s.leftRms, s.holdLeft);
-          drawChannel(padX + barW + gap, s.rightRms, s.holdRight);
-
-          // Scale ticks (-12 dB and -6 dB markers)
-          ctx.fillStyle = palette.tick;
-          for (const markDb of [-24, -12, -6]) {
-            const my = padTop + barH - dbToNorm(markDb) * barH;
-            ctx.fillRect(1, my, 2, 1);
-            ctx.fillRect(w - 3, my, 2, 1);
-          }
-        }
-      }
-      rafId = window.requestAnimationFrame(paint);
+    return () => {
+      unsub();
+      ro?.disconnect();
+      if (rafId !== 0) window.cancelAnimationFrame(rafId);
     };
-
-    rafId = window.requestAnimationFrame(paint);
-    return () => window.cancelAnimationFrame(rafId);
   }, [palette]);
 
   const handleResetClip = () => {
@@ -209,4 +231,4 @@ export function AudioVuMeter({ resolvedTheme }: AudioVuMeterProps) {
       </div>
     </div>
   );
-}
+});
