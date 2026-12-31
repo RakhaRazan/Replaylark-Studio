@@ -2206,7 +2206,7 @@ int runSelfTestV2Bridge(
                          ping_resp["result"].value("pong", false) &&
                          ping_resp["result"].value("echo_client_ts_ms", int64_t{0}) == 123456;
 
-    // 2. Verify system.getBootstrap (clean cold-start default ui_language == "en" + appVersion == "2.0.0")
+    // 2. Verify system.getBootstrap (clean cold-start default ui_language == "en" + appVersion == "1.5.0")
     const auto boot_resp = nlohmann::json::parse(
         rpc.dispatchJson(R"({"id":2,"method":"system.getBootstrap","params":{}})")
     );
@@ -2217,7 +2217,7 @@ int runSelfTestV2Bridge(
         ? boot_resp["result"]["settings"].value("ui_language", std::string{})
         : std::string{};
     const bool boot_ok = boot_resp.value("ok", false) &&
-                         app_ver == "2.0.0" &&
+                         app_ver == "1.5.0" &&
                          boot_resp["result"].contains("hardwareTier") &&
                          ui_lang == "en" &&
                          boot_resp["result"]["settings"].value("report_language", std::string{}) == "en";
@@ -3314,7 +3314,7 @@ int runSelfTestAll(
     console.writeLine("");
     console.writeLine("========================================================================");
     console.writeLine(
-        std::string("Replaylark v2.0.0 Unified Self-Test Scorecard (mode=") +
+        std::string("Replaylark v1.5.0 Unified Self-Test Scorecard (mode=") +
         (force_cpu ? "force-cpu" : "auto") + ")"
     );
     console.writeLine("------------------------------------------------------------------------");
@@ -4925,7 +4925,7 @@ int WINAPI wWinMain(
             const std::wstring msg =
                 L"Replaylark failed to initialize portable or LocalAppData paths:\n" +
                 PortablePaths::utf8ToWide(path_res.error().message);
-            ::MessageBoxW(nullptr, msg.c_str(), L"Replaylark v2.0.0 - Startup Error", MB_OK | MB_ICONERROR);
+            ::MessageBoxW(nullptr, msg.c_str(), L"Replaylark v1.5.0 - Startup Error", MB_OK | MB_ICONERROR);
         }
         return 2;
     }
@@ -5053,7 +5053,7 @@ int WINAPI wWinMain(
             v2::V2HostConfig cfg;
             cfg.force_cpu = force_cpu;
             cfg.force_child_hwnd = force_child_hwnd;
-            cfg.window_title = L"Replaylark v2.0.0";
+            cfg.window_title = L"Replaylark v1.5.0";
 
             v2::V2HostWindow host(paths, hw, cfg);
             if (!host.create(hInstance)) {

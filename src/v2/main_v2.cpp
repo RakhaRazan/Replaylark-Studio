@@ -81,7 +81,7 @@ int runHeadlessBridgeSelfTest(
         rpc.dispatchJson(R"({"id":2,"method":"system.getBootstrap","params":{}})")
     );
     const bool boot_ok = boot_resp.value("ok", false) &&
-                         boot_resp["result"].value("appVersion", std::string{}) == "2.0.0" &&
+                         boot_resp["result"].value("appVersion", std::string{}) == "1.5.0" &&
                          boot_resp["result"].contains("hardwareTier") &&
                          boot_resp["result"]["settings"].value("ui_language", std::string{}) == "en" &&
                          boot_resp["result"]["settings"].value("report_language", std::string{}) == "en";

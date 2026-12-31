@@ -359,7 +359,7 @@ export default function SettingsModal({
   const handleCopyDiag = async () => {
     const text = JSON.stringify(
       {
-        appVersion: "2.0.0",
+        appVersion: "1.5.0",
         hardwareTier,
         gpuName,
         vramMb,
@@ -437,7 +437,7 @@ export default function SettingsModal({
             <h2 className="text-sm font-bold capitalize">
               {TABS.find((tb) => tb.id === activeTab)?.fallback ?? activeTab}
             </h2>
-            <span className="font-mono text-xs opacity-60">v2.0.0</span>
+            <span className="font-mono text-xs opacity-60">v1.5.0</span>
           </div>
 
           <div className="flex-1 space-y-4 overflow-y-auto p-5 text-xs">

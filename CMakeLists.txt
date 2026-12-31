@@ -1,9 +1,9 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(Replaylark VERSION 2.0.0 LANGUAGES CXX)
+project(Replaylark VERSION 1.5.0 LANGUAGES CXX)
 
 if(NOT WIN32)
-    message(FATAL_ERROR "Replaylark v2.0.0 targets Windows 10/11 x64 MSVC.")
+    message(FATAL_ERROR "Replaylark v1.5.0 targets Windows 10/11 x64 MSVC.")
 endif()
 
 option(REPLAYLARK_BUILD_LEGACY_IMGUI "Build legacy Dear ImGui desktop shell into ReplaylarkCore" OFF)

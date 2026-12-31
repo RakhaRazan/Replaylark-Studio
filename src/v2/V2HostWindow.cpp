@@ -814,7 +814,7 @@ bool V2HostWindow::togglePresenterWindow() {
     presenter_hwnd_ = CreateWindowExW(
         WS_EX_APPWINDOW,
         kPresenterWindowClass,
-        L"Replaylark v2.0 - Dual-Screen Clean Feed (ESC to close)",
+        L"Replaylark v1.5.0 - Dual-Screen Clean Feed (ESC to close)",
         style,
         target_x,
         target_y,
@@ -913,8 +913,8 @@ bool V2HostWindow::create(HINSTANCE instance) {
     if (webview2_version_.empty()) {
         Logger::error("[Startup] Microsoft Edge WebView2 Evergreen Runtime not detected.");
         showFatalStartupDialog(
-            L"Replaylark v2.0.0 - WebView2 Runtime Required",
-            L"Replaylark v2.0.0 requires the Microsoft Edge WebView2 Evergreen Runtime.\n\n"
+            L"Replaylark v1.5.0 - WebView2 Runtime Required",
+            L"Replaylark v1.5.0 requires the Microsoft Edge WebView2 Evergreen Runtime.\n\n"
             L"Please download and install the Evergreen Standalone Installer from Microsoft:\n"
             L"https://developer.microsoft.com/microsoft-edge/webview2/\n\n"
             L"On air-gapped Windows 10 LTSC systems, run the x64 Evergreen Standalone Installer once and relaunch Replaylark.exe."
@@ -930,7 +930,7 @@ bool V2HostWindow::create(HINSTANCE instance) {
             PortablePaths::wideToUtf8((ui_dist / L"index.html").wstring())
         );
         showFatalStartupDialog(
-            L"Replaylark v2.0.0 - UI Bundle Missing",
+            L"Replaylark v1.5.0 - UI Bundle Missing",
             L"Replaylark could not locate its web UI bundle (runtime\\web_ui\\index.html).\n\n"
             L"Expected path:\n" + (ui_dist / L"index.html").wstring() + L"\n\n"
             L"Please re-extract the portable ZIP archive or rebuild with packaging\\build_release.ps1."
@@ -999,7 +999,7 @@ bool V2HostWindow::create(HINSTANCE instance) {
         const HRESULT hr = HRESULT_FROM_WIN32(::GetLastError());
         Logger::error("[Startup] CreateWindowExW failed (hr={})", formatHresultHex(hr));
         showFatalStartupDialog(
-            L"Replaylark v2.0.0 - Window Creation Failed",
+            L"Replaylark v1.5.0 - Window Creation Failed",
             L"Failed to create the main Win32 application window.",
             hr
         );
@@ -1041,7 +1041,7 @@ bool V2HostWindow::create(HINSTANCE instance) {
     if (!initOpenGlSurface()) {
         Logger::error("[Startup] OpenGL 3.3 surface initialization failed.");
         showFatalStartupDialog(
-            L"Replaylark v2.0.0 - OpenGL 3.3 Initialization Failed",
+            L"Replaylark v1.5.0 - OpenGL 3.3 Initialization Failed",
             L"Failed to initialize the OpenGL 3.3 Core rendering surface.\n"
             L"Please update your graphics driver or launch with --force-cpu."
         );
@@ -2346,7 +2346,7 @@ bool V2HostWindow::initWebView2() {
             formatHresultHex(hr)
         );
         showFatalStartupDialog(
-            L"Replaylark v2.0.0 - WebView2 Initialization Failed",
+            L"Replaylark v1.5.0 - WebView2 Initialization Failed",
             L"Failed to initialize the Microsoft Edge WebView2 environment.\n"
             L"Please ensure Microsoft Edge WebView2 Evergreen Runtime is installed and writable cache permissions are available.",
             hr
@@ -2366,7 +2366,7 @@ void V2HostWindow::onWebView2EnvironmentCreated(HRESULT hr, ICoreWebView2Environ
             formatHresultHex(hr)
         );
         showFatalStartupDialog(
-            L"Replaylark v2.0.0 - WebView2 Environment Error",
+            L"Replaylark v1.5.0 - WebView2 Environment Error",
             L"WebView2 environment creation failed asynchronously.",
             hr
         );
@@ -2415,7 +2415,7 @@ void V2HostWindow::onWebView2EnvironmentCreated(HRESULT hr, ICoreWebView2Environ
     if (FAILED(chr)) {
         Logger::error("[Startup] CreateCoreWebView2Controller failed (hr={})", formatHresultHex(chr));
         showFatalStartupDialog(
-            L"Replaylark v2.0.0 - WebView2 Controller Error",
+            L"Replaylark v1.5.0 - WebView2 Controller Error",
             L"Failed to create the WebView2 controller.",
             chr
         );
@@ -2470,7 +2470,7 @@ void V2HostWindow::onWebView2ControllerCreated(HRESULT hr, ICoreWebView2Controll
             formatHresultHex(hr)
         );
         showFatalStartupDialog(
-            L"Replaylark v2.0.0 - WebView2 Controller Error",
+            L"Replaylark v1.5.0 - WebView2 Controller Error",
             L"WebView2 controller creation failed asynchronously.",
             hr
         );

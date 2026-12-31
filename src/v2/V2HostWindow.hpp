@@ -48,7 +48,7 @@ struct V2HostConfig {
     bool force_cpu = false;
     int initial_width = 1360;
     int initial_height = 840;
-    std::wstring window_title = L"Replaylark v2.0.0";
+    std::wstring window_title = L"Replaylark v1.5.0";
 };
 
 struct ViewportRect {

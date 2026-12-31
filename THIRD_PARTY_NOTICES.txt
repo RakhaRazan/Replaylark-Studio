@@ -1,31 +1,43 @@
 THIRD-PARTY SOFTWARE NOTICES AND INFORMATION
 ==============================================
 
-Replaylark incorporates or dynamically links against the following third-party
-open-source libraries. Each library remains the property of its respective
-authors and is governed by its own license terms.
+Replaylark v1.5.0 incorporates or dynamically links against the following
+third-party open-source libraries. Each library remains the property of its
+respective authors and is governed by its own license terms.
+
+CLEANROOM LICENSE COMPLIANCE SUMMARY
+------------------------------------
+- Replaylark core application code: MIT License
+- Computer vision & optical-flow stabilization (OpenCV): Apache-2.0 License
+- Media demux/decode/encode (FFmpeg): Dynamically linked LGPL-2.1+ shared DLLs
+- Permissive supporting libraries: MIT, MIT-0, BSD-3-Clause, Apache-2.0, zlib,
+  ISC, FTL, SIL OFL-1.1, Public Domain
+- ZERO GPL components bundled or linked (no libvidstab, no libx264, no libx265)
+- ZERO LGPL-3.0 components bundled or linked (no MediaCore)
 
 1. FFmpeg
-   License: LGPLv2.1+
-   Usage: Dynamically linked shared DLLs deployed in ./runtime/ (no GPL
-   components enabled). Used for demuxing, decoding, scaling, and encoding.
+   License: LGPL-2.1+
+   Usage: Dynamically linked shared DLLs deployed in ./runtime/ (zero GPL
+   components enabled; no libvidstab, libx264, or libx265; no LGPL-3.0 MediaCore).
+   Used for demuxing, decoding, scaling, and encoding (with LGPL/BSD libopenh264
+   and dav1d).
    Website: https://ffmpeg.org/
 
 2. OpenCV
    License: Apache-2.0
-   Usage: Computer vision, classical 0-VRAM tracking, homography, and turf
-   segmentation support.
+   Usage: Computer vision, classical 0-VRAM tracking, optical-flow video
+   stabilization, homography, and turf segmentation support.
    Website: https://opencv.org/
 
 3. Microsoft Edge WebView2 SDK
    License: BSD-3-Clause
-   Usage: Statically linked WebView2LoaderStatic.lib hosting the v2.0.0 studio
+   Usage: Statically linked WebView2LoaderStatic.lib hosting the v1.5.0 studio
    frontend over local virtual hosts with DirectComposition / Child-HWND support.
    Website: https://developer.microsoft.com/microsoft-edge/webview2/
 
 4. React
    License: MIT
-   Usage: Component UI framework for the Replaylark v2.0.0 studio interface.
+   Usage: Component UI framework for the Replaylark v1.5.0 studio interface.
    Website: https://react.dev/
 
 5. Tailwind CSS
@@ -103,7 +115,7 @@ authors and is governed by its own license terms.
     Usage: Single 16 px stroke icon set for studio chrome and toolbars (assets/fonts/lucide.ttf).
     Website: https://lucide.dev/
 
-20. Dear ImGui (optional legacy shell, OFF by default in v2.0.0)
+20. Dear ImGui (optional legacy shell, OFF by default in v1.5.0)
     License: MIT
     Usage: Optional legacy desktop UI framework guarded by REPLAYLARK_BUILD_LEGACY_IMGUI.
     Website: https://github.com/ocornut/imgui

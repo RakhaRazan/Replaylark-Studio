@@ -1,4 +1,4 @@
-# Replaylark v2.0.0 - Automated Dual-Toolchain Portable Release Build Script
+# Replaylark v1.5.0 - Automated Dual-Toolchain Portable Release Build Script
 # Compatible with Windows PowerShell 5.1+ (ASCII-safe)
 
 $ErrorActionPreference = 'Stop'
@@ -8,7 +8,7 @@ $RepoRoot = (Resolve-Path (Join-Path $ScriptDir '..')).Path
 Set-Location $RepoRoot
 
 Write-Host '========================================================================'
-Write-Host 'Replaylark v2.0.0 - Dual-Toolchain Release Build & Runtime Hygiene Gate'
+Write-Host 'Replaylark v1.5.0 - Dual-Toolchain Release Build & Runtime Hygiene Gate'
 Write-Host '========================================================================'
 
 function Find-VsDevEnv {

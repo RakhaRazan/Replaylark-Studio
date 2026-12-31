@@ -1,4 +1,4 @@
-# Replaylark v2.0.0 - Portable ZIP Packager & Isolated Cleanroom Validator
+# Replaylark v1.5.0 - Portable ZIP Packager & Isolated Cleanroom Validator
 # Compatible with Windows PowerShell 5.1+ (ASCII-safe)
 
 $ErrorActionPreference = 'Stop'
@@ -7,14 +7,15 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot = (Resolve-Path (Join-Path $ScriptDir '..')).Path
 Set-Location $RepoRoot
 
-$Version = 'v2.0.0'
+$Version = 'v1.5.0'
 $ReleaseDir = Join-Path $RepoRoot 'release'
 $StagingParent = Join-Path $ReleaseDir 'staging'
 $StagingRoot = Join-Path $StagingParent 'Replaylark'
 $ZipName = "Replaylark-$Version-Windows-x64-Portable.zip"
 $ZipPath = Join-Path $ReleaseDir $ZipName
+$ZipShaPath = "$ZipPath.sha256"
 $ShaPath = Join-Path $ReleaseDir 'SHA256SUMS.txt'
-$CleanroomDir = Join-Path $env:TEMP 'Replaylark_Cleanroom_v2'
+$CleanroomDir = Join-Path $env:TEMP 'Replaylark_Cleanroom_v150'
 
 Write-Host '========================================================================'
 Write-Host "Replaylark $Version - Portable ZIP Packager & Cleanroom Verification"
@@ -148,13 +149,16 @@ try {
         if (
             $norm -match '(?i)(^|/)node_modules(/|$)' -or
             $norm -match '(?i)(^|/)samples(/|$)' -or
+            $norm -match '(?i)(^|/)build(/|$)' -or
+            $norm -match '(?i)(^|/)\.git(/|$)' -or
             $norm -match '(?i)\.onnx$' -or
             $norm -match '(?i)\.pt$' -or
             $leaf -match '(?i)^settings\.json$' -or
             $leaf -match '(?i)\.db($|-wal$|-shm$|-journal$)' -or
             $leaf -match '(?i)\.pdb$' -or
+            $leaf -match '(?i)\.log$' -or
             ($leaf -match '(?i)d\.dll$' -and $leaf -notmatch '(?i)^dav1d\.dll$') -or
-            $leaf -match '(?i)(x264|x265|cudart|cudnn|cublas)'
+            $leaf -match '(?i)(x264|x265|vidstab|cudart|cudnn|cublas)'
         ) {
             $ForbiddenZipHits += $norm
         }
@@ -172,6 +176,7 @@ Write-Host '[PASS] ZIP hygiene audit: 0 forbidden files/DLLs.'
 $HashObj = Get-FileHash -Path $ZipPath -Algorithm SHA256
 $ShaLine = "$($HashObj.Hash.ToLower())  $ZipName"
 Set-Content -Path $ShaPath -Value $ShaLine -Encoding ASCII
+Set-Content -Path $ZipShaPath -Value $ShaLine -Encoding ASCII
 
 # 4. Print inventory & DLL audit report
 Write-Host '[3/5] Generating inventory & DLL audit report...'
@@ -267,14 +272,14 @@ if (-not $Json3) {
 if ($Json3.ui_language -ne 'en') {
     throw "Cleanroom [3/5] expected ui_language=='en', got '$($Json3.ui_language)'"
 }
-if ($Json3.appVersion -ne '2.0.0') {
-    throw "Cleanroom [3/5] expected appVersion=='2.0.0', got '$($Json3.appVersion)'"
+if ($Json3.appVersion -ne '1.5.0') {
+    throw "Cleanroom [3/5] expected appVersion=='1.5.0', got '$($Json3.appVersion)'"
 }
 $NormWebUi = ($Json3.web_ui_dir -replace '\\', '/')
 if ($NormWebUi -notmatch 'runtime/web_ui$') {
     throw "Cleanroom [3/5] expected web_ui resolved from runtime/web_ui, got '$($Json3.web_ui_dir)'"
 }
-Write-Host "  [PASS] Cleanroom 3/5 (--self-test-v2-bridge): exit 0, ui_language=en, appVersion=2.0.0, web_ui=$NormWebUi"
+Write-Host "  [PASS] Cleanroom 3/5 (--self-test-v2-bridge): exit 0, ui_language=en, appVersion=1.5.0, web_ui=$NormWebUi"
 
 # Check 4: .\Replaylark.exe --self-test-v2-bridge --force-child-hwnd
 Write-Host '  [Cleanroom 4/5] Executing .\Replaylark.exe --self-test-v2-bridge --force-child-hwnd...'

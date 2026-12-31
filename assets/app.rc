@@ -8,8 +8,8 @@
 IDI_APP_ICON ICON "app.ico"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 2,0,0,0
- PRODUCTVERSION 2,0,0,0
+ FILEVERSION 1,5,0,0
+ PRODUCTVERSION 1,5,0,0
  FILEFLAGSMASK 0x3fL
 #ifdef _DEBUG
  FILEFLAGS 0x1L
@@ -26,12 +26,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Replaylark"
             VALUE "FileDescription", "Replaylark - Football Tactical Video Analysis Studio (A play button that takes flight.)"
-            VALUE "FileVersion", "2.0.0.0"
+            VALUE "FileVersion", "1.5.0"
             VALUE "InternalName", "Replaylark"
             VALUE "LegalCopyright", "MIT License"
             VALUE "OriginalFilename", "Replaylark.exe"
             VALUE "ProductName", "Replaylark"
-            VALUE "ProductVersion", "2.0.0.0"
+            VALUE "ProductVersion", "1.5.0"
         END
     END
     BLOCK "VarFileInfo"

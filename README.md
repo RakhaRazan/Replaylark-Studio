@@ -1,4 +1,4 @@
-# Replaylark v2.0.0
+# Replaylark v1.5.0
 
 **"A play button that takes flight."**
 
@@ -11,10 +11,11 @@ Replaylark is a portable, local-first football tactical video analysis studio fo
 1. **Tagging Studio**
    - Customizable JSON coding boards (`Pro_Tactical.json`, `Simple_Youth.json`) with single-key hotkeys, pre/post-roll and toggle recording, team/player qualifiers, auto-moment suggestions, and instant clip review.
    - Multi-column filter/sorter and Sportscode-compatible `.xml` / `.csv` import and export.
-2. **Video Editor & 3D Telestration (v2.0.0 Pro Upgrades)**
+2. **Video Editor, Pro NLE & 3D Telestration (v1.5.0)**
    - `Static`, `Hybrid 3D` (pitch-anchored perspective), and `Dynamic 3D` (camera-motion and player-tracked) drawing modes with GLSL 3.30 turf keying so pitch overlays sit naturally beneath players.
+   - **Pro NLE Timeline & Effects:** Multi-track sequence editing, `Exportable Speed Ramping`, `Keyframed Tactical Zoom`, keyframed transform/opacity/motion effects, `Stop-Frame` holds, `Transitions` (crossfade / dip-to-black), `Streaming Audio Waveforms + VO Auto-Ducking`, and WASAPI voice-over recording.
+   - **Real-Time GLSL 3.30 Shaders & Video Stabilization:** GPU color grading, LUT/shader pipeline, and cleanroom OpenCV optical-flow video stabilization (zero GPL `libvidstab`).
    - **Broadcast Visuals:** `Scene Dimming` (feathered focus spotlighting), `Magnifier Loupe` (zoomed callout lens), `Inline Text` callouts, `Multi-Select` editing, `Lower-Thirds`, `Club Watermark` branding, and reusable Drawing States.
-   - **Pro Timeline & Audio:** `Exportable Speed Ramping`, `Keyframed Tactical Zoom`, `Stop-Frame` holds, `Transitions` (crossfade / dip-to-black), `Streaming Audio Waveforms + VO Auto-Ducking`, and WASAPI voice-over recording.
 3. **2D Tactical Board**
    - Parametric FIFA (`105x68m`) and Futsal (`40x20m`) pitch blueprints with multi-step animated player tokens, formation presets, ball trajectories, passing lanes, and shaded zones.
    - Insert animated board clips directly onto the video timeline, capture snapshots into the PDF Report storyboard, or export standalone `.mp4` and `.png` diagrams.
@@ -54,7 +55,7 @@ Replaylark is a portable, local-first football tactical video analysis studio fo
 
 ## Quickstart (Zero-Install Portable)
 
-1. **Extract** `Replaylark-v2.0.0-Windows-x64-Portable.zip` anywhere (USB drive, desktop, or `Program Files`). No installer or administrator rights required.
+1. **Extract** `Replaylark-v1.5.0-Windows-x64-Portable.zip` anywhere (USB drive, desktop, or `Program Files`). No installer or administrator rights required.
 2. **Launch** by double-clicking `Replaylark.exe`.
    - If the folder is writable, projects, cache, settings, WebView2 profile (`./data/webview2_cache/`), and logs stay portable inside `./data/` and `./logs/`.
    - If placed in a read-only folder (such as `Program Files`), Replaylark automatically redirects all writable data (SQLite DBs, logs, settings, and `webview2_cache`) to `%LOCALAPPDATA%\Replaylark\`.
@@ -64,7 +65,7 @@ Replaylark is a portable, local-first football tactical video analysis studio fo
 
 ## Localization (13 Languages, English Default)
 
-Replaylark v2.0.0 launches in **English (`en`)** by default on a clean cold start regardless of host OS locale, and ships with complete UI and report localization across 13 LTR languages:
+Replaylark v1.5.0 launches in **English (`en`)** by default on a clean cold start regardless of host OS locale, and ships with complete UI and report localization across 13 LTR languages:
 
 - English (`en` - default)
 - Bahasa Indonesia (`id`)
@@ -87,4 +88,4 @@ Replaylark v2.0.0 launches in **English (`en`)** by default on a clean cold star
 ## Licensing
 
 - **Replaylark Core:** Released under the [MIT License](LICENSE).
-- **FFmpeg & Third-Party Libraries:** FFmpeg is dynamically linked via LGPLv2.1+ shared DLLs in `./runtime/` (no GPL `libx264`/`libx265` components bundled). Frontend assets in `./runtime/web_ui/` are built from MIT/BSD-licensed libraries (React, Tailwind CSS, Vite, Microsoft Edge WebView2 SDK). See [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt) for full third-party license notices.
+- **Cleanroom License Policy:** 100% MIT + Apache-2.0 + permissive libraries + dynamically linked LGPL-2.1+ FFmpeg shared DLLs in `./runtime/`. **ZERO** GPL components (`libvidstab`, `libx264`, `libx265`) and **ZERO** LGPL-3.0 (`MediaCore`) components are linked or bundled. Frontend assets in `./runtime/web_ui/` are built from MIT/BSD-licensed libraries (React, Tailwind CSS, Vite, Microsoft Edge WebView2 SDK). See [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt) for full third-party license notices.

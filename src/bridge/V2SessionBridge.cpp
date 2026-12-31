@@ -773,7 +773,7 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
         const bool force_cpu = host_cb_.is_force_cpu ? host_cb_.is_force_cpu() : false;
         const int effective_tier = force_cpu ? 0 : static_cast<int>(hw_caps_.tier);
         return RpcResult::success({
-            {"appVersion", "2.0.0"},
+            {"appVersion", "1.5.0"},
             {"hardwareTier", effective_tier},
             {"gpuName", hw_caps_.selected_gpu.name},
             {"vramMb", hw_caps_.selected_gpu.dedicated_vram_mb},
