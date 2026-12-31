@@ -14,6 +14,7 @@ struct RemapSample {
     std::string stop_frame_id;
     TimecodeMs freeze_elapsed_ms = 0;
     TimecodeMs freeze_duration_ms = 0;
+    float active_speed = 1.0f;
     bool in_range = false;
 };
 
@@ -22,7 +23,7 @@ struct RemapSample {
 class TimeRemapper {
 public:
     static constexpr TimecodeMs kMinHoldDurationMs = 500;
-    static constexpr TimecodeMs kMaxHoldDurationMs = 10000;
+    static constexpr TimecodeMs kMaxHoldDurationMs = 60000;
 
     static TimecodeMs clampHoldDurationMs(TimecodeMs hold_duration_ms) noexcept;
 
@@ -43,6 +44,18 @@ public:
     static TimecodeMs stopFrameTimelineStartMs(
         const TimelineStrip& strip,
         const std::string& stop_frame_id
+    );
+
+    // Cleanly resamples/time-stretches stereo float32 PCM for a speed ramp segment
+    // with 25ms boundary crossfades, subtle -9 dB ducking (or mute) during slow-mo,
+    // and tanh soft-clipping safety.
+    static void processSpeedRampAudio(
+        const float* src_stereo,
+        size_t src_frames,
+        float speed,
+        bool mute_during_slowmo,
+        int sample_rate,
+        std::vector<float>& out_stereo
     );
 };
 

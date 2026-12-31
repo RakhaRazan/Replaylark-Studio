@@ -208,6 +208,19 @@ std::shared_ptr<const DecodedVideoFrame> FrameRingBuffer::get(int64_t frame_inde
     return it->second.frame;
 }
 
+std::shared_ptr<const DecodedVideoFrame> FrameRingBuffer::tryGet(int64_t frame_index) {
+    std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+    if (!lock.owns_lock()) {
+        return nullptr;
+    }
+    const auto it = entries_.find(frame_index);
+    if (it == entries_.end()) {
+        return nullptr;
+    }
+    lru_order_.splice(lru_order_.begin(), lru_order_, it->second.lru_it);
+    return it->second.frame;
+}
+
 bool FrameRingBuffer::contains(int64_t frame_index) const {
     std::lock_guard<std::mutex> lock(mutex_);
     return entries_.find(frame_index) != entries_.end();

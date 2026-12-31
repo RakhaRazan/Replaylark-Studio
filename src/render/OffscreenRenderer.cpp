@@ -1,4 +1,5 @@
 #include "render/OffscreenRenderer.hpp"
+#include "render/TelestrationTextOverlay.hpp"
 #include "board2d/BoardAnimator.hpp"
 #include "core/PortablePaths.hpp"
 #include "media/VideoDecoder.hpp"
@@ -445,8 +446,15 @@ void OffscreenRenderer::shutdown() noexcept {
     logo_cache_.clear();
     blank_video_tex_.reset();
     synthetic_video_tex_.reset();
+    transition_video_tex_.reset();
     overlay_tex_.reset();
     burnout_tex_.reset();
+    lower_third_tex_.reset();
+    cached_lower_third_hash_ = 0;
+    watermark_tex_.reset();
+    cached_watermark_path_.clear();
+    cached_watermark_w_ = 0;
+    cached_watermark_h_ = 0;
     releasePboResources();
     compositor_.shutdown();
     if (ft_) {
@@ -559,6 +567,202 @@ const cv::Mat* OffscreenRenderer::getOrLoadLogoRgba(const std::filesystem::path&
 
     auto [inserted_it, _] = logo_cache_.emplace(key, std::move(rgba));
     return &inserted_it->second;
+}
+
+bool OffscreenRenderer::decodeStripFrameToRgba(
+    const timeline::TimelineStrip& strip,
+    TimecodeMs timeline_ms,
+    const OffscreenRenderContext& ctx,
+    cv::Mat& out_rgba
+) {
+    const TimecodeMs clamped_ms = std::clamp(
+        timeline_ms,
+        strip.timeline_start_ms,
+        std::max(strip.timeline_start_ms, strip.timelineEndMs() - 1)
+    );
+    const timeline::RemapSample remap = timeline::TimeRemapper::mapTimelineToSource(strip, clamped_ms);
+
+    if (strip.type == timeline::StripType::Board2d) {
+        std::string doc_id = strip.board2d_id;
+        if (doc_id.empty() && !strip.payload_json.empty()) {
+            const auto pj = nlohmann::json::parse(strip.payload_json, nullptr, false);
+            if (pj.is_object() && pj.contains("board2d_doc_id") && pj["board2d_doc_id"].is_string()) {
+                doc_id = pj["board2d_doc_id"].get<std::string>();
+            }
+        }
+        const auto doc_it = ctx.board2d_docs_by_id.find(doc_id);
+        if (doc_it != ctx.board2d_docs_by_id.end() && doc_it->second != nullptr) {
+            const TimecodeMs local_ms = std::max<TimecodeMs>(0, clamped_ms - strip.timeline_start_ms);
+            const board2d::BoardFrameState bstate = board2d::BoardAnimator::evaluateAt(*doc_it->second, local_ms);
+            std::vector<uint8_t> board_rgba;
+            if (board2d::BoardAnimator::renderFrameToRgba(
+                    bstate, target_width_, target_height_, board_rgba, true).ok() &&
+                board_rgba.size() == static_cast<size_t>(target_width_) * static_cast<size_t>(target_height_) * 4u) {
+                out_rgba = cv::Mat(target_height_, target_width_, CV_8UC4);
+                std::memcpy(out_rgba.data, board_rgba.data(), board_rgba.size());
+                return true;
+            }
+        }
+    } else if (!strip.media_id.empty()) {
+        const auto path_it = ctx.media_paths.find(strip.media_id);
+        if (path_it != ctx.media_paths.end() && std::filesystem::exists(path_it->second)) {
+            if (auto* dec = getOrOpenDecoder(strip.media_id, path_it->second, ctx.hw_caps)) {
+                const auto frame_res = dec->seekToTimeMs(remap.source_ms);
+                if (frame_res && frame_res.value()) {
+                    const auto& f = *frame_res.value();
+                    if (!f.plane_y.empty() && f.width > 0 && f.height > 0) {
+                        cv::Mat bgr;
+                        if (f.pixel_format == media::VideoPixelFormat::NV12 && !f.plane_u.empty()) {
+                            cv::Mat y_mat(f.height, f.width, CV_8UC1, const_cast<uint8_t*>(f.plane_y.data()), static_cast<size_t>(f.stride_y));
+                            cv::Mat uv_mat(f.height / 2, f.width / 2, CV_8UC2, const_cast<uint8_t*>(f.plane_u.data()), static_cast<size_t>(f.stride_u));
+                            cv::cvtColorTwoPlane(y_mat, uv_mat, bgr, cv::COLOR_YUV2BGR_NV12);
+                        } else if (!f.plane_u.empty() && !f.plane_v.empty()) {
+                            cv::Mat i420(f.height + f.height / 2, f.width, CV_8UC1);
+                            for (int r = 0; r < f.height; ++r) {
+                                std::memcpy(i420.ptr<uint8_t>(r), f.plane_y.data() + static_cast<size_t>(r) * static_cast<size_t>(f.stride_y), static_cast<size_t>(f.width));
+                            }
+                            const int cw = f.width / 2;
+                            const int ch = f.height / 2;
+                            uint8_t* u_dst = i420.ptr<uint8_t>(f.height);
+                            for (int r = 0; r < ch; ++r) {
+                                std::memcpy(u_dst + static_cast<size_t>(r) * static_cast<size_t>(cw), f.plane_u.data() + static_cast<size_t>(r) * static_cast<size_t>(f.stride_u), static_cast<size_t>(cw));
+                            }
+                            uint8_t* v_dst = u_dst + static_cast<size_t>(cw) * static_cast<size_t>(ch);
+                            for (int r = 0; r < ch; ++r) {
+                                std::memcpy(v_dst + static_cast<size_t>(r) * static_cast<size_t>(cw), f.plane_v.data() + static_cast<size_t>(r) * static_cast<size_t>(f.stride_v), static_cast<size_t>(cw));
+                            }
+                            cv::cvtColor(i420, bgr, cv::COLOR_YUV2BGR_I420);
+                        }
+                        if (!bgr.empty()) {
+                            cv::Mat rgba;
+                            cv::cvtColor(bgr, rgba, cv::COLOR_BGR2RGBA);
+                            if (rgba.cols != target_width_ || rgba.rows != target_height_) {
+                                cv::resize(rgba, out_rgba, cv::Size(target_width_, target_height_), 0.0, 0.0, cv::INTER_LINEAR);
+                            } else {
+                                out_rgba = std::move(rgba);
+                            }
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (ctx.synthetic_video_provider) {
+        cv::Mat synth;
+        if (ctx.synthetic_video_provider(strip, remap.source_ms, target_width_, target_height_, synth) &&
+            !synth.empty() && synth.cols == target_width_ && synth.rows == target_height_ && synth.channels() == 4) {
+            out_rgba = std::move(synth);
+            return true;
+        }
+    }
+    return false;
+}
+
+void OffscreenRenderer::ensureLowerThirdTexture(const timeline::LowerThirdSpec& lt) {
+    const uint64_t h = lt.contentHash(target_width_, target_height_);
+    if (lower_third_tex_.valid() && cached_lower_third_hash_ == h) {
+        return; // Zero per-frame CPU text re-rasterization
+    }
+
+    const float res_scale = static_cast<float>(target_height_) / 720.0f;
+    const int title_px = std::max(16, static_cast<int>(std::lround(26.0f * res_scale)));
+    const int sub_px = std::max(12, static_cast<int>(std::lround(17.0f * res_scale)));
+
+    const auto tm_title = (ft_ && ft_->face != nullptr)
+        ? ft_->measureText(lt.title, title_px)
+        : FreeTypeImpl::Metrics{static_cast<int>(lt.title.size()) * (title_px * 6 / 10), title_px, static_cast<int>(std::lround(title_px * 0.72))};
+    const auto tm_sub = (!lt.subtitle.empty() && ft_ && ft_->face != nullptr)
+        ? ft_->measureText(lt.subtitle, sub_px)
+        : FreeTypeImpl::Metrics{
+            lt.subtitle.empty() ? 0 : static_cast<int>(lt.subtitle.size()) * (sub_px * 6 / 10),
+            lt.subtitle.empty() ? 0 : sub_px,
+            lt.subtitle.empty() ? 0 : static_cast<int>(std::lround(sub_px * 0.72))
+        };
+
+    const int accent_w = std::max(5, static_cast<int>(std::lround(6.0f * res_scale)));
+    const int pad_x = std::max(14, static_cast<int>(std::lround(18.0f * res_scale)));
+    const int pad_y = std::max(10, static_cast<int>(std::lround(12.0f * res_scale)));
+    const int line_gap = lt.subtitle.empty() ? 0 : std::max(4, static_cast<int>(std::lround(6.0f * res_scale)));
+    const int radius = std::max(6, static_cast<int>(std::lround(8.0f * res_scale)));
+
+    const int content_w = std::max(tm_title.width, tm_sub.width);
+    const int card_w = std::clamp(
+        accent_w + pad_x * 2 + content_w,
+        std::max(180, static_cast<int>(std::lround(220.0f * res_scale))),
+        std::max(240, static_cast<int>(std::lround(static_cast<float>(target_width_) * 0.52f)))
+    );
+    const int card_h = std::max(44, pad_y * 2 + tm_title.height + line_gap + tm_sub.height);
+
+    cv::Mat card_rgba(card_h, card_w, CV_8UC4, cv::Scalar(0, 0, 0, 0));
+    uint8_t acc_rgb[3] = {91, 76, 230};
+    parseHexRgbBytes(lt.accent_color, acc_rgb[0], acc_rgb[1], acc_rgb[2]);
+    const uint8_t border_rgb[3] = {78, 82, 92};
+
+    fillRoundedRectRgba(
+        card_rgba,
+        cv::Rect(0, 0, card_w, card_h),
+        radius,
+        15, 16, 20,
+        0.88f,
+        acc_rgb,
+        accent_w,
+        border_rgb,
+        0.42f
+    );
+
+    const int text_x = accent_w + pad_x;
+    const int title_baseline = pad_y + tm_title.ascent;
+    if (ft_ && ft_->face != nullptr) {
+        ft_->drawTextAt(card_rgba, lt.title, title_px, text_x, title_baseline, 255, 255, 255, true, 10, 10, 12, 1.0f);
+        if (!lt.subtitle.empty()) {
+            const int sub_baseline = pad_y + tm_title.height + line_gap + tm_sub.ascent;
+            ft_->drawTextAt(card_rgba, lt.subtitle, sub_px, text_x, sub_baseline, 210, 216, 228, true, 10, 10, 12, 0.95f);
+        }
+    } else {
+        renderTextOntoBuffer(card_rgba, lt.title, 26.0f, "#FFFFFF", true, "#0F1012", Vec2{0.08f, 0.38f}, "left");
+        if (!lt.subtitle.empty()) {
+            renderTextOntoBuffer(card_rgba, lt.subtitle, 17.0f, "#D2D8E4", true, "#0F1012", Vec2{0.08f, 0.72f}, "left");
+        }
+    }
+
+    uploadRgbaTexture(lower_third_tex_, card_rgba.data, card_w, card_h);
+    cached_lower_third_hash_ = h;
+}
+
+bool OffscreenRenderer::ensureWatermarkTexture(
+    const timeline::ProjectWatermark& wm,
+    const OffscreenRenderContext& ctx
+) {
+    if (!wm.enabled || wm.image_path.empty()) {
+        return false;
+    }
+
+    std::filesystem::path wm_path = PortablePaths::utf8ToWide(wm.image_path);
+    if (wm_path.is_relative()) {
+        if (!ctx.project_dir.empty() && std::filesystem::exists(ctx.project_dir / wm_path)) {
+            wm_path = ctx.project_dir / wm_path;
+        } else if (!ctx.assets_dir.empty() && std::filesystem::exists(ctx.assets_dir / wm_path)) {
+            wm_path = ctx.assets_dir / wm_path;
+        }
+    }
+
+    const std::string resolved_key = PortablePaths::wideToUtf8(wm_path.wstring());
+    if (watermark_tex_.valid() && cached_watermark_path_ == resolved_key) {
+        return true;
+    }
+
+    const cv::Mat* img = getOrLoadLogoRgba(wm_path);
+    if (img == nullptr || img->empty()) {
+        return false; // Graceful no-op when watermark file is missing or unreadable
+    }
+
+    uploadRgbaTexture(watermark_tex_, img->data, img->cols, img->rows);
+    cached_watermark_path_ = resolved_key;
+    cached_watermark_w_ = img->cols;
+    cached_watermark_h_ = img->rows;
+    return true;
 }
 
 void OffscreenRenderer::renderTextOntoBuffer(
@@ -1010,111 +1214,9 @@ Result<void> OffscreenRenderer::renderFrameRgba(
             }
         }
 
-        const float res_scale = static_cast<float>(target_height_) / 720.0f;
-        for (const auto& tcmd : scene_text_cmds) {
-            const bool is_text_callout = (tcmd.shape_type == 1 && !tcmd.use_homography && !tcmd.use_turf_key);
-            const int anchor_x = static_cast<int>(std::lround(std::clamp(
-                tcmd.overlay_anchor_px.x, 16.0f, static_cast<float>(std::max(17, target_width_ - 16))
-            )));
-            const int anchor_y = static_cast<int>(std::lround(std::clamp(
-                tcmd.overlay_anchor_px.y, 16.0f, static_cast<float>(std::max(17, target_height_ - 16))
-            )));
-
-            const uint8_t acc_rgb[3] = {
-                static_cast<uint8_t>(std::clamp(std::lround(tcmd.primary_color.r * 255.0f), 0L, 255L)),
-                static_cast<uint8_t>(std::clamp(std::lround(tcmd.primary_color.g * 255.0f), 0L, 255L)),
-                static_cast<uint8_t>(std::clamp(std::lround(tcmd.primary_color.b * 255.0f), 0L, 255L))
-            };
-
-            if (is_text_callout) {
-                // Auto-fit broadcast callout pill: 27px at 720p, 32px horizontal padding, 8px radius, 4px left accent bar.
-                const int pixel_size = std::max(14, static_cast<int>(std::lround(27.0f * res_scale)));
-                const auto tm = (ft_ && ft_->face != nullptr)
-                    ? ft_->measureText(tcmd.overlay_text, pixel_size)
-                    : FreeTypeImpl::Metrics{
-                        static_cast<int>(tcmd.overlay_text.size()) * (pixel_size * 6 / 10),
-                        pixel_size,
-                        static_cast<int>(std::lround(pixel_size * 0.72))
-                    };
-                const int pad_x = std::max(12, static_cast<int>(std::lround(16.0f * res_scale)));
-                const int pad_y = std::max(6, static_cast<int>(std::lround(9.0f * res_scale)));
-                const int accent_w = std::max(3, static_cast<int>(std::lround(4.0f * res_scale)));
-                const int radius = std::max(5, static_cast<int>(std::lround(8.0f * res_scale)));
-                const int pill_w = tm.width + pad_x * 2 + accent_w;
-                const int pill_h = tm.height + pad_y * 2;
-                const int px = std::clamp(anchor_x - pill_w / 2, 12, std::max(12, target_width_ - pill_w - 12));
-                const int py = std::clamp(anchor_y - pill_h / 2, 12, std::max(12, target_height_ - pill_h - 12));
-                const uint8_t border_rgb[3] = {72, 74, 82};
-                fillRoundedRectRgba(
-                    overlay_rgba,
-                    cv::Rect(px, py, pill_w, pill_h),
-                    radius,
-                    15, 16, 18,
-                    0.86f * std::clamp(tcmd.opacity, 0.0f, 1.0f),
-                    acc_rgb,
-                    accent_w,
-                    border_rgb,
-                    0.45f * std::clamp(tcmd.opacity, 0.0f, 1.0f)
-                );
-                const int text_x = px + accent_w + pad_x;
-                const int baseline_y = py + (pill_h - tm.height) / 2 + tm.ascent;
-                if (ft_ && ft_->face != nullptr) {
-                    ft_->drawTextAt(
-                        overlay_rgba, tcmd.overlay_text, pixel_size, text_x, baseline_y,
-                        255, 255, 255, true, 10, 10, 12, std::clamp(tcmd.opacity, 0.0f, 1.0f)
-                    );
-                } else {
-                    renderTextOntoBuffer(
-                        overlay_rgba, tcmd.overlay_text, 27.0f * 1.5f, "#FFFFFF", true, "#0F1012",
-                        Vec2{static_cast<float>(px + pill_w / 2) / static_cast<float>(target_width_),
-                             static_cast<float>(py + pill_h / 2) / static_cast<float>(target_height_)},
-                        "center"
-                    );
-                }
-            } else {
-                // Compact dark translucent pill (#0F1012 @ ~80% alpha, 6px radius) for RulerMeasure & PlayerRing labels.
-                const int pixel_size = std::max(13, static_cast<int>(std::lround(20.0f * res_scale)));
-                const auto tm = (ft_ && ft_->face != nullptr)
-                    ? ft_->measureText(tcmd.overlay_text, pixel_size)
-                    : FreeTypeImpl::Metrics{
-                        static_cast<int>(tcmd.overlay_text.size()) * (pixel_size * 6 / 10),
-                        pixel_size,
-                        static_cast<int>(std::lround(pixel_size * 0.72))
-                    };
-                const int pad_x = std::max(8, static_cast<int>(std::lround(10.0f * res_scale)));
-                const int pad_y = std::max(4, static_cast<int>(std::lround(5.0f * res_scale)));
-                const int radius = std::max(4, static_cast<int>(std::lround(6.0f * res_scale)));
-                const int pill_w = tm.width + pad_x * 2;
-                const int pill_h = tm.height + pad_y * 2;
-                const int px = std::clamp(anchor_x - pill_w / 2, 8, std::max(8, target_width_ - pill_w - 8));
-                const int py = std::clamp(anchor_y - pill_h / 2, 8, std::max(8, target_height_ - pill_h - 8));
-                fillRoundedRectRgba(
-                    overlay_rgba,
-                    cv::Rect(px, py, pill_w, pill_h),
-                    radius,
-                    15, 16, 18,
-                    0.80f * std::clamp(tcmd.opacity, 0.0f, 1.0f),
-                    nullptr,
-                    0,
-                    acc_rgb,
-                    0.55f * std::clamp(tcmd.opacity, 0.0f, 1.0f)
-                );
-                const int text_x = px + pad_x;
-                const int baseline_y = py + (pill_h - tm.height) / 2 + tm.ascent;
-                if (ft_ && ft_->face != nullptr) {
-                    ft_->drawTextAt(
-                        overlay_rgba, tcmd.overlay_text, pixel_size, text_x, baseline_y,
-                        255, 255, 255, true, 10, 10, 12, std::clamp(tcmd.opacity, 0.0f, 1.0f)
-                    );
-                } else {
-                    renderTextOntoBuffer(
-                        overlay_rgba, tcmd.overlay_text, 20.0f * 1.5f, "#FFFFFF", true, "#0F1012",
-                        Vec2{static_cast<float>(px + pill_w / 2) / static_cast<float>(target_width_),
-                             static_cast<float>(py + pill_h / 2) / static_cast<float>(target_height_)},
-                        "center"
-                    );
-                }
-            }
+        if (!scene_text_cmds.empty()) {
+            TelestrationTextRasterizer raster;
+            raster.renderCommands(overlay_rgba, scene_text_cmds);
         }
 
         uploadRgbaTexture(overlay_tex_, overlay_rgba.data, target_width_, target_height_);
@@ -1200,7 +1302,212 @@ Result<void> OffscreenRenderer::renderFrameRgba(
         options.burnout_tex = burnout_tex_.id();
     }
 
-    // 5. Execute 4-pass GPU FrameCompositor.
+    // 5. Evaluate Clip Transitions (Crossfade / DipToBlack), Broadcast Lower-Third, and Club Watermark.
+    if (video_strip != nullptr && video_strip->timeline_duration_ms > 0) {
+        const TimecodeMs in_dur = video_strip->transition_in.clampedDurationMs(video_strip->timeline_duration_ms);
+        const TimecodeMs out_dur = video_strip->transition_out.clampedDurationMs(video_strip->timeline_duration_ms);
+        const TimecodeMs rel_in = timeline_ms - video_strip->timeline_start_ms;
+        const TimecodeMs rel_out = video_strip->timelineEndMs() - timeline_ms;
+
+        const bool in_active = (in_dur > 0 && rel_in >= 0 && rel_in < in_dur);
+        const bool out_active = (!in_active && out_dur > 0 && rel_out > 0 && rel_out <= out_dur);
+
+        if (in_active || out_active) {
+            const auto& spec = in_active ? video_strip->transition_in : video_strip->transition_out;
+            const TimecodeMs dur = in_active ? in_dur : out_dur;
+            const float t_norm = in_active
+                ? std::clamp(static_cast<float>(rel_in) / static_cast<float>(dur), 0.0f, 1.0f)
+                : std::clamp(static_cast<float>(dur - rel_out) / static_cast<float>(dur), 0.0f, 1.0f);
+            const timeline::TransitionEval ev = timeline::evaluateTransitionWeight(spec.type, t_norm);
+
+            if (spec.type == timeline::TransitionType::DipToBlack) {
+                options.transition_mode = 2;
+                options.transition_blend = in_active ? (1.0f - ev.incoming_weight) : ev.black_fade;
+                if (in_active) {
+                    // Incoming half of DipToBlack: fade smoothly from black [0..1]
+                    const timeline::TransitionEval in_ev = timeline::evaluateTransitionWeight(
+                        timeline::TransitionType::DipToBlack,
+                        0.5f + 0.5f * t_norm
+                    );
+                    options.transition_blend = in_ev.black_fade;
+                } else {
+                    // Outgoing half of DipToBlack: fade smoothly to black [0..1]
+                    const timeline::TransitionEval out_ev = timeline::evaluateTransitionWeight(
+                        timeline::TransitionType::DipToBlack,
+                        0.5f * t_norm
+                    );
+                    options.transition_blend = out_ev.black_fade;
+                }
+            } else if (spec.type == timeline::TransitionType::Crossfade) {
+                // Find adjacent video strip on kTrackVideo for Crossfade blend.
+                const auto track_strips = sequence.stripsOnTrack(timeline::kTrackVideo);
+                const timeline::TimelineStrip* neighbor = nullptr;
+                for (size_t i = 0; i < track_strips.size(); ++i) {
+                    if (track_strips[i]->id == video_strip->id) {
+                        if (in_active && i > 0) {
+                            neighbor = track_strips[i - 1];
+                        } else if (out_active && i + 1 < track_strips.size()) {
+                            neighbor = track_strips[i + 1];
+                        }
+                        break;
+                    }
+                }
+                if (neighbor != nullptr) {
+                    const TimecodeMs sample_ms = in_active
+                        ? std::max(neighbor->timeline_start_ms, neighbor->timelineEndMs() - 1)
+                        : neighbor->timeline_start_ms;
+                    cv::Mat other_rgba;
+                    if (decodeStripFrameToRgba(*neighbor, sample_ms, ctx, other_rgba)) {
+                        uploadRgbaTexture(transition_video_tex_, other_rgba.data, target_width_, target_height_);
+                        options.transition_video_tex = transition_video_tex_.id();
+                        options.transition_mode = 1;
+                        options.transition_blend = in_active ? ev.outgoing_weight : ev.incoming_weight;
+                    }
+                } else {
+                    // Graceful fallback when no adjacent clip exists: smooth fade with black.
+                    options.transition_mode = 2;
+                    options.transition_blend = in_active ? ev.outgoing_weight : ev.incoming_weight;
+                }
+            }
+        }
+    }
+
+    // Cached Broadcast Lower-Third overlay (zero per-frame CPU text re-rasterization).
+    if (const auto* active_lt = sequence.activeLowerThirdAt(timeline_ms)) {
+        const float anim_p = active_lt->evaluateAnimProgress(timeline_ms);
+        if (anim_p > 0.005f) {
+            ensureLowerThirdTexture(*active_lt);
+            if (lower_third_tex_.valid() && lower_third_tex_.width() > 0 && lower_third_tex_.height() > 0) {
+                const float tw = static_cast<float>(std::max(1, target_width_));
+                const float th = static_cast<float>(std::max(1, target_height_));
+                const float w_norm = static_cast<float>(lower_third_tex_.width()) / tw;
+                const float h_norm = static_cast<float>(lower_third_tex_.height()) / th;
+                const float margin_x = 0.035f;
+                const float margin_y = 0.055f;
+                const float slide_offset = (1.0f - anim_p) * 0.06f;
+
+                float x_norm = margin_x - slide_offset;
+                float y_norm = 1.0f - margin_y - h_norm;
+                if (active_lt->corner == timeline::OverlayCorner::BottomRight) {
+                    x_norm = (1.0f - margin_x - w_norm) + slide_offset;
+                    y_norm = 1.0f - margin_y - h_norm;
+                } else if (active_lt->corner == timeline::OverlayCorner::TopLeft) {
+                    x_norm = margin_x - slide_offset;
+                    y_norm = margin_y;
+                }
+                options.lower_third_tex = lower_third_tex_.id();
+                options.lower_third_rect = RectF{x_norm, y_norm, w_norm, h_norm};
+                options.lower_third_opacity = anim_p;
+            }
+        }
+    }
+
+    // Cached Club / Channel Watermark overlay.
+    const auto& wm = sequence.watermark();
+    if (wm.enabled && ensureWatermarkTexture(wm, ctx) && cached_watermark_w_ > 0 && cached_watermark_h_ > 0) {
+        timeline::ProjectWatermark clamped_wm = wm;
+        clamped_wm.clamp();
+        const float tw = static_cast<float>(std::max(1, target_width_));
+        const float th = static_cast<float>(std::max(1, target_height_));
+        const float w_norm = clamped_wm.scale_pct / 100.0f;
+        const float aspect = static_cast<float>(cached_watermark_h_) / static_cast<float>(cached_watermark_w_);
+        const float h_norm = (w_norm * tw * aspect) / th;
+        const float mx = static_cast<float>(clamped_wm.margin_px) / tw;
+        const float my = static_cast<float>(clamped_wm.margin_px) / th;
+
+        float x_norm = 1.0f - mx - w_norm;
+        float y_norm = my;
+        switch (clamped_wm.corner) {
+            case timeline::OverlayCorner::TopLeft:
+                x_norm = mx;
+                y_norm = my;
+                break;
+            case timeline::OverlayCorner::TopRight:
+                x_norm = 1.0f - mx - w_norm;
+                y_norm = my;
+                break;
+            case timeline::OverlayCorner::BottomLeft:
+                x_norm = mx;
+                y_norm = 1.0f - my - h_norm;
+                break;
+            case timeline::OverlayCorner::BottomRight:
+                x_norm = 1.0f - mx - w_norm;
+                y_norm = 1.0f - my - h_norm;
+                break;
+        }
+        options.watermark_tex = watermark_tex_.id();
+        options.watermark_rect = RectF{x_norm, y_norm, w_norm, h_norm};
+        options.watermark_opacity = clamped_wm.opacity;
+    }
+
+    // Keyframed Tactical Camera Zoom/Pan normalized crop rect (pixel-locked with 3D homography + turf keying).
+    options.camera_crop_rect = sequence.evaluateCameraTransform(timeline_ms);
+
+    // Phase E5: Zero-VRAM Sideline Stabilization UV warp (applied FIRST on source video)
+    if (video_strip != nullptr) {
+        if (const auto sit = ctx.stab_trajectories.find(video_strip->id);
+            sit != ctx.stab_trajectories.end() && sit->second.settings.enabled && !sit->second.empty()) {
+            const TimecodeMs src_ms = video_strip->source_in_ms +
+                std::max<TimecodeMs>(0, timeline_ms - video_strip->timeline_start_ms);
+            options.stab_enabled = true;
+            options.stab_uv_matrix = sit->second.uvMatrixForPtsMs(src_ms, target_width_, target_height_);
+        }
+    }
+
+    // Phase E4: Populate per-clip EffectStack (Transform2D, Uber Color Grade, CAS Sharpen, Gaussian Blur)
+    if (video_strip != nullptr) {
+        const timeline::Ticks90k clip_local_ticks = timeline::msToTicks90k(
+            std::max<TimecodeMs>(0, timeline_ms - video_strip->timeline_start_ms)
+        );
+        FrameCompositor::populateEffectsFromStack(
+            options,
+            video_strip->effect_stack,
+            clip_local_ticks,
+            target_width_,
+            target_height_
+        );
+    }
+
+    // Phase E4: Evaluate unified 5-transition suite for active OverlapTransition on kTrackVideo
+    const timeline::Ticks90k now_ticks = timeline::msToTicks90k(timeline_ms);
+    for (const auto& ov : sequence.overlaps()) {
+        if (ov.track_index == timeline::kTrackVideo &&
+            now_ticks >= ov.start_ticks && now_ticks < ov.end_ticks &&
+            ov.end_ticks > ov.start_ticks) {
+            const float prog = std::clamp(
+                static_cast<float>(now_ticks - ov.start_ticks) /
+                    static_cast<float>(ov.end_ticks - ov.start_ticks),
+                0.0f,
+                1.0f
+            );
+            int suite_type = 0; // Dissolve / Crossfade
+            if (ov.transition_type == "dip_to_black") suite_type = 1;
+            else if (ov.transition_type == "wipe") suite_type = 2;
+            else if (ov.transition_type == "slide") suite_type = 3;
+            else if (ov.transition_type == "push") suite_type = 4;
+
+            const auto* rear_strip = sequence.findStripById(ov.rear_strip_id);
+            if (rear_strip != nullptr) {
+                cv::Mat rear_rgba;
+                if (decodeStripFrameToRgba(*rear_strip, timeline_ms, ctx, rear_rgba)) {
+                    uploadRgbaTexture(transition_video_tex_, rear_rgba.data, target_width_, target_height_);
+                    options.transition_suite.active = true;
+                    options.transition_suite.type = suite_type;
+                    options.transition_suite.progress = prog;
+                    options.transition_suite.param0 = static_cast<float>(ov.direction);
+                    options.transition_suite.param1 = ov.feather;
+                    options.transition_suite.to_tex = transition_video_tex_.id();
+                }
+            } else if (suite_type == 1) {
+                options.transition_suite.active = true;
+                options.transition_suite.type = 1;
+                options.transition_suite.progress = prog;
+            }
+            break;
+        }
+    }
+
+    // 6. Execute GPU FrameCompositor (enforcing locked E4 pipeline order).
     const auto render_res = compositor_.renderFrame(
         video_input,
         active_scene,

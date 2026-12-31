@@ -97,23 +97,24 @@ void TextCalloutObject::buildRenderCommands(
 
     const RectF b = screenBounds(ctx);
     RenderCommand cmd;
-    cmd.shape_type = 1; // Screen-space background pill
+    cmd.shape_type = 1; // Screen-space background pill (rasterized via FreeType overlay pass)
     cmd.use_homography = false;
     cmd.use_turf_key = false;
-    cmd.primary_color = ColorRgba::fromHex(style.text_bg_color, style.text_bg_enabled ? 1.0f : 0.0f);
-    cmd.fill_color = cmd.primary_color;
+    cmd.is_text_callout = true;
+    cmd.primary_color = ColorRgba::fromHex(style.primary_color, 1.0f);
+    cmd.fill_color = ColorRgba::fromHex(style.text_bg_color, style.text_bg_opacity);
     cmd.opacity = style.opacity * anim.alpha;
     cmd.anim_progress = anim.draw_progress;
     cmd.overlay_text = text;
     cmd.overlay_anchor_px = position_px;
-
-    if (style.text_bg_enabled) {
-        const RenderMeshVertex v0{b.x,       b.y,       0.0f, 0.0f};
-        const RenderMeshVertex v1{b.x + b.w, b.y,       1.0f, 0.0f};
-        const RenderMeshVertex v2{b.x + b.w, b.y + b.h, 1.0f, 1.0f};
-        const RenderMeshVertex v3{b.x,       b.y + b.h, 0.0f, 1.0f};
-        cmd.vertices = {v0, v1, v2, v0, v2, v3};
-    }
+    cmd.rotation_deg = rotation_deg;
+    cmd.font_size_px = style.font_size_px;
+    cmd.font_bold = style.font_bold;
+    cmd.text_color = ColorRgba::fromHex(style.text_color, 1.0f);
+    cmd.text_bg_color = ColorRgba::fromHex(style.text_bg_color, style.text_bg_opacity);
+    cmd.text_bg_enabled = style.text_bg_enabled;
+    cmd.text_border_enabled = style.text_border_enabled;
+    (void)b;
 
     out_cmds.push_back(std::move(cmd));
 }

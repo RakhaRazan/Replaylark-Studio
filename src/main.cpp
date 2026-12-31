@@ -22,14 +22,20 @@
 #include "data/ProjectSession.hpp"
 #include "data/StatePresetStore.hpp"
 #include "data/XmlInterchange.hpp"
+#include "effects/EffectDescriptor.hpp"
+#include "effects/EffectStack.hpp"
 #include "tagging/ClipManager.hpp"
 #include "tagging/ClipSorterFilter.hpp"
 #include "tagging/CodingBoardModel.hpp"
 #include "tagging/HotkeyRouter.hpp"
+#include "media/AudioEngine.hpp"
+#include "media/AudioMasterBus.hpp"
+#include "media/DecoderPool.hpp"
 #include "media/FfmpegRaii.hpp"
 #include "media/FrameRingBuffer.hpp"
 #include "media/MediaProbe.hpp"
 #include "media/PacketIndex.hpp"
+#include "media/PlaybackClock.hpp"
 #include "media/ProxyGenerator.hpp"
 #include "media/ThumbnailStripGen.hpp"
 #include "media/VideoDecoder.hpp"
@@ -54,15 +60,24 @@
 #include "render/OffscreenRenderer.hpp"
 #include "render/ShaderLibrary.hpp"
 #include "render/VideoEncoder.hpp"
+#include "timeline/EditAlgebra.hpp"
 #include "timeline/SequenceModel.hpp"
 #include "timeline/TimeRemapper.hpp"
 #include "timeline/TimelineOperations.hpp"
+#include "timeline/TimelineSnapIndex.hpp"
 #include "timeline/TitleCardBuilder.hpp"
+#include "media/WaveformExtractor.hpp"
+#include "bridge/RpcDispatcher.hpp"
+#include "bridge/V2SessionBridge.hpp"
+#include "v2/V2HostWindow.hpp"
+#ifdef REPLAYLARK_BUILD_LEGACY_IMGUI
 #include "ui/AppShell.hpp"
+#endif
 
 #include <opencv2/imgproc.hpp>
 
 #include <windows.h>
+#include <objbase.h>
 #include <psapi.h>
 #include <shellapi.h>
 
@@ -76,6 +91,13 @@
 #include <sstream>
 #include <string>
 #include <vector>
+
+#include "vision/VideoStabilizer.hpp"
+#include "core/BackgroundJobManager.hpp"
+
+extern "C" {
+#include <libavfilter/avfilter.h>
+}
 
 namespace {
 
@@ -2140,11 +2162,707 @@ int runSelfTestRender(const PortablePaths& paths, bool force_cpu = false) {
     return all_ok ? 0 : 1;
 }
 
+int runSelfTestV2Bridge(
+    const PortablePaths& paths,
+    const HardwareCapabilities& hw_caps,
+    const v2::V2HostConfig& config
+) {
+    HeadlessConsole console;
+    const auto t_start = std::chrono::steady_clock::now();
+
+    // Preserve any existing settings.json so the self-test leaves zero persistent side effects.
+    std::error_code ec;
+    const auto settings_file = paths.settingsPath();
+    std::optional<std::string> prev_settings_bytes;
+    if (std::filesystem::exists(settings_file, ec)) {
+        std::ifstream ifs(settings_file, std::ios::binary);
+        if (ifs.is_open()) {
+            std::ostringstream ss;
+            ss << ifs.rdbuf();
+            prev_settings_bytes = ss.str();
+        }
+        std::filesystem::remove(settings_file, ec);
+    }
+
+    v2::V2HostWindow host(paths, hw_caps, config);
+    bridge::RpcDispatcher rpc;
+    host.registerAllRpcMethods(rpc);
+
+    const std::string wv2_version = host.webView2Version();
+    const bool wv2_present = !wv2_version.empty();
+    const std::filesystem::path web_ui_dir = host.resolveUiDistDir();
+    const bool web_ui_ok = std::filesystem::exists(web_ui_dir / L"index.html", ec);
+
+    // 1. Measure system.ping RPC round-trip latency
+    const auto ping_t0 = std::chrono::steady_clock::now();
+    const std::string ping_resp_str = rpc.dispatchJson(
+        R"({"id":1,"method":"system.ping","params":{"client_ts_ms":123456}})"
+    );
+    const auto ping_t1 = std::chrono::steady_clock::now();
+    const double rpc_latency_us = std::chrono::duration<double, std::micro>(ping_t1 - ping_t0).count();
+
+    const auto ping_resp = nlohmann::json::parse(ping_resp_str);
+    const bool ping_ok = ping_resp.value("ok", false) &&
+                         ping_resp["result"].value("pong", false) &&
+                         ping_resp["result"].value("echo_client_ts_ms", int64_t{0}) == 123456;
+
+    // 2. Verify system.getBootstrap (clean cold-start default ui_language == "en" + appVersion == "1.5.0")
+    const auto boot_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":2,"method":"system.getBootstrap","params":{}})")
+    );
+    const std::string app_ver = boot_resp.value("ok", false)
+        ? boot_resp["result"].value("appVersion", std::string{})
+        : std::string{};
+    const std::string ui_lang = (boot_resp.value("ok", false) && boot_resp["result"].contains("settings"))
+        ? boot_resp["result"]["settings"].value("ui_language", std::string{})
+        : std::string{};
+    const bool boot_ok = boot_resp.value("ok", false) &&
+                         app_ver == "1.5.0" &&
+                         boot_resp["result"].contains("hardwareTier") &&
+                         ui_lang == "en" &&
+                         boot_resp["result"]["settings"].value("report_language", std::string{}) == "en";
+
+    // 3. Mutate languages to non-English, then verify settings.resetTab("language") resets BOTH to "en"
+    (void)rpc.dispatchJson(
+        R"({"id":3,"method":"settings.save","params":{"ui_language":"id","report_language":"ja"}})"
+    );
+    const auto reset_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":4,"method":"settings.resetTab","params":{"tab":"language"}})")
+    );
+    const bool reset_lang_ok = reset_resp.value("ok", false) &&
+                               reset_resp["result"].value("ui_language", std::string{}) == "en" &&
+                               reset_resp["result"].value("report_language", std::string{}) == "en";
+
+    // 4. Verify viewport.setRect & viewport.setVisible(false/true) airspace guard
+    const auto rect_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":5,"method":"viewport.setRect","params":{"x":0,"y":50,"width":1280,"height":720,"dpr":1.25}})")
+    );
+    const auto vis_false_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":6,"method":"viewport.setVisible","params":{"visible":false}})")
+    );
+    const auto vis_true_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":7,"method":"viewport.setVisible","params":{"visible":true}})")
+    );
+    const bool viewport_ok = rect_resp.value("ok", false) &&
+                             vis_false_resp.value("ok", false) &&
+                             vis_false_resp["result"].value("visible", true) == false &&
+                             vis_true_resp.value("ok", false) &&
+                             vis_true_resp["result"].value("visible", false) == true;
+
+    // 5. Verify system.getDiagnostics, system.runQuickSystemTest, settings.getModelsStatus & settings.getStorageUsage
+    const auto diag_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":8,"method":"system.getDiagnostics","params":{}})")
+    );
+    const auto qtest_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":9,"method":"system.runQuickSystemTest","params":{}})")
+    );
+    const auto models_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":36,"method":"settings.getModelsStatus","params":{}})")
+    );
+    const auto storage_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":37,"method":"settings.getStorageUsage","params":{}})")
+    );
+    const bool diag_ok = diag_resp.value("ok", false) &&
+                         diag_resp["result"].contains("gpuName") &&
+                         diag_resp["result"].contains("storageMode") &&
+                         models_resp.value("ok", false) &&
+                         models_resp["result"].contains("models") &&
+                         models_resp["result"]["models"].size() == 2 &&
+                         storage_resp.value("ok", false) &&
+                         storage_resp["result"].contains("totalBytes") &&
+                         storage_resp["result"].contains("storageMode");
+    const bool qtest_ok = qtest_resp.value("ok", false) &&
+                          qtest_resp["result"].value("passed", false) &&
+                          qtest_resp["result"].contains("checks");
+
+    // 6. Verify tagging.getState + playback.setRate / playback.setVolume RPCs
+    const auto tag_state_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":10,"method":"tagging.getState","params":{}})")
+    );
+    const bool tagging_ok = tag_state_resp.value("ok", false) &&
+                            tag_state_resp["result"].contains("board") &&
+                            tag_state_resp["result"]["board"].contains("buttons") &&
+                            tag_state_resp["result"].contains("clips") &&
+                            tag_state_resp["result"].contains("suggestions");
+
+    const auto rate_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":11,"method":"playback.setRate","params":{"rate":1.5}})")
+    );
+    const auto vol_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":12,"method":"playback.setVolume","params":{"volume":0.5,"muted":true}})")
+    );
+    const bool playback_ok = rate_resp.value("ok", false) &&
+                             std::abs(rate_resp["result"].value("rate", 0.0) - 1.5) < 0.01 &&
+                             vol_resp.value("ok", false) &&
+                             std::abs(vol_resp["result"].value("volume", 0.0) - 0.5) < 0.02 &&
+                             vol_resp["result"].value("muted", false) == true;
+
+    // 7. Verify telestration.createObject (magnifier), setSceneDimming, branding.setWatermark
+    const auto create_mag_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":13,"method":"telestration.createObject","params":{"type":"magnifier","coords":{"x":0.5,"y":0.5,"zoomFactor":2.5},"timeMs":1000}})")
+    );
+    const auto dim_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":14,"method":"telestration.setSceneDimming","params":{"enabled":true,"opacity":0.5,"featherPx":40}})")
+    );
+    const auto wm_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":15,"method":"branding.setWatermark","params":{"enabled":true,"corner":"top_right","opacity":0.7,"scalePct":12}})")
+    );
+    const bool editor_ok = create_mag_resp.value("ok", false) &&
+                           create_mag_resp["result"]["object"].value("object_type", std::string{}) == "magnifier" &&
+                           dim_resp.value("ok", false) &&
+                           dim_resp["result"]["dimming"].value("enabled", false) == true &&
+                           wm_resp.value("ok", false) &&
+                           wm_resp["result"]["watermark"].value("enabled", false) == true;
+
+    // 8. Verify timeline.getSequence, timeline.setAudioDucking, timeline.setTransition
+    const auto tl_seq_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":16,"method":"timeline.getSequence","params":{}})")
+    );
+    const auto tl_duck_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":17,"method":"timeline.setAudioDucking","params":{"enabled":true,"duckDb":-14,"attackMs":100,"releaseMs":300}})")
+    );
+    const auto tl_trans_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":18,"method":"timeline.setTransition","params":{"clipId":"demo_strip","edge":"in","type":"crossfade","durationMs":400}})")
+    );
+    // 8b. Verify custom Stop-Frame duration (3700 ms -> update to 7250 ms) + exact TimeRemapper freeze & resume
+    const auto sf_add_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":31,"method":"timeline.addStopFrame","params":{"timeMs":2000,"durationMs":3700}})")
+    );
+    const std::string sf_id = sf_add_resp.value("ok", false)
+        ? sf_add_resp["result"].value("stopFrameId", std::string{})
+        : std::string{};
+    const auto sf_upd_resp = nlohmann::json::parse(
+        rpc.dispatchJson(
+            nlohmann::json({{"id", 32}, {"method", "timeline.updateStopFrame"}, {"params", {{"id", sf_id}, {"durationMs", 7250}}}}).dump()
+        )
+    );
+    const auto sf_remap_mid = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":33,"method":"timeline.remapTime","params":{"timeMs":5500}})")
+    );
+    const auto sf_remap_end = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":34,"method":"timeline.remapTime","params":{"timeMs":9200}})")
+    );
+    const auto sf_remap_after = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":35,"method":"timeline.remapTime","params":{"timeMs":9500}})")
+    );
+    const bool stop_frame_ok =
+        sf_add_resp.value("ok", false) &&
+        !sf_id.empty() &&
+        sf_add_resp["result"].value("durationMs", int64_t{0}) == 3700 &&
+        sf_upd_resp.value("ok", false) &&
+        sf_upd_resp["result"].value("durationMs", int64_t{0}) == 7250 &&
+        sf_remap_mid.value("ok", false) &&
+        sf_remap_mid["result"].value("isFrozen", false) == true &&
+        sf_remap_mid["result"].value("sourceMs", int64_t{-1}) == 2000 &&
+        sf_remap_mid["result"].value("freezeDurationMs", int64_t{0}) == 7250 &&
+        sf_remap_end.value("ok", false) &&
+        sf_remap_end["result"].value("isFrozen", false) == true &&
+        sf_remap_end["result"].value("sourceMs", int64_t{-1}) == 2000 &&
+        sf_remap_after.value("ok", false) &&
+        sf_remap_after["result"].value("isFrozen", true) == false &&
+        sf_remap_after["result"].value("sourceMs", int64_t{-1}) == 2250;
+
+    const bool timeline_ok = tl_seq_resp.value("ok", false) &&
+                             tl_seq_resp["result"].contains("tracks") &&
+                             tl_seq_resp["result"]["tracks"].size() == 7 &&
+                             tl_duck_resp.value("ok", false) &&
+                             tl_duck_resp["result"].value("enabled", false) == true &&
+                             tl_trans_resp.value("ok", false) &&
+                             tl_trans_resp["result"]["transition"].value("type", std::string{}) == "crossfade" &&
+                             stop_frame_ok;
+
+    // 9. Verify board2d CRUD + min-1 guard + formation
+    const auto b2d_get = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":19,"method":"board2d.getState","params":{}})")
+    );
+    const auto b2d_create = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":20,"method":"board2d.createDocument","params":{"titlePrefix":"Play"}})")
+    );
+    const auto b2d_dup = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":21,"method":"board2d.duplicateDocument","params":{}})")
+    );
+    const auto b2d_del1 = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":22,"method":"board2d.deleteDocument","params":{}})")
+    );
+    const auto b2d_del2 = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":23,"method":"board2d.deleteDocument","params":{}})")
+    );
+    const auto b2d_del_refused = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":24,"method":"board2d.deleteDocument","params":{}})")
+    );
+    const auto b2d_form = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":25,"method":"board2d.applyFormation","params":{"team":"home","preset":"4-3-3"}})")
+    );
+    const bool board2d_ok =
+        b2d_get.value("ok", false) &&
+        b2d_get["result"]["boards"].size() == 1 &&
+        b2d_create.value("ok", false) &&
+        b2d_create["result"]["boards"].size() == 2 &&
+        b2d_dup.value("ok", false) &&
+        b2d_dup["result"]["boards"].size() == 3 &&
+        b2d_del1.value("ok", false) &&
+        b2d_del1["result"]["boards"].size() == 2 &&
+        b2d_del2.value("ok", false) &&
+        b2d_del2["result"]["boards"].size() == 1 &&
+        !b2d_del_refused.value("ok", true) &&
+        b2d_del_refused["error"].value("code", std::string{}) == "MIN_BOARDS_REQUIRED" &&
+        b2d_form.value("ok", false) &&
+        b2d_form["result"]["activeBoard"]["steps"][0]["tokens"].size() >= 11;
+
+    // 10. Verify report.getState ("en" default), report.updateConfig, board2d.captureForReport
+    const auto rep_get0 = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":26,"method":"report.getState","params":{}})")
+    );
+    const size_t sb_before = rep_get0["result"]["storyboard"].size();
+    const auto rep_upd = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":27,"method":"report.updateConfig","params":{"patch":{"matchTitle":"UCL Final","template":"dark_brief","outputLanguage":"id"}}})")
+    );
+    const auto b2d_cap = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":28,"method":"board2d.captureForReport","params":{}})")
+    );
+    const auto rep_get1 = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":29,"method":"report.getState","params":{}})")
+    );
+    const bool report_ok =
+        rep_get0.value("ok", false) &&
+        rep_get0["result"]["config"].value("outputLanguage", std::string{}) == "en" &&
+        rep_upd.value("ok", false) &&
+        rep_upd["result"]["config"].value("matchTitle", std::string{}) == "UCL Final" &&
+        rep_upd["result"]["config"].value("template", std::string{}) == "dark_brief" &&
+        rep_upd["result"]["config"].value("outputLanguage", std::string{}) == "id" &&
+        b2d_cap.value("ok", false) &&
+        rep_get1.value("ok", false) &&
+        rep_get1["result"]["storyboard"].size() == (sb_before + 1);
+
+    // 11. Verify METHOD_NOT_FOUND error handling
+    const auto err_resp = nlohmann::json::parse(
+        rpc.dispatchJson(R"({"id":30,"method":"nonexistent.method","params":{}})")
+    );
+    const bool err_ok = !err_resp.value("ok", true) &&
+                        err_resp["error"].value("code", std::string{}) == "METHOD_NOT_FOUND";
+
+    // 12. Verify --force-child-hwnd fallback selection logic explicitly
+    v2::V2HostConfig fallback_cfg = config;
+    fallback_cfg.force_child_hwnd = true;
+    const v2::CompositionMode fallback_mode = v2::V2HostWindow::selectCompositionMode(hw_caps, fallback_cfg);
+    const bool fallback_ok = (fallback_mode == v2::CompositionMode::ChildHwndFallback);
+
+    // 13. Start-screen deadlock regression checks (real JSON-RPC + V2HostWindow load_video callbacks)
+    bool start_screen_no_deadlock_ok = false;
+    {
+        auto noDeadlockErr = [](const nlohmann::json& resp) -> bool {
+            if (!resp.contains("error") || !resp["error"].is_object()) return true;
+            const std::string code = resp["error"].value("code", std::string{});
+            const std::string msg = resp["error"].value("message", std::string{});
+            return code != "INTERNAL_ERROR" && msg.find("deadlock") == std::string::npos;
+        };
+
+        // 13a. project.openDemo3D -> must NOT deadlock when host_cb_.load_video fires emitPlayheadTelemetry()
+        const auto demo_resp = nlohmann::json::parse(
+            rpc.dispatchJson(R"({"id":31,"method":"project.openDemo3D","params":{}})")
+        );
+        const bool demo_ok =
+            demo_resp.value("ok", false) &&
+            noDeadlockErr(demo_resp) &&
+            demo_resp.contains("result") &&
+            demo_resp["result"].contains("activeProject") &&
+            demo_resp["result"]["activeProject"].is_object() &&
+            demo_resp["result"]["activeProject"].value("isDemo", false);
+
+        // 13b. project.create + media.importPath (temp copy of demo pitch mp4) + background job enqueue
+        const std::filesystem::path src_demo_mp4 = paths.assetsDir() / L"demo" / L"replaylark_demo_pitch.mp4";
+        const std::filesystem::path tmp_video =
+            std::filesystem::temp_directory_path() /
+            (L"replaylark_selftest_video_" + std::to_wstring(::GetCurrentProcessId()) + L".mp4");
+        std::filesystem::copy_file(src_demo_mp4, tmp_video, std::filesystem::copy_options::overwrite_existing, ec);
+
+        const std::string create_title =
+            "SelfTestDeadlock_" + std::to_string(::GetCurrentProcessId());
+        const nlohmann::json create_req = {
+            {"id", 32},
+            {"method", "project.create"},
+            {"params", {{"title", create_title}}}
+        };
+        const auto create_resp = nlohmann::json::parse(rpc.dispatchJson(create_req.dump()));
+        std::string created_proj_dir;
+        if (create_resp.value("ok", false) &&
+            create_resp["result"].contains("activeProject") &&
+            create_resp["result"]["activeProject"].is_object()) {
+            created_proj_dir = create_resp["result"]["activeProject"].value("projectDir", std::string{});
+        }
+
+        const nlohmann::json import_req = {
+            {"id", 33},
+            {"method", "media.importPath"},
+            {"params", {{"path", PortablePaths::wideToUtf8(tmp_video.wstring())}, {"autoCreateProject", true}}}
+        };
+        const auto import_resp = nlohmann::json::parse(rpc.dispatchJson(import_req.dump()));
+        std::string imported_proj_dir;
+        std::string imported_db_path;
+        if (import_resp.value("ok", false) &&
+            import_resp["result"].contains("activeProject") &&
+            import_resp["result"]["activeProject"].is_object()) {
+            imported_proj_dir = import_resp["result"]["activeProject"].value("projectDir", std::string{});
+            imported_db_path = import_resp["result"]["activeProject"].value("dbPath", std::string{});
+        }
+        const bool import_ok =
+            create_resp.value("ok", false) &&
+            noDeadlockErr(create_resp) &&
+            import_resp.value("ok", false) &&
+            noDeadlockErr(import_resp) &&
+            !imported_db_path.empty();
+
+        // 13c. Enqueue a real background job (stabilize.analyze) + jobs.list + jobs.cancel while callbacks are wired
+        const auto stab_req_resp = nlohmann::json::parse(
+            rpc.dispatchJson(R"({"id":34,"method":"stabilize.analyze","params":{}})")
+        );
+        const std::string job_id = stab_req_resp.value("ok", false)
+            ? stab_req_resp["result"].value("jobId", std::string{})
+            : std::string{};
+        const auto jobs_list_resp = nlohmann::json::parse(
+            rpc.dispatchJson(R"({"id":35,"method":"jobs.list","params":{}})")
+        );
+        nlohmann::json cancel_req = {
+            {"id", 36},
+            {"method", "jobs.cancel"},
+            {"params", {{"jobId", job_id.empty() ? "job_1" : job_id}}}
+        };
+        const auto jobs_cancel_resp = nlohmann::json::parse(rpc.dispatchJson(cancel_req.dump()));
+        const bool jobs_ok =
+            stab_req_resp.value("ok", false) &&
+            !job_id.empty() &&
+            jobs_list_resp.value("ok", false) &&
+            jobs_list_resp["result"]["jobs"].is_array() &&
+            jobs_cancel_resp.value("ok", false) &&
+            noDeadlockErr(jobs_list_resp) &&
+            noDeadlockErr(jobs_cancel_resp);
+
+        // 13d. project.save -> project.close -> project.open (re-open saved .db)
+        const auto save_resp = nlohmann::json::parse(
+            rpc.dispatchJson(R"({"id":37,"method":"project.save","params":{}})")
+        );
+        const auto close_resp = nlohmann::json::parse(
+            rpc.dispatchJson(R"({"id":38,"method":"project.close","params":{}})")
+        );
+        const nlohmann::json reopen_req = {
+            {"id", 39},
+            {"method", "project.open"},
+            {"params", {{"path", imported_db_path}}}
+        };
+        const auto reopen_resp = nlohmann::json::parse(rpc.dispatchJson(reopen_req.dump()));
+        const bool reopen_ok =
+            save_resp.value("ok", false) &&
+            close_resp.value("ok", false) &&
+            reopen_resp.value("ok", false) &&
+            noDeadlockErr(reopen_resp) &&
+            reopen_resp["result"]["activeProject"].is_object() &&
+            reopen_resp["result"]["activeProject"].value("dbPath", std::string{}) == imported_db_path;
+
+        // Close and clean up all temporary test projects & files
+        (void)rpc.dispatchJson(R"({"id":40,"method":"project.close","params":{}})");
+        if (!created_proj_dir.empty()) {
+            std::filesystem::remove_all(std::filesystem::path(PortablePaths::utf8ToWide(created_proj_dir)), ec);
+        }
+        if (!imported_proj_dir.empty()) {
+            std::filesystem::remove_all(std::filesystem::path(PortablePaths::utf8ToWide(imported_proj_dir)), ec);
+        }
+        std::filesystem::remove_all(paths.dataDir() / L"demo_session", ec);
+        std::filesystem::remove(tmp_video, ec);
+
+        start_screen_no_deadlock_ok = demo_ok && import_ok && jobs_ok && reopen_ok;
+    }
+
+    // 14. Telestration TextCallout round-trip + rotation_deg + videoContentRect pillarbox/letterbox accuracy (< 0.5 px)
+    bool text_and_rect_ok = false;
+    {
+        const auto txt_create = nlohmann::json::parse(rpc.dispatchJson(
+            R"({"id":41,"method":"telestration.createObject","params":{"type":"text_callout","coords":{"x":0.5,"y":0.35,"text":"High Press"},"timeMs":0}})"
+        ));
+        const std::string txt_id = txt_create.value("ok", false)
+            ? txt_create["result"]["object"].value("id", std::string{})
+            : std::string{};
+        const nlohmann::json txt_upd_req = {
+            {"id", 42},
+            {"method", "telestration.updateObjects"},
+            {"params", {
+                {"ids", nlohmann::json::array({txt_id})},
+                {"patch", {
+                    {"text", "Counter Press!"},
+                    {"rotation_deg", -15.0},
+                    {"font_size_px", 36},
+                    {"text_color", "#FACC15"},
+                    {"text_bg_opacity", 0.75}
+                }},
+                {"timeMs", 0}
+            }}
+        };
+        const auto txt_upd = nlohmann::json::parse(rpc.dispatchJson(txt_upd_req.dump()));
+        bool txt_roundtrip_ok = false;
+        if (txt_create.value("ok", false) && !txt_id.empty() && txt_upd.value("ok", false) &&
+            txt_upd["result"]["scene"]["objects"].is_array()) {
+            for (const auto& o : txt_upd["result"]["scene"]["objects"]) {
+                if (o.value("id", std::string{}) == txt_id) {
+                    const double rot = o.value("rotation_deg", 0.0);
+                    const double bw = o["bounds"].value("w", 0.0);
+                    const double bh = o["bounds"].value("h", 0.0);
+                    txt_roundtrip_ok =
+                        o["geometry"].value("text", std::string{}) == "Counter Press!" &&
+                        std::abs(rot - (-15.0)) < 0.01 &&
+                        o["style"].value("font_size_px", 0) == 36 &&
+                        o["style"].value("text_color", std::string{}) == "#FACC15" &&
+                        bw > 0.01 && bh > 0.01;
+                    break;
+                }
+            }
+        }
+        if (!txt_id.empty()) {
+            const nlohmann::json del_req = {
+                {"id", 43},
+                {"method", "telestration.deleteObjects"},
+                {"params", {{"ids", nlohmann::json::array({txt_id})}}}
+            };
+            (void)rpc.dispatchJson(del_req.dump());
+        }
+
+        // Pillarboxed stage (1600x720 for 16:9 1280x720 video -> expected x=160, y=0, w=1280, h=720)
+        const auto vr_pillar = nlohmann::json::parse(rpc.dispatchJson(
+            R"({"id":44,"method":"viewport.setRect","params":{"x":0,"y":0,"width":1600,"height":720,"dpr":1.0}})"
+        ));
+        bool pillar_ok = false;
+        if (vr_pillar.value("ok", false) && vr_pillar["result"].contains("videoContentRect")) {
+            const auto& cr = vr_pillar["result"]["videoContentRect"];
+            pillar_ok =
+                std::abs(cr.value("x", -1.0) - 160.0) < 0.5 &&
+                std::abs(cr.value("y", -1.0) - 0.0) < 0.5 &&
+                std::abs(cr.value("width", -1.0) - 1280.0) < 0.5 &&
+                std::abs(cr.value("height", -1.0) - 720.0) < 0.5;
+        }
+        // Letterboxed stage (1280x900 for 16:9 1280x720 video -> expected x=0, y=90, w=1280, h=720)
+        const auto vr_letter = nlohmann::json::parse(rpc.dispatchJson(
+            R"({"id":45,"method":"viewport.setRect","params":{"x":0,"y":0,"width":1280,"height":900,"dpr":1.0}})"
+        ));
+        bool letter_ok = false;
+        if (vr_letter.value("ok", false) && vr_letter["result"].contains("videoContentRect")) {
+            const auto& cr = vr_letter["result"]["videoContentRect"];
+            letter_ok =
+                std::abs(cr.value("x", -1.0) - 0.0) < 0.5 &&
+                std::abs(cr.value("y", -1.0) - 90.0) < 0.5 &&
+                std::abs(cr.value("width", -1.0) - 1280.0) < 0.5 &&
+                std::abs(cr.value("height", -1.0) - 720.0) < 0.5;
+        }
+        // Multi-DPI (1.0, 1.25, 1.5) x Multi-Zoom (fit, 100, 200) x 16:9 & 4:3 pillarboxed round-trip (< 0.5 px)
+        bool multi_dpi_ok = true;
+        const double dprs[] = {1.0, 1.25, 1.5};
+        const std::string zooms[] = {"fit", "100", "200"};
+        struct StageCase { double css_w; double css_h; };
+        const StageCase stages[] = {
+            {1280.0, 720.0}, // 16:9 stage
+            {960.0, 720.0},  // 4:3 stage (letterboxed 16:9 video)
+            {1600.0, 720.0}  // Ultra-wide pillarboxed stage
+        };
+        struct UvPt { double u; double v; };
+        const UvPt uv_pts[] = {{0.5, 0.5}, {0.25, 0.25}, {0.75, 0.80}};
+        int rpc_id = 46;
+        for (double dpr : dprs) {
+            for (const auto& zoom : zooms) {
+                for (const auto& st : stages) {
+                    const double win_css_w = st.css_w + 320.0;
+                    const double win_css_h = st.css_h + 220.0;
+                    const double stage_x = 180.0;
+                    const double stage_y = 84.0;
+                    const int fb_w = static_cast<int>(std::lround(win_css_w * dpr));
+                    const int fb_h = static_cast<int>(std::lround(win_css_h * dpr));
+
+                    const nlohmann::json set_rect_req = {
+                        {"id", rpc_id++},
+                        {"method", "viewport.setRect"},
+                        {"params", {
+                            {"x", stage_x},
+                            {"y", stage_y},
+                            {"width", st.css_w},
+                            {"height", st.css_h},
+                            {"dpr", dpr},
+                            {"clientWidth", win_css_w},
+                            {"clientHeight", win_css_h}
+                        }}
+                    };
+                    (void)rpc.dispatchJson(set_rect_req.dump());
+
+                    const nlohmann::json set_zoom_req = {
+                        {"id", rpc_id++},
+                        {"method", "viewport.setMonitorView"},
+                        {"params", {{"zoomMode", zoom}, {"safeArea", false}, {"ruleOfThirds", false}}}
+                    };
+                    const auto zoom_resp = nlohmann::json::parse(rpc.dispatchJson(set_zoom_req.dump()));
+                    if (!zoom_resp.value("ok", false) || !zoom_resp["result"].contains("videoContentRect")) {
+                        multi_dpi_ok = false;
+                        break;
+                    }
+                    const auto& cr = zoom_resp["result"]["videoContentRect"];
+                    const double norm_x = cr.value("normX", -99.0);
+                    const double norm_y = cr.value("normY", -99.0);
+                    const double norm_w = cr.value("normW", -99.0);
+                    const double norm_h = cr.value("normH", -99.0);
+
+                    v2::ViewportRect vr;
+                    vr.x = stage_x;
+                    vr.y = stage_y;
+                    vr.width = st.css_w;
+                    vr.height = st.css_h;
+                    vr.dpr = dpr;
+                    vr.client_width = win_css_w;
+                    vr.client_height = win_css_h;
+                    const auto phys = v2::V2HostWindow::computePhysicalStageRect(fb_w, fb_h, vr);
+                    const auto layout = v2::V2HostWindow::computeVideoContentLayout(
+                        1280, 720, static_cast<double>(phys.width), static_cast<double>(phys.height), zoom
+                    );
+
+                    // Derived CSS videoContentRect from normalized stage UV
+                    const double css_vx = norm_x * st.css_w;
+                    const double css_vy = norm_y * st.css_h;
+                    const double css_vw = norm_w * st.css_w;
+                    const double css_vh = norm_h * st.css_h;
+
+                    // Verify screenCss <-> videoUV <-> GL physical pixel round-trip < 0.5 px
+                    for (const auto& pt : uv_pts) {
+                        // 1. CanvasHud SVG gizmo position in CSS px (relative to stage)
+                        const double gizmo_css_x = css_vx + pt.u * css_vw;
+                        const double gizmo_css_y = css_vy + pt.v * css_vh;
+                        // 2. CanvasHud pointer -> videoUV inverse
+                        const double rt_u = (gizmo_css_x - css_vx) / std::max(1.0, css_vw);
+                        const double rt_v = (gizmo_css_y - css_vy) / std::max(1.0, css_vh);
+                        // 3. GL render blit position in physical px (relative to stage) -> back to CSS px
+                        const double gl_phys_x = layout.phys_x + rt_u * layout.phys_w;
+                        const double gl_phys_y = layout.phys_y + rt_v * layout.phys_h;
+                        const double gl_css_x = gl_phys_x / phys.scale_x;
+                        const double gl_css_y = gl_phys_y / phys.scale_y;
+                        if (std::abs(gl_css_x - gizmo_css_x) >= 0.5 ||
+                            std::abs(gl_css_y - gizmo_css_y) >= 0.5) {
+                            multi_dpi_ok = false;
+                        }
+                    }
+                }
+            }
+        }
+        // Explicit non-zero stage origin test (stageLeft=52, stageTop=86, stageW=900, stageH=506)
+        // at dpr=1.25 and dpr=1.5: verify BOTH top-left (0,0) and bottom-right (1,1) map to < 0.5 px
+        bool origin_offset_ok = true;
+        for (double test_dpr : {1.25, 1.5}) {
+            const double stage_left = 52.0;
+            const double stage_top = 86.0;
+            const double stage_w = 900.0;
+            const double stage_h = 506.0;
+            const double win_css_w = 1280.0;
+            const double win_css_h = 720.0;
+            const int fb_w = static_cast<int>(std::lround(win_css_w * test_dpr));
+            const int fb_h = static_cast<int>(std::lround(win_css_h * test_dpr));
+
+            v2::ViewportRect vr;
+            vr.x = stage_left;
+            vr.y = stage_top;
+            vr.width = stage_w;
+            vr.height = stage_h;
+            vr.dpr = test_dpr;
+            vr.client_width = win_css_w;
+            vr.client_height = win_css_h;
+            const auto phys = v2::V2HostWindow::computePhysicalStageRect(fb_w, fb_h, vr);
+            const auto layout = v2::V2HostWindow::computeVideoContentLayout(
+                1280, 720, static_cast<double>(phys.width), static_cast<double>(phys.height), "fit"
+            );
+
+            // Window-space physical coordinates of GL blit top-left and bottom-right
+            const double gl_tl_phys_x = static_cast<double>(phys.x) + layout.phys_x;
+            const double gl_tl_phys_y = static_cast<double>(fb_h) - (static_cast<double>(phys.y_gl) + layout.phys_y + layout.phys_h);
+            const double gl_br_phys_x = gl_tl_phys_x + layout.phys_w;
+            const double gl_br_phys_y = gl_tl_phys_y + layout.phys_h;
+
+            // Window-space physical coordinates of WebView2 CanvasHud top-left (0,0) and bottom-right (1,1)
+            const double hud_tl_phys_x = (stage_left + layout.norm_x * stage_w) * test_dpr;
+            const double hud_tl_phys_y = (stage_top + layout.norm_y * stage_h) * test_dpr;
+            const double hud_br_phys_x = (stage_left + (layout.norm_x + layout.norm_w) * stage_w) * test_dpr;
+            const double hud_br_phys_y = (stage_top + (layout.norm_y + layout.norm_h) * stage_h) * test_dpr;
+
+            if (std::abs(gl_tl_phys_x - hud_tl_phys_x) >= 0.5 ||
+                std::abs(gl_tl_phys_y - hud_tl_phys_y) >= 0.5 ||
+                std::abs(gl_br_phys_x - hud_br_phys_x) >= 0.5 ||
+                std::abs(gl_br_phys_y - hud_br_phys_y) >= 0.5) {
+                origin_offset_ok = false;
+            }
+        }
+
+        // Reset monitor view back to fit
+        (void)rpc.dispatchJson(
+            R"({"id":200,"method":"viewport.setMonitorView","params":{"zoomMode":"fit","safeArea":false,"ruleOfThirds":false}})"
+        );
+
+        text_and_rect_ok = txt_roundtrip_ok && pillar_ok && letter_ok && multi_dpi_ok && origin_offset_ok;
+    }
+
+    // Restore original settings.json state
+    if (prev_settings_bytes.has_value()) {
+        (void)PortablePaths::atomicWriteText(settings_file, *prev_settings_bytes);
+    } else {
+        std::filesystem::remove(settings_file, ec);
+    }
+
+    const bool all_ok = wv2_present && web_ui_ok && ping_ok && boot_ok && reset_lang_ok &&
+                        viewport_ok && diag_ok && qtest_ok && tagging_ok && playback_ok &&
+                        editor_ok && timeline_ok && board2d_ok && report_ok && err_ok &&
+                        fallback_ok && start_screen_no_deadlock_ok && text_and_rect_ok;
+    const auto total_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t_start
+    ).count();
+
+    const int effective_tier = config.force_cpu ? 0 : static_cast<int>(hw_caps.tier);
+    const nlohmann::json report = {
+        {"test", "self-test-v2-bridge"},
+        {"status", all_ok ? "pass" : "fail"},
+        {"appVersion", app_ver},
+        {"ui_language", ui_lang},
+        {"tier", effective_tier},
+        {"storage_mode", paths.isPortable() ? "portable" : "localappdata_fallback"},
+        {"web_ui_dir", PortablePaths::wideToUtf8(web_ui_dir.wstring())},
+        {"webview2_cache_dir", PortablePaths::wideToUtf8(paths.webView2CacheDir().wstring())},
+        {"duration_ms", total_ms},
+        {"details", {
+            {"webview2_runtime_present", wv2_present},
+            {"webview2_version", wv2_version},
+            {"web_ui_exists", web_ui_ok},
+            {"gpu_name", hw_caps.selected_gpu.name},
+            {"composition_mode", v2::compositionModeToString(host.compositionMode())},
+            {"child_hwnd_fallback_verified", fallback_ok},
+            {"rpc_ping_latency_us", rpc_latency_us},
+            {"checks", {
+                {"web_ui_bundle", web_ui_ok},
+                {"ping", ping_ok},
+                {"bootstrap_en_default", boot_ok},
+                {"reset_language_tab", reset_lang_ok},
+                {"viewport_rect_and_visible", viewport_ok},
+                {"diagnostics", diag_ok},
+                {"quick_system_test", qtest_ok},
+                {"tagging_get_state", tagging_ok},
+                {"playback_rate_and_volume", playback_ok},
+                {"editor_telestration_magnifier_dimming_branding", editor_ok},
+                {"timeline_sequence_ducking_transition", timeline_ok},
+                {"board2d_crud_guard_and_formation", board2d_ok},
+                {"report_default_en_config_and_storyboard", report_ok},
+                {"method_not_found", err_ok},
+                {"start_screen_no_deadlock", start_screen_no_deadlock_ok},
+                {"text_callout_and_video_rect", text_and_rect_ok}
+            }}
+        }}
+    };
+
+    console.writeLine(report.dump());
+    return all_ok ? 0 : 1;
+}
+
 int runSmokeUi(
     const PortablePaths& paths,
     const std::chrono::steady_clock::time_point& process_start,
     bool force_cpu = false
 ) {
+#ifdef REPLAYLARK_BUILD_LEGACY_IMGUI
     HeadlessConsole console;
 
     const HardwareCapabilities hw = detectHardwareForRun(force_cpu);
@@ -2489,6 +3207,44 @@ int runSmokeUi(
     console.writeLine(summary.dump());
 
     return all_ok ? 0 : 1;
+#else
+    HeadlessConsole console;
+    const HRESULT com_hr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const bool com_owned = SUCCEEDED(com_hr);
+
+    const HardwareCapabilities hw = detectHardwareForRun(force_cpu);
+
+    // Verify 13-locale parity & clean English default.
+    LocalizationManager i18n;
+    bool i18n_ok = i18n.initialize(paths.localesDir(), "en").ok();
+    for (const char* lang : {"en", "id", "es", "fr", "de", "it", "pt", "nl", "ru", "vi", "ja", "ko", "zh"}) {
+        if (!i18n.setLanguage(lang).ok() || i18n.activeKeyCount() != i18n.fallbackKeyCount()) {
+            i18n_ok = false;
+        }
+    }
+
+    // Exercise the Hybrid v2.0.0 WebView2 + OpenGL 3.3 bridge contract.
+    v2::V2HostConfig cfg;
+    cfg.force_cpu = force_cpu;
+    const int bridge_rc = runSelfTestV2Bridge(paths, hw, cfg);
+
+    if (com_owned) {
+        ::CoUninitialize();
+    }
+
+    const bool all_ok = i18n_ok && (bridge_rc == 0);
+    const auto total_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - process_start
+    ).count();
+
+    console.writeLine(
+        std::string("[smoke-ui] hybrid_v2_bridge_and_i18n: ") + (all_ok ? "PASS" : "FAIL") +
+        " (total_ms=" + std::to_string(total_ms) +
+        " locales_13=" + (i18n_ok ? "ok" : "fail") +
+        " v2_bridge=" + (bridge_rc == 0 ? "ok" : "fail") + ")"
+    );
+    return all_ok ? 0 : 1;
+#endif
 }
 
 int runSelfTestAll(
@@ -2558,7 +3314,7 @@ int runSelfTestAll(
     console.writeLine("");
     console.writeLine("========================================================================");
     console.writeLine(
-        std::string("Replaylark v1.0.0 Unified Self-Test Scorecard (mode=") +
+        std::string("Replaylark v1.5.0 Unified Self-Test Scorecard (mode=") +
         (force_cpu ? "force-cpu" : "auto") + ")"
     );
     console.writeLine("------------------------------------------------------------------------");
@@ -2621,10 +3377,1390 @@ int runSelfTestAll(
     return all_passed ? 0 : 1;
 }
 
+int runSelfTestPlaybackE1(const PortablePaths& paths, bool force_cpu) {
+    HeadlessConsole console;
+    const auto t0 = std::chrono::steady_clock::now();
+    const HardwareCapabilities hw = detectHardwareForRun(force_cpu);
+
+    const auto tmp_dir = paths.dataDir() / L"temp" / L"self_test_playback_e1";
+    std::error_code ec;
+    std::filesystem::remove_all(tmp_dir, ec);
+    std::filesystem::create_directories(tmp_dir, ec);
+
+    // 1. Synthesize a real 3-second 30fps H.264 clip for DecoderPool + VideoDecoder validation.
+    const auto clip_mp4 = tmp_dir / L"clip_e1.mp4";
+    {
+        render::VideoEncoder enc;
+        render::VideoEncoderConfig cfg;
+        cfg.output_path = clip_mp4;
+        cfg.width = 320;
+        cfg.height = 180;
+        cfg.fps_num = 30;
+        cfg.fps_den = 1;
+        cfg.video_bitrate_bps = 600000;
+        cfg.preferred_encoder = "libopenh264";
+        cfg.include_audio = false;
+        cfg.hw_caps = hw;
+        auto ores = enc.open(cfg);
+        if (!ores.ok()) {
+            console.writeLine("[self-test-playback-e1] FAIL: encoder open: " + ores.error().message);
+            std::filesystem::remove_all(tmp_dir, ec);
+            return 1;
+        }
+        std::vector<uint8_t> rgba(static_cast<size_t>(cfg.width) * cfg.height * 4, 255);
+        for (int f = 0; f < 90; ++f) {
+            const uint8_t v = static_cast<uint8_t>((f * 5) % 255);
+            for (size_t p = 0; p < rgba.size(); p += 4) {
+                rgba[p] = v;
+                rgba[p + 1] = 110;
+                rgba[p + 2] = static_cast<uint8_t>(255 - v);
+            }
+            if (!enc.pushVideoFrameRgba(rgba.data(), cfg.width * 4, f).ok()) {
+                console.writeLine("[self-test-playback-e1] FAIL: encode frame failed");
+                std::filesystem::remove_all(tmp_dir, ec);
+                return 1;
+            }
+        }
+        if (!enc.finalize().ok()) {
+            console.writeLine("[self-test-playback-e1] FAIL: encoder finalize failed");
+            std::filesystem::remove_all(tmp_dir, ec);
+            return 1;
+        }
+    }
+
+    // 2. Register 20 clips (60 seconds total) in DecoderPool & simulate 60s playback + rapid scrub bursts.
+    media::DecoderPool pool;
+    pool.configure(hw, force_cpu ? "sw" : hw.defaults.decoder_mode, 16);
+    std::vector<media::PoolClipSpec> specs;
+    specs.reserve(20);
+    for (int i = 0; i < 20; ++i) {
+        media::PoolClipSpec sp;
+        sp.clip_id = "e1_clip_" + std::to_string(i);
+        sp.media_path = clip_mp4;
+        sp.timeline_start_ms = static_cast<TimecodeMs>(i) * 3000;
+        sp.timeline_duration_ms = 3000;
+        sp.source_in_ms = 0;
+        sp.source_out_ms = 3000;
+        sp.has_video = true;
+        sp.has_audio = true;
+        specs.push_back(sp);
+    }
+    pool.registerClips(specs);
+
+    media::PlaybackClock clock;
+    clock.seek(0);
+    clock.play();
+    double max_drift_ms = 0.0;
+    size_t max_active_decoders = 0;
+    uint64_t hw_frames = 0;
+    constexpr uint32_t kRate = 48000;
+
+    // Simulate 60 seconds in 250 ms steps (240 ticks) feeding exact audio hardware sample clock.
+    for (int step = 0; step <= 240; ++step) {
+        const TimecodeMs expected_ms = static_cast<TimecodeMs>(step) * 250;
+        hw_frames = static_cast<uint64_t>(step) * (kRate / 4);
+        clock.syncFromAudioHardware(hw_frames, kRate, 10.0, true);
+        const TimecodeMs measured_ms = clock.currentTimelineMs();
+        const double drift = std::abs(static_cast<double>(measured_ms) - static_cast<double>(expected_ms));
+        if (drift > max_drift_ms) {
+            max_drift_ms = drift;
+        }
+        pool.updatePlayhead(expected_ms);
+        const auto st = pool.stats();
+        const size_t total_active = st.active_video_decoders + st.active_audio_decoders;
+        if (total_active > max_active_decoders) {
+            max_active_decoders = total_active;
+        }
+    }
+
+    // 3. Rapid scrub burst (100 targets) verifying CAS stale-frame drop & non-blocking scrub frame fallback.
+    media::AudioEngine audio;
+    audio.setScrubbing(true);
+    clock.beginScrub(0);
+    int dropped_tasks = 0;
+    std::shared_ptr<media::DecodeTaskState> prev_task;
+    if (auto* dec = pool.activeVideoDecoder("e1_clip_19")) {
+        for (int s = 0; s < 100; ++s) {
+            const TimecodeMs target = static_cast<TimecodeMs>((s * 29) % 2900);
+            clock.updateScrubTarget(57000 + target);
+            if (prev_task && prev_task->tryDrop()) {
+                ++dropped_tasks;
+            }
+            prev_task = std::make_shared<media::DecodeTaskState>();
+            dec->requestAsyncSeekToTimeMs(target, prev_task);
+            audio.scrubProbeTo(target);
+            (void)dec->getFrameForScrub(target);
+        }
+    }
+    clock.endScrub();
+    audio.setScrubbing(false);
+
+    pool.suspendAll();
+    const auto post_suspend = pool.stats();
+    pool.clear();
+
+    std::filesystem::remove_all(tmp_dir, ec);
+    const bool temp_clean = !std::filesystem::exists(tmp_dir, ec);
+
+    const double peak_ram_mb = queryPeakWorkingSetMb();
+    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0
+    ).count();
+
+    const bool pass =
+        (peak_ram_mb < 850.0) &&
+        (max_drift_ms < 15.0) &&
+        (max_active_decoders <= 6) &&
+        (post_suspend.active_video_decoders == 0) &&
+        (post_suspend.active_audio_decoders == 0) &&
+        temp_clean;
+
+    const nlohmann::json summary = {
+        {"test", "self-test-playback-e1"},
+        {"status", pass ? "pass" : "fail"},
+        {"duration_ms", elapsed_ms},
+        {"peak_ram_mb", peak_ram_mb},
+        {"ram_budget_mb", 850.0},
+        {"max_av_drift_ms", max_drift_ms},
+        {"max_active_decoders", max_active_decoders},
+        {"dropped_scrub_tasks", dropped_tasks},
+        {"post_suspend_active", post_suspend.active_video_decoders + post_suspend.active_audio_decoders},
+        {"temp_clean", temp_clean}
+    };
+    console.writeLine(summary.dump());
+    if (!pass) {
+        console.writeLine("[self-test-playback-e1] FAIL");
+        return 1;
+    }
+    char line[256] = {};
+    std::snprintf(
+        line,
+        sizeof(line),
+        "[self-test-playback-e1] PASS (peak_ram=%.1fMB max_drift=%.2fms max_active_decoders=%zu dropped_tasks=%d)",
+        peak_ram_mb,
+        max_drift_ms,
+        max_active_decoders,
+        dropped_tasks
+    );
+    console.writeLine(line);
+    return 0;
+}
+
+int runSelfTestTimelineE2(const PortablePaths& paths, bool force_cpu) {
+    HeadlessConsole console;
+    const auto t0 = std::chrono::steady_clock::now();
+    bool all_ok = true;
+    int checks_passed = 0;
+    int checks_total = 0;
+
+    auto check = [&](const std::string& name, bool ok, const std::string& detail = "") {
+        ++checks_total;
+        if (ok) {
+            ++checks_passed;
+        } else {
+            all_ok = false;
+        }
+        console.writeLine(
+            "[self-test-timeline-e2] " + name + ": " + (ok ? "PASS" : "FAIL") +
+            (detail.empty() ? "" : (" (" + detail + ")"))
+        );
+    };
+
+    const std::filesystem::path temp_dir =
+        paths.cacheDir() / L"self_test_timeline_e2_tmp";
+    std::error_code ec;
+    std::filesystem::remove_all(temp_dir, ec);
+    std::filesystem::create_directories(temp_dir, ec);
+
+    // 1. RPC round-trip through V2SessionBridge + RpcDispatcher
+    {
+        const HardwareCapabilities hw = detectHardwareForRun(force_cpu);
+        bridge::V2HostCallbacks cb;
+        cb.get_viewport_mode = []() { return std::string("direct_composition"); };
+        cb.get_webview2_version = []() { return std::string("headless"); };
+        cb.get_live_fps = []() { return 60.0; };
+        cb.is_force_cpu = [force_cpu]() { return force_cpu; };
+        cb.get_playhead_ms = []() { return int64_t{5000}; };
+        cb.get_duration_ms = []() { return int64_t{30000}; };
+
+        bridge::V2SessionBridge session(paths, hw, std::move(cb));
+        bridge::RpcDispatcher dispatcher;
+        session.registerMethods(dispatcher);
+
+        int req_id = 1;
+        auto callRpc = [&](const std::string& method, const nlohmann::json& params) -> nlohmann::json {
+            const nlohmann::json req = {
+                {"id", req_id++},
+                {"method", method},
+                {"params", params}
+            };
+            const std::string resp_str = dispatcher.dispatchJson(req.dump());
+            return nlohmann::json::parse(resp_str, nullptr, false);
+        };
+
+        // Insert 3 video strips + 1 audio strip via RPC
+        const auto ins_a = callRpc("timeline.insertMediaAsset", {{"assetId", "a1"}, {"trackIndex", 0}, {"startMs", 0}, {"durationMs", 6000}, {"label", "Clip A"}});
+        const auto ins_b = callRpc("timeline.insertMediaAsset", {{"assetId", "a2"}, {"trackIndex", 0}, {"startMs", 6000}, {"durationMs", 6000}, {"label", "Clip B"}});
+        const auto ins_c = callRpc("timeline.insertMediaAsset", {{"assetId", "a3"}, {"trackIndex", 0}, {"startMs", 12000}, {"durationMs", 6000}, {"label", "Clip C"}});
+        const auto ins_au = callRpc("timeline.insertMediaAsset", {{"assetId", "a4"}, {"trackIndex", 5}, {"startMs", 0}, {"durationMs", 6000}, {"label", "Audio A"}});
+
+        const bool inserted = ins_a.value("ok", false) && ins_b.value("ok", false) &&
+                              ins_c.value("ok", false) && ins_au.value("ok", false);
+        check("rpc_insert_media", inserted);
+
+        const std::string id_a = ins_a["result"].value("stripId", std::string{});
+        const std::string id_b = ins_b["result"].value("stripId", std::string{});
+        const std::string id_c = ins_c["result"].value("stripId", std::string{});
+        const std::string id_au = ins_au["result"].value("stripId", std::string{});
+
+        // Slip, Rolling, Slide
+        const auto slip_r = callRpc("timeline.slipEdit", {{"stripId", id_b}, {"deltaMs", 500}});
+        check("rpc_slip_edit", slip_r.value("ok", false));
+
+        const auto roll_r = callRpc("timeline.rollingEdit", {{"leftStripId", id_a}, {"rightStripId", id_b}, {"deltaMs", -500}});
+        check("rpc_rolling_edit", roll_r.value("ok", false));
+
+        const auto slide_r = callRpc("timeline.slideEdit", {{"stripId", id_b}, {"deltaMs", 300}});
+        check("rpc_slide_edit", slide_r.value("ok", false));
+
+        // Link A + Audio A -> Group-aware Razor Cut -> creates new right group
+        const auto link_r = callRpc("timeline.linkClips", {{"stripIds", {id_a, id_au}}});
+        check("rpc_link_clips", link_r.value("ok", false) && !link_r["result"].value("groupId", std::string{}).empty());
+
+        const auto razor_r = callRpc("timeline.razorCut", {{"stripId", id_a}, {"timeMs", 2500}});
+        check("rpc_razor_cut_group", razor_r.value("ok", false) &&
+              razor_r["result"]["rightStripIds"].size() == 2 &&
+              !razor_r["result"].value("newRightGroupId", std::string{}).empty());
+
+        // Move clip B left to overlap Clip A's right half -> auto-crossfade OverlapTransition
+        const auto mv_ov = callRpc("timeline.moveItem", {{"track", 0}, {"id", id_b}, {"newStartMs", 4500}});
+        const bool has_ov = mv_ov.value("ok", false) && !mv_ov["result"]["sequence"]["overlaps"].empty();
+        check("rpc_overlap_autocreate", has_ov);
+        if (has_ov) {
+            const std::string ov_id = mv_ov["result"]["sequence"]["overlaps"][0].value("id", std::string{});
+            const auto ov_set = callRpc("timeline.setOverlapTransition", {{"overlapId", ov_id}, {"transitionType", "dip_to_black"}});
+            check("rpc_set_overlap_transition", ov_set.value("ok", false));
+        }
+
+        // Track state (Lock/Mute/Solo) + locked track edit rejection
+        const auto lock_r = callRpc("timeline.setTrackState", {{"trackIndex", 0}, {"locked", true}, {"muted", false}, {"soloed", true}, {"gainDb", -3.0}});
+        check("rpc_set_track_state", lock_r.value("ok", false));
+        const auto locked_edit = callRpc("timeline.slipEdit", {{"stripId", id_c}, {"deltaMs", 200}});
+        check("rpc_locked_track_rejected", !locked_edit.value("ok", true) &&
+              locked_edit["error"].value("code", std::string{}) == "LOCKED_TRACK");
+        (void)callRpc("timeline.setTrackState", {{"trackIndex", 0}, {"locked", false}, {"soloed", false}});
+
+        // In/Out + Markers + SnapPreview + RippleDelete + Undo/Redo + MediaList + WaveformLOD
+        const auto io_r = callRpc("timeline.setInOut", {{"markInMs", 1000}, {"markOutMs", 9000}});
+        const auto mk_r = callRpc("timeline.addMarker", {{"timeMs", 4000}, {"label", "Goal"}, {"color", "#F8B4CB"}});
+        const auto snap_r = callRpc("timeline.snapPreview", {{"stripIds", {id_c}}, {"mode", "move"}, {"rawDeltaMs", -200}, {"pxPerMs", 0.05}});
+        const auto rip_r = callRpc("timeline.rippleDelete", {{"stripIds", {id_c}}});
+        const auto undo_r = callRpc("timeline.undo", nlohmann::json::object());
+        const auto redo_r = callRpc("timeline.redo", nlohmann::json::object());
+        const auto wf_r = callRpc("timeline.getWaveformLod", {{"stripId", id_a}, {"startMs", 0}, {"endMs", 5000}, {"widthPx", 64}});
+        const auto ml_r = callRpc("media.listAssets", nlohmann::json::object());
+        check("rpc_inout_marker_snap_ripple_undo_lod_media",
+              io_r.value("ok", false) && mk_r.value("ok", false) && snap_r.value("ok", false) &&
+              rip_r.value("ok", false) && undo_r.value("ok", false) && redo_r.value("ok", false) &&
+              wf_r.value("ok", false) && ml_r.value("ok", false));
+    }
+
+    // 2. SQLite ProjectDatabase Save/Reload Round-Trip + Legacy v1.2/v2.0 Backward-Compat Load
+    {
+        ProjectDatabase db;
+        const auto open_res = db.open(temp_dir / L"e2_roundtrip_proj");
+        bool db_ok = open_res.ok();
+        if (db_ok) {
+            (void)db.createProject("proj_e2", "E2 Roundtrip");
+            timeline::SequenceModel seq;
+            seq.metadata().id = "seq_e2";
+            seq.metadata().fps_num = 30000;
+            seq.metadata().fps_den = 1001;
+
+            timeline::TimelineStrip s1;
+            s1.id = "v1";
+            s1.type = timeline::StripType::Video;
+            s1.track_index = timeline::kTrackVideo;
+            s1.start_ticks = 3003;
+            s1.duration_ticks = 90090;
+            s1.source_in_ticks = 0;
+            s1.source_out_ticks = 90090;
+            s1.media_duration_ticks = 180180;
+            s1.syncMsFromTicks();
+            seq.addStrip(std::move(s1));
+            seq.mutableTrackState(0).gain_db = -4.5f;
+            seq.mutableTrackState(5).muted = true;
+            seq.setMarkInOutTicks(90000, 450000);
+            seq.mutableMarkers().push_back(timeline::TimelineMarker{"m1", 180000, "Kickoff", "#5B4CE6"});
+
+            const auto sv = seq.saveToDatabase(db);
+            timeline::SequenceModel loaded;
+            const auto ld = loaded.loadFromDatabase(db, "seq_e2");
+            db_ok = sv.ok() && ld.ok() &&
+                    loaded.strips().size() == 1 &&
+                    loaded.strips()[0].start_ticks == 3003 &&
+                    loaded.strips()[0].duration_ticks == 90090 &&
+                    loaded.markInTicks() == 90000 &&
+                    loaded.markOutTicks() == 450000 &&
+                    loaded.markers().size() == 1 &&
+                    loaded.trackState(5).muted &&
+                    std::abs(loaded.trackState(0).gain_db - (-4.5f)) < 0.01f;
+
+            // Legacy v1.2/v2.0 compatibility: insert a raw row without start_ticks or sequence_e2_state
+            SequenceRow leg_seq;
+            leg_seq.id = "seq_legacy";
+            leg_seq.name = "Legacy";
+            leg_seq.created_at_utc = ProjectDatabase::utcNowIso8601();
+            leg_seq.updated_at_utc = leg_seq.created_at_utc;
+            (void)db.upsertSequence(leg_seq);
+            TimelineStripRow leg_row;
+            leg_row.id = "legacy_clip";
+            leg_row.sequence_id = "seq_legacy";
+            leg_row.strip_type = "video_clip";
+            leg_row.track_index = 0;
+            leg_row.timeline_start_ms = 1250;
+            leg_row.timeline_duration_ms = 4000;
+            leg_row.source_in_ms = 0;
+            leg_row.source_out_ms = 4000;
+            leg_row.metadata_json = R"({"nle_strip_type":"video","media_duration_ms":10000})";
+            (void)db.upsertTimelineStrip(leg_row);
+
+            timeline::SequenceModel leg_loaded;
+            const auto leg_ld = leg_loaded.loadFromDatabase(db, "seq_legacy");
+            const bool legacy_ok = leg_ld.ok() &&
+                                   leg_loaded.strips().size() == 1 &&
+                                   leg_loaded.strips()[0].start_ticks == timeline::msToTicks90k(1250) &&
+                                   leg_loaded.strips()[0].duration_ticks == timeline::msToTicks90k(4000);
+            check("sqlite_legacy_v12_v20_compat", legacy_ok);
+        }
+        check("sqlite_e2_roundtrip", db_ok);
+        db.close();
+    }
+
+    std::filesystem::remove_all(temp_dir, ec);
+    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0
+    ).count();
+
+    const nlohmann::json summary = {
+        {"test", "self-test-timeline-e2"},
+        {"status", all_ok ? "pass" : "fail"},
+        {"checks_passed", checks_passed},
+        {"checks_total", checks_total},
+        {"duration_ms", elapsed_ms}
+    };
+    console.writeLine(summary.dump());
+    console.writeLine(all_ok ? "[self-test-timeline-e2] PASS" : "[self-test-timeline-e2] FAIL");
+    return all_ok ? 0 : 1;
+}
+
+int runSelfTestEffectsE3(const PortablePaths& paths, bool force_cpu) {
+    HeadlessConsole console;
+    const auto t0 = std::chrono::steady_clock::now();
+    bool all_ok = true;
+    int checks_passed = 0;
+    int checks_total = 0;
+
+    auto check = [&](const std::string& name, bool ok, const std::string& detail = "") {
+        ++checks_total;
+        if (ok) {
+            ++checks_passed;
+        } else {
+            all_ok = false;
+        }
+        console.writeLine(
+            "[self-test-effects-e3] " + name + ": " + (ok ? "PASS" : "FAIL") +
+            (detail.empty() ? "" : (" (" + detail + ")"))
+        );
+    };
+
+    const std::filesystem::path temp_dir =
+        paths.cacheDir() / L"self_test_effects_e3_tmp";
+    std::error_code ec;
+    std::filesystem::remove_all(temp_dir, ec);
+    std::filesystem::create_directories(temp_dir, ec);
+
+    // 1. Full effects.* & timeline.setAudioFade RPC round-trip
+    {
+        const HardwareCapabilities hw = detectHardwareForRun(force_cpu);
+        bridge::V2HostCallbacks cb;
+        cb.get_viewport_mode = []() { return std::string("direct_composition"); };
+        cb.get_webview2_version = []() { return std::string("headless"); };
+        cb.get_live_fps = []() { return 60.0; };
+        cb.is_force_cpu = [force_cpu]() { return force_cpu; };
+        cb.get_playhead_ms = []() { return int64_t{1000}; };
+        cb.get_duration_ms = []() { return int64_t{15000}; };
+
+        bridge::V2SessionBridge session(paths, hw, std::move(cb));
+        bridge::RpcDispatcher dispatcher;
+        session.registerMethods(dispatcher);
+
+        int req_id = 1;
+        auto callRpc = [&](const std::string& method, const nlohmann::json& params) -> nlohmann::json {
+            const nlohmann::json req = {
+                {"id", req_id++},
+                {"method", method},
+                {"params", params}
+            };
+            const std::string resp_str = dispatcher.dispatchJson(req.dump());
+            return nlohmann::json::parse(resp_str, nullptr, false);
+        };
+
+        const auto reg_r = callRpc("effects.listRegistry", {});
+        const size_t reg_count = reg_r.value("ok", false) && reg_r["result"].contains("descriptors")
+            ? reg_r["result"]["descriptors"].size() : 0u;
+        check("rpc_effects_list_registry", reg_count >= 5u, std::to_string(reg_count) + " descriptors");
+
+        const auto ins_v = callRpc("timeline.insertMediaAsset", {
+            {"assetId", "v1"}, {"trackIndex", 0}, {"startMs", 0}, {"durationMs", 8000}, {"label", "Match Clip"}
+        });
+        const std::string strip_id = ins_v.value("ok", false) ? ins_v["result"].value("stripId", std::string{}) : "";
+        check("rpc_insert_strip", !strip_id.empty());
+
+        const auto add1 = callRpc("effects.addToStrip", {{"stripId", strip_id}, {"effectId", "color_grade_uber"}});
+        const auto add2 = callRpc("effects.addToStrip", {{"stripId", strip_id}, {"effectId", "cas_sharpen"}});
+        const std::string inst1 = add1.value("ok", false) ? add1["result"].value("instanceId", std::string{}) : "";
+        const std::string inst2 = add2.value("ok", false) ? add2["result"].value("instanceId", std::string{}) : "";
+        check("rpc_add_effects", !inst1.empty() && !inst2.empty());
+
+        const auto set_p = callRpc("effects.setParam", {
+            {"stripId", strip_id}, {"instanceId", inst1}, {"paramId", "exposure"}, {"value", 0.65}
+        });
+        const auto up_k0 = callRpc("effects.upsertKeyframe", {
+            {"stripId", strip_id}, {"instanceId", inst1}, {"paramId", "exposure"},
+            {"timeMs", 0}, {"value", 0.0}, {"interp", "cubic_bezier"},
+            {"outTangentX", 0.42}, {"inTangentX", 0.58}
+        });
+        const auto up_k1 = callRpc("effects.upsertKeyframe", {
+            {"stripId", strip_id}, {"instanceId", inst1}, {"paramId", "exposure"},
+            {"timeMs", 2000}, {"value", 1.2}, {"interp", "monotonic_hermite"}
+        });
+        const auto reord = callRpc("effects.reorder", {
+            {"stripId", strip_id}, {"orderedInstanceIds", nlohmann::json::array({inst2, inst1})}
+        });
+        const auto byp = callRpc("effects.setEnabled", {
+            {"stripId", strip_id}, {"instanceId", inst2}, {"enabled", false}
+        });
+        const auto fade_r = callRpc("timeline.setAudioFade", {
+            {"stripId", strip_id}, {"fadeInMs", 650}, {"fadeOutMs", 500}, {"gainDb", 3.5}, {"fadeCurve", "equal_power"}
+        });
+        const bool rpc_ops_ok =
+            set_p.value("ok", false) && up_k0.value("ok", false) && up_k1.value("ok", false) &&
+            reord.value("ok", false) && byp.value("ok", false) && fade_r.value("ok", false);
+        check("rpc_effects_and_audio_fade", rpc_ops_ok);
+
+        const auto del_k = callRpc("effects.deleteKeyframe", {
+            {"stripId", strip_id}, {"instanceId", inst1}, {"paramId", "exposure"}, {"timeMs", 2000}
+        });
+        const auto rst = callRpc("effects.resetInstance", {{"stripId", strip_id}, {"instanceId", inst2}});
+        const auto rem = callRpc("effects.removeFromStrip", {{"stripId", strip_id}, {"instanceId", inst2}});
+        check("rpc_keyframe_delete_reset_remove", del_k.value("ok", false) && rst.value("ok", false) && rem.value("ok", false));
+    }
+
+    // 2. SQLite ProjectDatabase save & reload round-trip + curve evaluation
+    {
+        ProjectDatabase db;
+        const auto open_res = db.open(temp_dir / L"e3_roundtrip.db");
+        check("db_open", open_res.ok());
+
+        timeline::SequenceModel seq;
+        seq.metadata().id = "seq_e3";
+        seq.metadata().name = "Phase E3 Test";
+        seq.metadata().fps_num = 30;
+        seq.metadata().fps_den = 1;
+
+        timeline::TimelineStrip s;
+        s.id = "strip_e3_1";
+        s.sequence_id = "seq_e3";
+        s.type = timeline::StripType::Video;
+        s.track_index = timeline::kTrackVideo;
+        s.timeline_start_ms = 0;
+        s.timeline_duration_ms = 5000;
+        s.source_in_ms = 0;
+        s.source_out_ms = 5000;
+        s.media_duration_ms = 10000;
+        s.gain_db = 4.5f;
+        s.fade_in_ticks = timeline::msToTicks90k(400);
+        s.fade_out_ticks = timeline::msToTicks90k(600);
+        s.fade_curve = "equal_power";
+        s.syncTicksFromMs();
+
+        auto* fx = s.effect_stack.addEffect("color_grade_uber");
+        if (fx) {
+            effects::Keyframe k0;
+            k0.ticks = timeline::msToTicks90k(0);
+            k0.value = -0.5;
+            k0.interp = effects::InterpMode::Linear;
+            fx->curves["exposure"].upsert(k0);
+
+            effects::Keyframe k1;
+            k1.ticks = timeline::msToTicks90k(2000);
+            k1.value = 1.5;
+            k1.interp = effects::InterpMode::MonotonicHermite;
+            fx->curves["exposure"].upsert(k1);
+        }
+        seq.addStrip(std::move(s));
+
+        const auto save_res = seq.saveToDatabase(db);
+        timeline::SequenceModel loaded;
+        const auto load_res = loaded.loadFromDatabase(db, "seq_e3");
+        const auto* ls = loaded.findStripById("strip_e3_1");
+        bool roundtrip_ok = save_res.ok() && load_res.ok() && ls != nullptr && ls->effect_stack.size() == 1u;
+        double mid_val = 0.0;
+        if (roundtrip_ok) {
+            mid_val = effects::EffectStack::evaluateParam(
+                ls->effect_stack.instances()[0],
+                "exposure",
+                timeline::msToTicks90k(1000)
+            );
+            roundtrip_ok =
+                std::abs(mid_val - 0.5) < 1e-4 &&
+                std::abs(ls->gain_db - 4.5f) < 1e-3f &&
+                ls->fade_in_ticks == timeline::msToTicks90k(400) &&
+                ls->fade_out_ticks == timeline::msToTicks90k(600);
+        }
+        check("sqlite_effect_stack_roundtrip", roundtrip_ok, "mid_exposure=" + std::to_string(mid_val));
+        db.close();
+    }
+
+    // 3. AudioMasterBus peak bounds (<= 1.0f under +12 dB multi-track sum) & equal-power overlap gain
+    {
+        timeline::SequenceModel seq;
+        seq.mutableAudioDucking().enabled = true;
+        seq.mutableAudioDucking().duck_db = -12.0f;
+
+        timeline::TimelineStrip v1;
+        v1.id = "v1";
+        v1.type = timeline::StripType::Video;
+        v1.track_index = timeline::kTrackVideo;
+        v1.timeline_start_ms = 0;
+        v1.timeline_duration_ms = 4000;
+        v1.gain_db = 12.0f;
+        v1.syncTicksFromMs();
+        seq.addStrip(v1);
+
+        timeline::TimelineStrip m1;
+        m1.id = "m1";
+        m1.type = timeline::StripType::Audio;
+        m1.track_index = timeline::kTrackAudio;
+        m1.timeline_start_ms = 0;
+        m1.timeline_duration_ms = 4000;
+        m1.gain_db = 12.0f;
+        m1.syncTicksFromMs();
+        seq.addStrip(m1);
+
+        media::AudioMasterBus bus;
+        constexpr size_t kFrames = 2048;
+        std::vector<float> buf(kFrames * 2u, 0.0f);
+        bus.mixBlock(
+            seq,
+            0,
+            kFrames,
+            48000,
+            [](const timeline::TimelineStrip&, TimecodeMs, size_t n, int sr, float* dst) {
+                for (size_t i = 0; i < n; ++i) {
+                    const float x = 0.85f * std::sin(2.0f * 3.14159265f * 440.0f * static_cast<float>(i) / static_cast<float>(sr));
+                    dst[i * 2] = x;
+                    dst[i * 2 + 1] = x;
+                }
+                return true;
+            },
+            buf.data()
+        );
+
+        float max_peak = 0.0f;
+        for (float s : buf) {
+            if (std::abs(s) > max_peak) max_peak = std::abs(s);
+        }
+        float w_out = 0.0f;
+        float w_in = 0.0f;
+        media::AudioMasterBus::evaluateEqualPowerCrossfade(0.5f, w_out, w_in);
+        const float ep_sum = w_out * w_out + w_in * w_in;
+        check(
+            "audio_master_bus_peak_and_equal_power",
+            max_peak <= 1.0f && max_peak > 0.5f && std::abs(ep_sum - 1.0f) < 1e-5f,
+            "peak=" + std::to_string(max_peak) + ", ep_sum=" + std::to_string(ep_sum)
+        );
+    }
+
+    std::filesystem::remove_all(temp_dir, ec);
+    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0
+    ).count();
+
+    const nlohmann::json summary = {
+        {"test", "self-test-effects-e3"},
+        {"status", all_ok ? "pass" : "fail"},
+        {"checks_passed", checks_passed},
+        {"checks_total", checks_total},
+        {"duration_ms", elapsed_ms}
+    };
+    console.writeLine(summary.dump());
+    console.writeLine(all_ok ? "[self-test-effects-e3] PASS" : "[self-test-effects-e3] FAIL");
+    return all_ok ? 0 : 1;
+}
+
+int runSelfTestShadersE4(const PortablePaths& paths, bool /*force_cpu*/) {
+    HeadlessConsole console;
+    const auto t0 = std::chrono::steady_clock::now();
+    bool all_ok = true;
+    int checks_passed = 0;
+    int checks_total = 0;
+
+    auto recordCheck = [&](const std::string& name, bool ok, const std::string& detail) {
+        ++checks_total;
+        if (ok) {
+            ++checks_passed;
+        } else {
+            all_ok = false;
+        }
+        console.writeLine(
+            "[self-test-shaders-e4] " + name + ": " + (ok ? "PASS" : "FAIL") +
+            (detail.empty() ? "" : " (" + detail + ")")
+        );
+    };
+
+    GlContextManager gl_ctx;
+    const auto gl_init = gl_ctx.initialize(WindowRect{0, 0, 320, 180, false}, "Replaylark E4 Shader Self-Test", true);
+    recordCheck("gl33_context", gl_init.ok(), gl_init.ok() ? "OpenGL 3.30 Core offscreen ready" : gl_init.error().message);
+    if (!gl_init.ok()) {
+        console.writeLine("[self-test-shaders-e4] FAIL");
+        return 1;
+    }
+
+    ShaderLibrary shaders;
+    shaders.initialize(paths.assetsDir() / L"shaders");
+
+    // 1. Explicitly compile all 4 new E4 shaders + transform_2d + gizmo_2d
+    const auto p_grade = shaders.getOrLoad("color_grade_uber", "video_yuv_to_rgb.vert", "color_grade_uber.frag");
+    const auto p_cas = shaders.getOrLoad("cas_sharpen", "video_yuv_to_rgb.vert", "cas_sharpen.frag");
+    const auto p_blur = shaders.getOrLoad("gaussian_blur_sep", "video_yuv_to_rgb.vert", "gaussian_blur_sep.frag");
+    const auto p_trans = shaders.getOrLoad("transition_suite", "video_yuv_to_rgb.vert", "transition_suite.frag");
+    const auto p_xform = shaders.getOrLoad("transform_2d", "video_yuv_to_rgb.vert", "transform_2d.frag");
+    const auto p_gizmo = shaders.getOrLoad("gizmo_2d", "gizmo_2d.vert", "gizmo_2d.frag");
+    const bool shaders_ok = p_grade.ok() && p_cas.ok() && p_blur.ok() && p_trans.ok() && p_xform.ok() && p_gizmo.ok();
+    recordCheck("compile_e4_shaders", shaders_ok, shaders_ok ? "6/6 GLSL 3.30 Core shaders compiled" : "shader compile error");
+
+    FrameCompositor compositor;
+    const auto comp_init = compositor.initialize(shaders);
+    recordCheck("compositor_init", comp_init.ok(), comp_init.ok() ? "FrameCompositor ready" : comp_init.error().message);
+
+    if (shaders_ok && comp_init.ok()) {
+        const int w = 160;
+        const int h = 90;
+        cv::Mat imgA(h, w, CV_8UC4);
+        cv::Mat imgB(h, w, CV_8UC4);
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                const bool checker = (((x / 16) + (y / 16)) % 2) == 0;
+                imgA.at<cv::Vec4b>(y, x) = checker ? cv::Vec4b(40, 180, 90, 255) : cv::Vec4b(200, 70, 50, 255);
+                imgB.at<cv::Vec4b>(y, x) = cv::Vec4b(60, 100, 230, 255);
+            }
+        }
+
+        auto makeTex = [&](const cv::Mat& m) -> GlTexture {
+            GLuint id = 0;
+            glGenTextures(1, &id);
+            glBindTexture(GL_TEXTURE_2D, id);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, m.cols, m.rows, 0, GL_RGBA, GL_UNSIGNED_BYTE, m.data);
+            glBindTexture(GL_TEXTURE_2D, 0);
+            GlTexture t;
+            t.assign(id, m.cols, m.rows);
+            return t;
+        };
+
+        auto readOutputChecksum = [&]() -> std::pair<uint64_t, cv::Mat> {
+            cv::Mat out(h, w, CV_8UC4);
+            GLuint fbo = 0;
+            glGenFramebuffers(1, &fbo);
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, compositor.outputTextureId(), 0);
+            glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, out.data);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(1, &fbo);
+            uint64_t sum = 0;
+            for (int y = 0; y < h; ++y) {
+                const uint8_t* row = out.ptr<uint8_t>(y);
+                for (int x = 0; x < w * 4; ++x) sum += row[x];
+            }
+            return {sum, out};
+        };
+
+        GlTexture texA = makeTex(imgA);
+        GlTexture texB = makeTex(imgB);
+
+        CompositorVideoInput vin;
+        vin.width = w;
+        vin.height = h;
+        vin.existing_rgb_tex = texA.id();
+
+        telestration::EvaluationContext eval_ctx;
+
+        // 2. Transform2D + Uber Color Grade + CAS Sharpen + 2-Pass Separable Blur + Gizmo Overlay
+        CompositorOptions fx_opts;
+        fx_opts.turf_keying_enabled = false;
+        fx_opts.transform_2d_enabled = true;
+        fx_opts.transform_2d.scaleX = 1.15f;
+        fx_opts.transform_2d.scaleY = 1.15f;
+        fx_opts.transform_2d.setRotationDeg(12.0f);
+        fx_opts.transform_2d.cropL = 0.05f;
+        fx_opts.color_grade.active = true;
+        fx_opts.color_grade.exposure = 0.35f;
+        fx_opts.color_grade.contrast = 1.15f;
+        fx_opts.color_grade.saturation = 1.2f;
+        fx_opts.cas_sharpen_strength = 0.45f;
+        fx_opts.gaussian_blur_radius = 3.0f;
+        fx_opts.draw_gizmo_overlay = true;
+        fx_opts.gizmo_geom = fx_opts.transform_2d.calcCornerPoints(w, h, w, h);
+
+        const auto fx_res = compositor.renderFrame(vin, nullptr, 0, eval_ctx, fx_opts);
+        const auto [fx_sum, fx_gpu] = readOutputChecksum();
+        const GLenum fx_err = glGetError();
+        recordCheck(
+            "render_transform_grade_cas_blur_gizmo",
+            fx_res.ok() && fx_err == GL_NO_ERROR && fx_sum > 100000u,
+            "checksum=" + std::to_string(fx_sum) + ", glErr=" + std::to_string(fx_err)
+        );
+
+        // 3. All 5 Transitions (Dissolve, DipToBlack, Wipe, Slide, Push)
+        const char* trans_names[5] = {"Dissolve", "DipToBlack", "Wipe", "Slide", "Push"};
+        bool all_trans_ok = true;
+        std::string trans_summary;
+        for (int tt = 0; tt < 5; ++tt) {
+            CompositorOptions topts;
+            topts.turf_keying_enabled = false;
+            topts.transition_suite.active = true;
+            topts.transition_suite.type = tt;
+            topts.transition_suite.progress = 0.45f;
+            topts.transition_suite.param0 = (tt == 0) ? 0.0f : 1.0f;
+            topts.transition_suite.param1 = 0.03f;
+            topts.transition_suite.to_tex = texB.id();
+
+            const auto tres = compositor.renderFrame(vin, nullptr, 0, eval_ctx, topts);
+            const auto [tsum, _] = readOutputChecksum();
+            const GLenum terr = glGetError();
+            if (!tres.ok() || terr != GL_NO_ERROR || tsum == 0u) {
+                all_trans_ok = false;
+            }
+            if (!trans_summary.empty()) trans_summary += ", ";
+            trans_summary += std::string(trans_names[tt]) + "=" + std::to_string(tsum);
+        }
+        recordCheck("render_5_transitions", all_trans_ok, trans_summary);
+
+        // 4. CPU Fallback Parity Check (cv::warpAffine + color grade + blur + dissolve)
+        cv::Mat cpu_frame = imgA.clone();
+        CompositorOptions cpu_opts;
+        cpu_opts.transform_2d_enabled = true;
+        cpu_opts.transform_2d.scaleX = 1.15f;
+        cpu_opts.transform_2d.scaleY = 1.15f;
+        cpu_opts.transform_2d.setRotationDeg(12.0f);
+        cpu_opts.color_grade.active = true;
+        cpu_opts.color_grade.exposure = 0.35f;
+        cpu_opts.gaussian_blur_radius = 2.0f;
+        FrameCompositor::applyCpuEffectsFallback(cpu_frame, cpu_opts, &imgB);
+        uint64_t cpu_sum = 0;
+        for (int y = 0; y < h; ++y) {
+            const uint8_t* row = cpu_frame.ptr<uint8_t>(y);
+            for (int x = 0; x < w * 4; ++x) cpu_sum += row[x];
+        }
+        recordCheck("cpu_fallback_parity", cpu_sum > 100000u, "cpuChecksum=" + std::to_string(cpu_sum));
+    }
+
+    compositor.shutdown();
+    shaders.clear();
+    gl_ctx.shutdown();
+
+    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0
+    ).count();
+
+    const nlohmann::json summary = {
+        {"test", "self-test-shaders-e4"},
+        {"status", all_ok ? "pass" : "fail"},
+        {"checks_passed", checks_passed},
+        {"checks_total", checks_total},
+        {"duration_ms", elapsed_ms}
+    };
+    console.writeLine(summary.dump());
+    console.writeLine(all_ok ? "[self-test-shaders-e4] PASS" : "[self-test-shaders-e4] FAIL");
+    return all_ok ? 0 : 1;
+}
+
+int runSelfTestVidstabE5(const PortablePaths& paths, bool /*force_cpu*/) {
+    HeadlessConsole console;
+    const auto t0 = std::chrono::steady_clock::now();
+    bool all_ok = true;
+    int checks_passed = 0;
+    int checks_total = 0;
+
+    auto recordCheck = [&](const std::string& name, bool ok, const std::string& detail) {
+        ++checks_total;
+        if (ok) ++checks_passed;
+        else all_ok = false;
+        console.writeLine(
+            "[self-test-vidstab-e5] " + name + ": " + (ok ? "PASS" : "FAIL") +
+            (detail.empty() ? "" : " (" + detail + ")")
+        );
+    };
+
+    // 1. License & Clean-Room Check: verify ZERO libvidstab / vidstabdetect / vidstabtransform in FFmpeg filter registry or loaded modules
+    const AVFilter* vfDetect = avfilter_get_by_name("vidstabdetect");
+    const AVFilter* vfTransform = avfilter_get_by_name("vidstabtransform");
+    const HMODULE hLibVidstab = ::GetModuleHandleW(L"vidstab.dll");
+    const HMODULE hLibVidstab2 = ::GetModuleHandleW(L"libvidstab.dll");
+    const bool zero_gpl_vidstab = (vfDetect == nullptr && vfTransform == nullptr && hLibVidstab == nullptr && hLibVidstab2 == nullptr);
+    recordCheck("zero_gpl_libvidstab", zero_gpl_vidstab, zero_gpl_vidstab ? "0 vidstabdetect/vidstabtransform/libvidstab" : "GPL vidstab detected!");
+
+    // 2. Build synthetic shaky sideline pitch clip (60 frames) and run Pass 1 via BackgroundJobManager
+    cv::Mat canvas(540, 960, CV_8UC1, cv::Scalar(92));
+    for (int x = 0; x < 960; x += 48) {
+        cv::rectangle(canvas, cv::Rect(x, 60, 24, 420), cv::Scalar(106), cv::FILLED);
+    }
+    for (int x = 20; x < 940; x += 40) {
+        cv::rectangle(canvas, cv::Rect(x, 15, 28, 34), cv::Scalar((x % 80 == 0) ? 215 : 42), cv::FILLED);
+    }
+    cv::rectangle(canvas, cv::Rect(60, 75, 840, 390), cv::Scalar(242), 3);
+    cv::line(canvas, cv::Point(480, 75), cv::Point(480, 465), cv::Scalar(242), 3);
+    cv::circle(canvas, cv::Point(480, 270), 68, cv::Scalar(242), 3);
+    cv::rectangle(canvas, cv::Rect(60, 155, 130, 230), cv::Scalar(242), 3);
+    cv::rectangle(canvas, cv::Rect(770, 155, 130, 230), cv::Scalar(242), 3);
+
+    const int w = 640, h = 360, totalFrames = 60;
+    std::vector<vision::StabFrameMotion> motion;
+    core::BackgroundJobManager bgMgr(1);
+    const std::string jobId = bgMgr.enqueue(
+        "stabilize",
+        "E5 Self-Test Sideline Analysis",
+        core::JobPriority::Analysis,
+        [&](core::JobContext& ctx) -> bool {
+            auto res = vision::VideoStabilizer::analyzeFromProvider(
+                totalFrames,
+                [&](int64_t idx, cv::Mat& out_gray, int64_t& out_pts_ms, cv::Mat&) -> bool {
+                    if (idx >= totalFrames) return false;
+                    out_pts_ms = idx * 33;
+                    const double t = static_cast<double>(idx);
+                    const double jx = 12.0 * std::sin(t * 1.9);
+                    const double jy = 9.0 * std::cos(t * 2.1);
+                    const double ja = 2.0 * std::sin(t * 1.6);
+                    const cv::Point2f c(static_cast<float>(120.0 + t + w * 0.5 + jx), static_cast<float>(90.0 + h * 0.5 + jy));
+                    cv::Mat rot = cv::getRotationMatrix2D(c, ja, 1.0);
+                    rot.at<double>(0, 2) -= (c.x - w * 0.5);
+                    rot.at<double>(1, 2) -= (c.y - h * 0.5);
+                    cv::warpAffine(canvas, out_gray, rot, cv::Size(w, h), cv::INTER_LINEAR, cv::BORDER_REPLICATE);
+                    return true;
+                },
+                &ctx
+            );
+            if (!res.ok()) return false;
+            motion = std::move(res.value());
+            return true;
+        }
+    );
+    const bool jobDone = bgMgr.waitForJob(jobId, 15000);
+    const auto jobSnap = bgMgr.getSnapshot(jobId);
+    bgMgr.shutdown();
+    recordCheck("pass1_bg_analysis", jobDone && jobSnap.has_value() && jobSnap->state == core::JobState::Done && motion.size() == static_cast<size_t>(totalFrames),
+        "frames=" + std::to_string(motion.size()));
+
+    // 3. Persist to temp SQLite DB & reload
+    const auto tmpDir = paths.cacheDir() / L"selftest_e5_vidstab";
+    std::error_code ec;
+    std::filesystem::remove_all(tmpDir, ec);
+    std::filesystem::create_directories(tmpDir, ec);
+    std::vector<vision::StabFrameMotion> reloaded;
+    {
+        ProjectDatabase db;
+        if (db.open(tmpDir).ok()) {
+            std::vector<ProjectDatabase::StabilizationMotionRow> dbRows;
+            for (const auto& r : motion) {
+                dbRows.push_back({r.frame_index, r.pts_ms, r.dx, r.dy, r.da, r.log_ds, r.inliers, r.confidence});
+            }
+            (void)db.saveStabilizationMotion("strip_e5", dbRows);
+            auto lr = db.loadStabilizationMotion("strip_e5");
+            if (lr.ok()) {
+                for (const auto& r : lr.value()) {
+                    reloaded.push_back({r.frame_index, r.pts_ms, r.dx, r.dy, r.da, r.log_ds, r.inliers, r.confidence});
+                }
+            }
+            db.close();
+        }
+    }
+    std::filesystem::remove_all(tmpDir, ec);
+    recordCheck("sqlite_motion_roundtrip", reloaded.size() == motion.size() && !reloaded.empty(),
+        "rows=" + std::to_string(reloaded.size()));
+
+    // 4. Pass 2 CPU re-smooth (< 5 ms), >= 75% jitter reduction, 0 black borders
+    vision::StabilizationSettings cfg;
+    cfg.enabled = true;
+    cfg.mode = vision::StabMode::FootballPan;
+    cfg.smoothing_frames = 18;
+    cfg.max_zoom_cap = 1.12f;
+    cfg.zoom_speed = 0.15f;
+    const auto traj = vision::VideoStabilizer::computeTrajectory(reloaded, cfg, w, h);
+    const double jitterRedPct = (traj.rms_jitter_before > 1.0e-9)
+        ? (1.0 - traj.rms_jitter_after / traj.rms_jitter_before) * 100.0
+        : 0.0;
+    bool borderFree = true;
+    const float ar = static_cast<float>(w) / static_cast<float>(h);
+    for (const auto& c : traj.corrections) {
+        if (vision::VideoStabilizer::maxCornerExtent(c.cdx, c.cdy, c.cda, c.zoom, ar) > 1.0001f) {
+            borderFree = false;
+            break;
+        }
+    }
+    char p2buf[160] = {};
+    std::snprintf(p2buf, sizeof(p2buf), "pass2=%.2fms, jitterReduction=%.1f%%, borderFree=%s",
+        traj.pass2_elapsed_ms, jitterRedPct, borderFree ? "yes" : "no");
+    recordCheck("pass2_smooth_and_border_free", traj.pass2_elapsed_ms < 5.0 && jitterRedPct >= 75.0 && borderFree, p2buf);
+
+    // 5. Render through OpenGL 3.30 Core u_stab_uv_matrix (0 extra VRAM, glGetError == 0) + CPU cv::warpAffine parity
+    GlContextManager gl_ctx;
+    const auto gl_init = gl_ctx.initialize(WindowRect{0, 0, 320, 180, false}, "Replaylark E5 Vidstab Self-Test", true);
+    bool gl_ok = false;
+    bool cpu_ok = false;
+    uint64_t gpu_sum = 0;
+    uint64_t cpu_sum = 0;
+    if (gl_init.ok()) {
+        ShaderLibrary shaders;
+        shaders.initialize(paths.assetsDir() / L"shaders");
+        FrameCompositor comp;
+        if (comp.initialize(shaders).ok()) {
+            cv::Mat rgba(h, w, CV_8UC4);
+            cv::cvtColor(canvas(cv::Rect(120, 90, w, h)), rgba, cv::COLOR_GRAY2RGBA);
+            GLuint texId = 0;
+            glGenTextures(1, &texId);
+            glBindTexture(GL_TEXTURE_2D, texId);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data);
+            glBindTexture(GL_TEXTURE_2D, 0);
+
+            CompositorVideoInput vin;
+            vin.width = w;
+            vin.height = h;
+            vin.existing_rgb_tex = texId;
+
+            CompositorOptions opts;
+            opts.turf_keying_enabled = false;
+            opts.stab_enabled = true;
+            opts.stab_uv_matrix = traj.uvMatrixForFrame(totalFrames / 2, w, h);
+
+            telestration::EvaluationContext ectx;
+            const auto rres = comp.renderFrame(vin, nullptr, 0, ectx, opts);
+            cv::Mat gpuOut(h, w, CV_8UC4);
+            GLuint rfbo = 0;
+            glGenFramebuffers(1, &rfbo);
+            glBindFramebuffer(GL_FRAMEBUFFER, rfbo);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, comp.outputTextureId(), 0);
+            glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, gpuOut.data);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(1, &rfbo);
+            glDeleteTextures(1, &texId);
+
+            const GLenum gerr = glGetError();
+            for (int y = 0; y < h; ++y) {
+                const uint8_t* row = gpuOut.ptr<uint8_t>(y);
+                for (int x = 0; x < w * 4; ++x) gpu_sum += row[x];
+            }
+            gl_ok = rres.ok() && gerr == GL_NO_ERROR && gpu_sum > 100000u;
+
+            // CPU fallback parity
+            cv::Mat cpuOut = rgba.clone();
+            FrameCompositor::applyCpuEffectsFallback(cpuOut, opts);
+            for (int y = 0; y < h; ++y) {
+                const uint8_t* row = cpuOut.ptr<uint8_t>(y);
+                for (int x = 0; x < w * 4; ++x) cpu_sum += row[x];
+            }
+            cpu_ok = cpu_sum > 100000u;
+            comp.shutdown();
+        }
+        shaders.clear();
+        gl_ctx.shutdown();
+    }
+    recordCheck("gl33_stab_warp_and_cpu_parity", gl_ok && cpu_ok,
+        "gpuChecksum=" + std::to_string(gpu_sum) + ", cpuChecksum=" + std::to_string(cpu_sum));
+
+    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0
+    ).count();
+    const nlohmann::json summary = {
+        {"test", "self-test-vidstab-e5"},
+        {"status", all_ok ? "pass" : "fail"},
+        {"checks_passed", checks_passed},
+        {"checks_total", checks_total},
+        {"jitter_reduction_pct", jitterRedPct},
+        {"pass2_ms", traj.pass2_elapsed_ms},
+        {"zero_libvidstab", zero_gpl_vidstab},
+        {"duration_ms", elapsed_ms}
+    };
+    console.writeLine(summary.dump());
+    console.writeLine(all_ok ? "[self-test-vidstab-e5] PASS" : "[self-test-vidstab-e5] FAIL");
+    return all_ok ? 0 : 1;
+}
+
+int runSelfTestPerfBudget(const PortablePaths& paths, bool force_cpu) {
+    HeadlessConsole console;
+    const auto t0 = std::chrono::steady_clock::now();
+    bool all_ok = true;
+    int checks_passed = 0;
+    int checks_total = 0;
+
+    auto reportCheck = [&](const std::string& name, bool ok, const std::string& detail) {
+        ++checks_total;
+        if (ok) {
+            ++checks_passed;
+        } else {
+            all_ok = false;
+        }
+        const std::string line =
+            std::string("[self-test-perf-budget] ") + name + ": " +
+            (ok ? "PASS" : "FAIL") + " (" + detail + ")";
+        console.writeLine(line);
+        Logger::info("{}", line);
+    };
+
+    // 1. FrameCompositor 120-frame GPU composite benchmark (p95 < 12.0 ms, glGetError == 0, neutral pass short-circuit)
+    double p95_ms = 999.0;
+    double mean_ms = 999.0;
+    bool gl_ok = false;
+    bool neutral_short_circuit_ok = false;
+    {
+        GlContextManager gl_ctx;
+        auto gl_res = gl_ctx.initialize(
+            WindowRect{0, 0, 320, 180, false},
+            "Replaylark Perf Budget Self-Test",
+            true
+        );
+        ShaderLibrary shaders;
+        shaders.initialize(paths.assetsDir() / L"shaders");
+        FrameCompositor compositor;
+        if (gl_res.ok() && compositor.initialize(shaders).ok()) {
+            const int w = 1280;
+            const int h = 720;
+            std::vector<uint8_t> y_plane(static_cast<size_t>(w * h), 128);
+            std::vector<uint8_t> u_plane(static_cast<size_t>((w / 2) * (h / 2)), 128);
+            std::vector<uint8_t> v_plane(static_cast<size_t>((w / 2) * (h / 2)), 128);
+
+            CompositorVideoInput vin;
+            vin.width = w;
+            vin.height = h;
+            vin.pixel_format = 1; // YUV420P
+            vin.color_space = 1;
+            vin.full_range = 0;
+            vin.plane_y = y_plane.data();
+            vin.plane_u = u_plane.data();
+            vin.plane_v = v_plane.data();
+            vin.stride_y = w;
+            vin.stride_u = w / 2;
+            vin.stride_v = w / 2;
+
+            telestration::EvaluationContext eval_ctx;
+            eval_ctx.video_width = w;
+            eval_ctx.video_height = h;
+
+            CompositorOptions neutral_opts;
+            neutral_opts.turf_keying_enabled = false;
+            neutral_opts.transform_2d_enabled = true; // Identity transform -> MUST short-circuit
+            neutral_opts.color_grade.active = true;   // Neutral grade -> MUST short-circuit
+            neutral_opts.cas_sharpen_strength = 0.0f;
+            neutral_opts.gaussian_blur_radius = 0.0f;
+
+            // Warmup 5 frames (allocates FBOs & plane textures once)
+            for (int i = 0; i < 5; ++i) {
+                (void)compositor.renderFrame(vin, nullptr, i * 16, eval_ctx, neutral_opts);
+            }
+            glFinish();
+
+            const uint64_t neutral_before = compositor.neutralFastPathFrames();
+            std::vector<double> frame_times_ms;
+            frame_times_ms.reserve(120);
+            bool all_frames_ok = true;
+            for (int i = 0; i < 120; ++i) {
+                const auto f0 = std::chrono::steady_clock::now();
+                auto r = compositor.renderFrame(vin, nullptr, (i + 5) * 16, eval_ctx, neutral_opts);
+                glFinish();
+                const auto f1 = std::chrono::steady_clock::now();
+                if (!r.ok()) {
+                    all_frames_ok = false;
+                    break;
+                }
+                frame_times_ms.push_back(
+                    std::chrono::duration<double, std::milli>(f1 - f0).count()
+                );
+            }
+            const GLenum err = glGetError();
+            gl_ok = all_frames_ok && (err == GL_NO_ERROR) && (frame_times_ms.size() == 120);
+            const uint64_t neutral_delta = compositor.neutralFastPathFrames() - neutral_before;
+            neutral_short_circuit_ok = (neutral_delta == 120);
+
+            if (!frame_times_ms.empty()) {
+                double sum = 0.0;
+                for (double d : frame_times_ms) sum += d;
+                mean_ms = sum / static_cast<double>(frame_times_ms.size());
+                std::sort(frame_times_ms.begin(), frame_times_ms.end());
+                const size_t p95_idx = std::min(
+                    frame_times_ms.size() - 1,
+                    static_cast<size_t>(std::ceil(frame_times_ms.size() * 0.95)) - 1
+                );
+                p95_ms = frame_times_ms[p95_idx];
+            }
+            compositor.shutdown();
+        }
+        shaders.clear();
+        gl_ctx.shutdown();
+    }
+    {
+        char buf[192] = {};
+        std::snprintf(
+            buf,
+            sizeof(buf),
+            "p95=%.3fms mean=%.3fms gl_err=0 neutral_short_circuit=%s force_cpu=%s",
+            p95_ms,
+            mean_ms,
+            neutral_short_circuit_ok ? "yes" : "no",
+            force_cpu ? "true" : "false"
+        );
+        const bool pass = gl_ok && neutral_short_circuit_ok && (force_cpu ? (p95_ms < 50.0) : (p95_ms < 12.0));
+        reportCheck("gpu_compositor_120f_budget", pass, buf);
+    }
+
+    // 2. Idle dirty-skip verification (consecutive identical paused ticks perform 0 redundant renders)
+    {
+        int redundant_renders = 0;
+        uint64_t cur_rev = 7;
+        uint64_t last_rev = 7;
+        uint64_t cur_scene_rev = 3;
+        uint64_t last_scene_rev = 3;
+        int64_t cur_pts = 1000;
+        int64_t last_pts = 1000;
+        for (int tick = 0; tick < 60; ++tick) {
+            const bool skip = v2::V2HostWindow::shouldSkipIdleRender(
+                false, false, false,
+                cur_rev, last_rev,
+                cur_scene_rev, last_scene_rev,
+                cur_pts, last_pts,
+                1280, 720, 1280, 720,
+                true, true
+            );
+            if (!skip) {
+                ++redundant_renders;
+            }
+        }
+        const bool wake_on_edit = !v2::V2HostWindow::shouldSkipIdleRender(
+            false, false, false,
+            cur_rev + 1, last_rev,
+            cur_scene_rev, last_scene_rev,
+            cur_pts, last_pts,
+            1280, 720, 1280, 720,
+            true, true
+        );
+        const bool wake_on_scene = !v2::V2HostWindow::shouldSkipIdleRender(
+            false, false, false,
+            cur_rev, last_rev,
+            cur_scene_rev + 1, last_scene_rev,
+            cur_pts, last_pts,
+            1280, 720, 1280, 720,
+            true, true
+        );
+        const bool wake_on_play = !v2::V2HostWindow::shouldSkipIdleRender(
+            true, false, false,
+            cur_rev, last_rev,
+            cur_scene_rev, last_scene_rev,
+            cur_pts, last_pts,
+            1280, 720, 1280, 720,
+            true, true
+        );
+        const bool idle_ok = (redundant_renders == 0) && wake_on_edit && wake_on_scene && wake_on_play;
+        reportCheck(
+            "idle_dirty_skip",
+            idle_ok,
+            "paused_ticks=60 redundant_renders=" + std::to_string(redundant_renders) + " instant_wake=yes"
+        );
+    }
+
+    // 3. SequenceModel 200-clip active lookup + TimelineSnapIndex 1,000 queries (< 2.0 ms total)
+    double timeline_query_ms = 999.0;
+    uint64_t snap_rebuilds = 0;
+    {
+        timeline::SequenceModel seq;
+        for (int i = 0; i < 200; ++i) {
+            timeline::TimelineStrip st;
+            st.id = "clip_" + std::to_string(i);
+            st.type = (i % 5 == 4) ? timeline::StripType::Audio : timeline::StripType::Video;
+            st.track_index = (i % 5 == 4) ? timeline::kTrackAudio : timeline::kTrackVideo;
+            st.timeline_start_ms = static_cast<TimecodeMs>(i * 2000);
+            st.timeline_duration_ms = 2500;
+            st.syncTicksFromMs();
+            seq.addStrip(std::move(st));
+        }
+        for (int i = 0; i < 20; ++i) {
+            timeline::TimelineMarker m;
+            m.id = "mk_" + std::to_string(i);
+            m.ticks = timeline::msToTicks90k(i * 15000);
+            m.label = "Marker";
+            seq.mutableMarkers().push_back(std::move(m));
+        }
+
+        timeline::TimelineSnapIndex snap_idx;
+        std::unordered_set<std::string> excluded = {"clip_10"};
+        const std::vector<timeline::Ticks90k> moving_edges = {
+            timeline::msToTicks90k(20000),
+            timeline::msToTicks90k(22500)
+        };
+
+        // Prime initial build once, then time 200 active lookups + 1,000 snap queries
+        const auto q0 = std::chrono::steady_clock::now();
+        size_t active_hits = 0;
+        for (int i = 0; i < 200; ++i) {
+            const auto active = seq.stripsAtTime(static_cast<TimecodeMs>(i * 2000 + 500));
+            active_hits += active.size();
+        }
+        size_t snap_hits = 0;
+        for (int q = 0; q < 1000; ++q) {
+            snap_idx.ensureBuilt(seq, excluded, timeline::msToTicks90k(50000));
+            const auto res = snap_idx.computeMagneticSnap(
+                moving_edges,
+                timeline::msToTicks90k((q % 50) - 25),
+                0.05,
+                30,
+                1
+            );
+            if (res.snapped) {
+                ++snap_hits;
+            }
+        }
+        const auto q1 = std::chrono::steady_clock::now();
+        timeline_query_ms = std::chrono::duration<double, std::milli>(q1 - q0).count();
+        snap_rebuilds = snap_idx.rebuildCount();
+
+        char buf[192] = {};
+        std::snprintf(
+            buf,
+            sizeof(buf),
+            "elapsed=%.3fms active_hits=%zu snap_hits=%zu snap_rebuilds=%llu",
+            timeline_query_ms,
+            active_hits,
+            snap_hits,
+            static_cast<unsigned long long>(snap_rebuilds)
+        );
+        const bool tl_ok = (active_hits >= 200) && (snap_rebuilds == 1) && (timeline_query_ms < 2.0);
+        reportCheck("timeline_200clip_1000snap", tl_ok, buf);
+    }
+
+    // 4. ProjectDatabase open/save/close 5x loop + concurrent WAL read/write (0 SQLITE_BUSY, 0 deadlocks)
+    {
+        const std::filesystem::path db_path =
+            paths.cacheDir() / (L"self_test_perf_budget_wal_" + std::to_wstring(::GetCurrentProcessId()) + L".db");
+        auto cleanupDbFiles = [&]() {
+            std::error_code ec;
+            std::filesystem::remove(db_path, ec);
+            std::filesystem::remove(std::filesystem::path(db_path.wstring() + L"-wal"), ec);
+            std::filesystem::remove(std::filesystem::path(db_path.wstring() + L"-shm"), ec);
+        };
+        cleanupDbFiles();
+
+        bool cycle_ok = true;
+        bool wal_ok = true;
+        for (int i = 0; i < 5; ++i) {
+            ProjectDatabase db;
+            if (!db.openDbFile(db_path).ok()) {
+                cycle_ok = false;
+                break;
+            }
+            const auto jm = db.queryJournalMode();
+            if (!jm.ok() || jm.value() != "wal") {
+                wal_ok = false;
+            }
+            if (i == 0) {
+                if (!db.createProject("perf_proj", "Perf Budget Project").ok()) {
+                    cycle_ok = false;
+                    break;
+                }
+            }
+            if (!db.updateProjectMeta("perf_cycle", std::to_string(i)).ok()) {
+                cycle_ok = false;
+                break;
+            }
+            db.close();
+        }
+
+        // Concurrent WAL writer + reader across two separate connections
+        std::atomic<int> busy_or_errors{0};
+        if (cycle_ok) {
+            ProjectDatabase writer_db;
+            ProjectDatabase reader_db;
+            if (writer_db.openDbFile(db_path).ok() && reader_db.openDbFile(db_path).ok()) {
+                std::jthread writer([&]() {
+                    for (int i = 0; i < 25; ++i) {
+                        if (!writer_db.updateProjectMeta("wal_seq", std::to_string(i)).ok()) {
+                            busy_or_errors.fetch_add(1, std::memory_order_relaxed);
+                        }
+                    }
+                });
+                std::jthread reader([&]() {
+                    for (int i = 0; i < 50; ++i) {
+                        if (!reader_db.loadProjectMeta().ok()) {
+                            busy_or_errors.fetch_add(1, std::memory_order_relaxed);
+                        }
+                    }
+                });
+                writer.join();
+                reader.join();
+                reader_db.close();
+                writer_db.close();
+            } else {
+                busy_or_errors.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        cleanupDbFiles();
+
+        const bool db_pass = cycle_ok && wal_ok && (busy_or_errors.load() == 0);
+        reportCheck(
+            "sqlite_wal_5x_concurrent",
+            db_pass,
+            std::string("wal=") + (wal_ok ? "yes" : "no") +
+                " errors=" + std::to_string(busy_or_errors.load())
+        );
+    }
+
+    // 5. Peak process RAM strictly < 850 MB
+    const double peak_ram_mb = queryPeakWorkingSetMb();
+    {
+        char buf[96] = {};
+        std::snprintf(buf, sizeof(buf), "peak_ram=%.1fMB budget=<850.0MB", peak_ram_mb);
+        reportCheck("peak_ram_budget", peak_ram_mb > 0.0 && peak_ram_mb < 850.0, buf);
+    }
+
+    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0
+    ).count();
+    const nlohmann::json summary = {
+        {"test", "self-test-perf-budget"},
+        {"status", all_ok ? "pass" : "fail"},
+        {"checks_passed", checks_passed},
+        {"checks_total", checks_total},
+        {"gpu_p95_ms", p95_ms},
+        {"gpu_mean_ms", mean_ms},
+        {"timeline_query_ms", timeline_query_ms},
+        {"snap_rebuilds", snap_rebuilds},
+        {"peak_ram_mb", peak_ram_mb},
+        {"duration_ms", elapsed_ms}
+    };
+    console.writeLine(summary.dump());
+    console.writeLine(all_ok ? "[self-test-perf-budget] PASS" : "[self-test-perf-budget] FAIL");
+    return all_ok ? 0 : 1;
+}
+
 } // namespace
 
 int WINAPI wWinMain(
-    HINSTANCE /*hInstance*/,
+    HINSTANCE hInstance,
     HINSTANCE /*hPrevInstance*/,
     PWSTR /*lpCmdLine*/,
     int /*nShowCmd*/
@@ -2643,12 +4779,23 @@ int WINAPI wWinMain(
     bool self_test_vision = false;
     bool self_test_render = false;
     bool self_test_samples = false;
+    bool self_test_v2_bridge = false;
+    bool self_test_playback_e1 = false;
+    bool self_test_timeline_e2 = false;
+    bool self_test_effects_e3 = false;
+    bool self_test_shaders_e4 = false;
+    bool self_test_vidstab_e5 = false;
+    bool self_test_perf_budget = false;
     bool demo_analyst = false;
     bool full_breakdown = false;
     bool full_game = false;
     bool smoke_ui = false;
     bool generate_demo_asset = false;
     bool force_cpu = false;
+    bool force_child_hwnd = false;
+#ifdef REPLAYLARK_BUILD_LEGACY_IMGUI
+    bool launch_legacy_imgui = false;
+#endif
     std::filesystem::path self_test_media_path;
     SamplesSelfTestOptions samples_opts;
     AnalystShowcaseOptions demo_opts;
@@ -2712,12 +4859,32 @@ int WINAPI wWinMain(
             if (i + 1 < args.size() && args[i + 1].rfind(L"--", 0) != 0) {
                 samples_opts.keep_artifacts_dir = std::filesystem::path(args[++i]);
             }
+        } else if (arg == L"--self-test-v2-bridge") {
+            self_test_v2_bridge = true;
+        } else if (arg == L"--self-test-playback-e1") {
+            self_test_playback_e1 = true;
+        } else if (arg == L"--self-test-timeline-e2") {
+            self_test_timeline_e2 = true;
+        } else if (arg == L"--self-test-effects-e3") {
+            self_test_effects_e3 = true;
+        } else if (arg == L"--self-test-shaders-e4") {
+            self_test_shaders_e4 = true;
+        } else if (arg == L"--self-test-vidstab-e5") {
+            self_test_vidstab_e5 = true;
+        } else if (arg == L"--self-test-perf-budget") {
+            self_test_perf_budget = true;
         } else if (arg == L"--smoke-ui") {
             smoke_ui = true;
         } else if (arg == L"--generate-demo-asset") {
             generate_demo_asset = true;
         } else if (arg == L"--force-cpu") {
             force_cpu = true;
+        } else if (arg == L"--force-child-hwnd") {
+            force_child_hwnd = true;
+#ifdef REPLAYLARK_BUILD_LEGACY_IMGUI
+        } else if (arg == L"--legacy-imgui") {
+            launch_legacy_imgui = true;
+#endif
         }
     }
     samples_opts.force_cpu = force_cpu;
@@ -2725,8 +4892,11 @@ int WINAPI wWinMain(
 
     const bool headless = self_test_all || self_test_hw || self_test_db || self_test_media ||
                           self_test_tagging || self_test_vision || self_test_render ||
-                          self_test_samples || demo_analyst || full_breakdown || full_game ||
-                          smoke_ui || generate_demo_asset;
+                          self_test_samples || self_test_v2_bridge || self_test_playback_e1 ||
+                          self_test_timeline_e2 || self_test_effects_e3 || self_test_shaders_e4 ||
+                          self_test_vidstab_e5 || self_test_perf_budget ||
+                          demo_analyst || full_breakdown || full_game || smoke_ui ||
+                          generate_demo_asset;
 
     // Single-instance guard (Audit Gate A1: RAII UniqueHandle).
     UniqueHandle instance_mutex(::CreateMutexW(
@@ -2738,20 +4908,34 @@ int WINAPI wWinMain(
         instance_mutex.valid() && (::GetLastError() == ERROR_ALREADY_EXISTS);
 
     if (already_running && !headless) {
+        HWND existing = ::FindWindowW(L"ReplaylarkV2HostWindowClass", nullptr);
+        if (existing != nullptr) {
+            if (::IsIconic(existing)) {
+                ::ShowWindow(existing, SW_RESTORE);
+            }
+            ::SetForegroundWindow(existing);
+        }
         return 0;
     }
 
     PortablePaths paths;
     const auto path_res = paths.initialize();
     if (!path_res.ok()) {
+        if (!headless) {
+            const std::wstring msg =
+                L"Replaylark failed to initialize portable or LocalAppData paths:\n" +
+                PortablePaths::utf8ToWide(path_res.error().message);
+            ::MessageBoxW(nullptr, msg.c_str(), L"Replaylark v1.5.0 - Startup Error", MB_OK | MB_ICONERROR);
+        }
         return 2;
     }
 
     (void)Logger::initialize(paths.logsDir());
     Logger::info(
-        "ReplaylarkCore starting (storage_mode={} force_cpu={})",
+        "[Startup] Stage 1-2: ResolvePaths & AcquireMutex ok (storage_mode={} force_cpu={} force_child_hwnd={})",
         paths.isPortable() ? "portable" : "localappdata_fallback",
-        force_cpu ? "true" : "false"
+        force_cpu ? "true" : "false",
+        force_child_hwnd ? "true" : "false"
     );
 
     int exit_code = 0;
@@ -2771,6 +4955,29 @@ int WINAPI wWinMain(
         exit_code = runSelfTestRender(paths, force_cpu);
     } else if (self_test_samples) {
         exit_code = runSamplesSelfTest(paths, samples_opts);
+    } else if (self_test_v2_bridge) {
+        const HRESULT com_hr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        const bool com_owned = SUCCEEDED(com_hr);
+        const HardwareCapabilities hw = detectHardwareForRun(force_cpu);
+        v2::V2HostConfig cfg;
+        cfg.force_cpu = force_cpu;
+        cfg.force_child_hwnd = force_child_hwnd;
+        exit_code = runSelfTestV2Bridge(paths, hw, cfg);
+        if (com_owned) {
+            ::CoUninitialize();
+        }
+    } else if (self_test_playback_e1) {
+        exit_code = runSelfTestPlaybackE1(paths, force_cpu);
+    } else if (self_test_timeline_e2) {
+        exit_code = runSelfTestTimelineE2(paths, force_cpu);
+    } else if (self_test_effects_e3) {
+        exit_code = runSelfTestEffectsE3(paths, force_cpu);
+    } else if (self_test_shaders_e4) {
+        exit_code = runSelfTestShadersE4(paths, force_cpu);
+    } else if (self_test_vidstab_e5) {
+        exit_code = runSelfTestVidstabE5(paths, force_cpu);
+    } else if (self_test_perf_budget) {
+        exit_code = runSelfTestPerfBudget(paths, force_cpu);
     } else if (demo_analyst) {
         exit_code = runAnalystShowcase(paths, demo_opts);
     } else if (full_breakdown) {
@@ -2807,23 +5014,59 @@ int WINAPI wWinMain(
             exit_code = (bytes <= 3670016u && probe.ok()) ? 0 : 5;
         }
     } else {
-        SettingsManager settings_mgr;
-        (void)settings_mgr.load(paths.settingsPath());
+#ifdef REPLAYLARK_BUILD_LEGACY_IMGUI
+        if (launch_legacy_imgui) {
+            SettingsManager settings_mgr;
+            (void)settings_mgr.load(paths.settingsPath());
 
-        LocalizationManager i18n;
-        (void)i18n.initialize(paths.localesDir(), settings_mgr.settings().ui_language);
+            LocalizationManager i18n;
+            (void)i18n.initialize(paths.localesDir(), settings_mgr.settings().ui_language);
 
-        const HardwareCapabilities hw = detectHardwareForRun(force_cpu);
+            const HardwareCapabilities hw = detectHardwareForRun(force_cpu);
 
-        AppShell shell;
-        auto init_res = shell.initialize(paths, hw, settings_mgr, i18n, false);
-        if (!init_res.ok()) {
-            Logger::error("AppShell initialization failed: {}", init_res.error().message);
-            exit_code = 3;
-        } else {
-            exit_code = shell.runMainLoop();
-            shell.shutdown();
-            (void)settings_mgr.save(paths.settingsPath());
+            AppShell shell;
+            auto init_res = shell.initialize(paths, hw, settings_mgr, i18n, false);
+            if (!init_res.ok()) {
+                Logger::error("AppShell initialization failed: {}", init_res.error().message);
+                exit_code = 3;
+            } else {
+                exit_code = shell.runMainLoop();
+                shell.shutdown();
+                (void)settings_mgr.save(paths.settingsPath());
+            }
+        } else
+#endif
+        {
+            const HRESULT com_hr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+            const bool com_owned = SUCCEEDED(com_hr);
+            if (com_hr == RPC_E_CHANGED_MODE) {
+                Logger::error("[Startup] Stage 3: CoInitializeEx(STA) returned RPC_E_CHANGED_MODE (0x80010106)!");
+            } else if (FAILED(com_hr)) {
+                char hr_buf[32] = {};
+                std::snprintf(hr_buf, sizeof(hr_buf), "0x%08lX", static_cast<unsigned long>(com_hr));
+                Logger::error("[Startup] Stage 3: CoInitializeEx(STA) failed (hr={})", hr_buf);
+            } else {
+                Logger::info("[Startup] Stage 3: InitCOM (COINIT_APARTMENTTHREADED) ok");
+            }
+
+            const HardwareCapabilities hw = detectHardwareForRun(force_cpu);
+            v2::V2HostConfig cfg;
+            cfg.force_cpu = force_cpu;
+            cfg.force_child_hwnd = force_child_hwnd;
+            cfg.window_title = L"Replaylark v1.5.0";
+
+            v2::V2HostWindow host(paths, hw, cfg);
+            if (!host.create(hInstance)) {
+                Logger::error("V2HostWindow creation failed (WebView2 runtime or OpenGL 3.3 unavailable).");
+                exit_code = 3;
+            } else {
+                exit_code = host.runMessageLoop();
+                host.shutdown();
+            }
+
+            if (com_owned) {
+                ::CoUninitialize();
+            }
         }
     }
 

@@ -27,7 +27,8 @@ enum class GraphicObjectType : int {
     RulerMeasure = 4,
     OffsideLine = 5,
     ConnectedLine = 6,
-    TextCallout = 7
+    TextCallout = 7,
+    Magnifier = 8
 };
 
 inline const char* objectTypeToString(GraphicObjectType t) noexcept {
@@ -40,6 +41,7 @@ inline const char* objectTypeToString(GraphicObjectType t) noexcept {
         case GraphicObjectType::OffsideLine: return "offside_line";
         case GraphicObjectType::ConnectedLine: return "connected_line";
         case GraphicObjectType::TextCallout: return "text_callout";
+        case GraphicObjectType::Magnifier: return "magnifier";
     }
     return "player_ring";
 }
@@ -53,6 +55,7 @@ inline std::optional<GraphicObjectType> objectTypeFromString(const std::string& 
     if (s == "offside_line") return GraphicObjectType::OffsideLine;
     if (s == "connected_line") return GraphicObjectType::ConnectedLine;
     if (s == "text_callout") return GraphicObjectType::TextCallout;
+    if (s == "magnifier") return GraphicObjectType::Magnifier;
     return std::nullopt;
 }
 
@@ -102,6 +105,12 @@ struct ColorRgba {
             c.g = static_cast<float>((g1 << 4) | g2) / 255.0f;
             c.b = static_cast<float>((b1 << 4) | b2) / 255.0f;
         }
+        if (hex.size() >= 9) {
+            const int a1 = hexVal(hex[7]), a2 = hexVal(hex[8]);
+            if (a1 >= 0 && a2 >= 0) {
+                c.a = (static_cast<float>((a1 << 4) | a2) / 255.0f) * alpha;
+            }
+        }
         return c;
     }
 };
@@ -119,7 +128,11 @@ struct StyleProps {
     std::string text_color = "#FFFFFF";
     std::string text_bg_color = "#0F1012";
     bool text_bg_enabled = true;
+    float text_bg_opacity = 0.86f;
+    bool text_border_enabled = true;
     bool text_shadow = true;
+    int font_size_px = 28;
+    bool font_bold = true;
     bool dashed = false;
     float dash_length = 0.8f;
     float gap_length = 0.5f;
@@ -139,7 +152,11 @@ struct StyleProps {
             {"text_color", text_color},
             {"text_bg_color", text_bg_color},
             {"text_bg_enabled", text_bg_enabled},
+            {"text_bg_opacity", text_bg_opacity},
+            {"text_border_enabled", text_border_enabled},
             {"text_shadow", text_shadow},
+            {"font_size_px", font_size_px},
+            {"font_bold", font_bold},
             {"dashed", dashed},
             {"dash_length", dash_length},
             {"gap_length", gap_length},
@@ -206,8 +223,20 @@ struct StyleProps {
         if (j.contains("text_bg_enabled") && j["text_bg_enabled"].is_boolean()) {
             text_bg_enabled = j["text_bg_enabled"].get<bool>();
         }
+        if (j.contains("text_bg_opacity") && j["text_bg_opacity"].is_number()) {
+            text_bg_opacity = std::clamp(j["text_bg_opacity"].get<float>(), 0.0f, 1.0f);
+        }
+        if (j.contains("text_border_enabled") && j["text_border_enabled"].is_boolean()) {
+            text_border_enabled = j["text_border_enabled"].get<bool>();
+        }
         if (j.contains("text_shadow") && j["text_shadow"].is_boolean()) {
             text_shadow = j["text_shadow"].get<bool>();
+        }
+        if (j.contains("font_size_px") && j["font_size_px"].is_number()) {
+            font_size_px = std::clamp(j["font_size_px"].get<int>(), 14, 96);
+        }
+        if (j.contains("font_bold") && j["font_bold"].is_boolean()) {
+            font_bold = j["font_bold"].get<bool>();
         }
         if (j.contains("dashed") && j["dashed"].is_boolean()) {
             dashed = j["dashed"].get<bool>();
@@ -253,6 +282,14 @@ struct RenderCommand {
     std::vector<RenderMeshVertex> vertices;
     std::string overlay_text;
     Vec2 overlay_anchor_px;
+    float rotation_deg = 0.0f;
+    int font_size_px = 28;
+    bool font_bold = true;
+    ColorRgba text_color{1.0f, 1.0f, 1.0f, 1.0f};
+    ColorRgba text_bg_color{15.0f / 255.0f, 16.0f / 255.0f, 18.0f / 255.0f, 0.86f};
+    bool text_bg_enabled = true;
+    bool text_border_enabled = true;
+    bool is_text_callout = false;
 };
 
 struct EvaluationContext {
@@ -303,6 +340,7 @@ public:
     int64_t anim_out_ms = 250;
     int z_order = 0;
     bool is_visible = true;
+    float rotation_deg = 0.0f;
     StyleProps style;
 
     AnimationState evaluateAnimation(int64_t scene_time_ms) const noexcept {
@@ -369,6 +407,7 @@ public:
             {"anim_out_ms", anim_out_ms},
             {"z_order", z_order},
             {"is_visible", is_visible},
+            {"rotation_deg", rotation_deg},
             {"style", style.toJson()},
             {"geometry", serializeGeometry()}
         };
@@ -387,6 +426,7 @@ protected:
         dst.anim_out_ms = anim_out_ms;
         dst.z_order = z_order;
         dst.is_visible = is_visible;
+        dst.rotation_deg = rotation_deg;
         dst.style = style;
     }
 };

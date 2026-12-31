@@ -30,6 +30,7 @@ public:
     const std::filesystem::path& cacheDir() const noexcept { return cache_dir_; }
     const std::filesystem::path& logsDir() const noexcept { return logs_dir_; }
     std::filesystem::path settingsPath() const { return data_dir_ / L"settings.json"; }
+    std::filesystem::path webView2CacheDir() const { return data_dir_ / L"webview2_cache"; }
 
     StorageMode storageMode() const noexcept { return storage_mode_; }
     bool isPortable() const noexcept { return storage_mode_ == StorageMode::Portable; }

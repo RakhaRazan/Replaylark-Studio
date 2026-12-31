@@ -106,7 +106,7 @@ Result<void> Logger::initialize(const std::filesystem::path& logs_dir) {
         auto logger = std::make_shared<spdlog::logger>("replaylark", sink);
         logger->set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%^%l%$] [tid %t] %v");
         logger->set_level(spdlog::level::info);
-        logger->flush_on(spdlog::level::warn);
+        logger->flush_on(spdlog::level::info);
 
         g_logger = std::move(logger);
     } catch (const std::exception& ex) {

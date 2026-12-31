@@ -13,6 +13,82 @@
 
 namespace replaylark::telestration {
 
+struct SceneDimmingParams {
+    static constexpr float kMinOpacity = 0.0f;
+    static constexpr float kMaxOpacity = 0.75f;
+    static constexpr float kMinFeatherPx = 1.0f;
+    static constexpr float kMaxFeatherPx = 240.0f;
+
+    bool enabled = false;       // Default false so legacy v1.2 scenes remain bit-for-bit identical.
+    float opacity = 0.45f;      // Clamped to [0.0, 0.75]
+    float feather_px = 36.0f;   // Soft radial falloff in pixels
+
+    void clamp() noexcept {
+        opacity = std::clamp(opacity, kMinOpacity, kMaxOpacity);
+        feather_px = std::clamp(feather_px, kMinFeatherPx, kMaxFeatherPx);
+    }
+
+    nlohmann::json toJson() const {
+        return nlohmann::json{
+            {"enabled", enabled},
+            {"opacity", std::clamp(opacity, kMinOpacity, kMaxOpacity)},
+            {"feather_px", std::clamp(feather_px, kMinFeatherPx, kMaxFeatherPx)}
+        };
+    }
+
+    static SceneDimmingParams fromJson(const nlohmann::json& j) {
+        SceneDimmingParams p;
+        if (!j.is_object()) {
+            return p;
+        }
+        if (j.contains("enabled") && j["enabled"].is_boolean()) {
+            p.enabled = j["enabled"].get<bool>();
+        } else if (j.contains("dimming_enabled") && j["dimming_enabled"].is_boolean()) {
+            p.enabled = j["dimming_enabled"].get<bool>();
+        }
+        if (j.contains("opacity") && j["opacity"].is_number()) {
+            p.opacity = j["opacity"].get<float>();
+        } else if (j.contains("dimming_opacity") && j["dimming_opacity"].is_number()) {
+            p.opacity = j["dimming_opacity"].get<float>();
+        }
+        if (j.contains("feather_px") && j["feather_px"].is_number()) {
+            p.feather_px = j["feather_px"].get<float>();
+        } else if (j.contains("dimming_feather_px") && j["dimming_feather_px"].is_number()) {
+            p.feather_px = j["dimming_feather_px"].get<float>();
+        }
+        p.clamp();
+        return p;
+    }
+};
+
+struct DimmingCutout {
+    float cx = 0.5f;  // Normalized [0..1] X
+    float cy = 0.5f;  // Normalized [0..1] Y
+    float rx = 0.08f; // Normalized semi-axis X
+    float ry = 0.12f; // Normalized semi-axis Y
+};
+
+struct MagnifierRenderParams {
+    Vec2 source_pos{0.5f, 0.5f};
+    Vec2 display_pos{0.5f, 0.5f};
+    float radius_norm = 0.09f;
+    float zoom_factor = 2.2f;
+    float border_width_px = 3.0f;
+    ColorRgba border_color{1.0f, 1.0f, 1.0f, 1.0f};
+    float opacity = 1.0f;
+    bool show_crosshair = true;
+};
+
+// Pure CPU equivalent of the GLSL 3.30 dimming mask math in compositor_blend.frag.
+// Returns brightness multiplier in [1.0 - opacity, 1.0] (1.0 = un-dimmed).
+float evaluateSceneDimmingBrightness(
+    Vec2 uv,
+    const SceneDimmingParams& params,
+    const std::vector<DimmingCutout>& cutouts,
+    int video_width,
+    int video_height
+) noexcept;
+
 struct DrawingScene {
     std::string id;
     std::string sequence_id;
@@ -24,6 +100,7 @@ struct DrawingScene {
     int64_t end_ms = 6000;
     bool turf_key_enabled = true;
     vision::TurfHsvParams turf_params;
+    SceneDimmingParams dimming;
 };
 
 class SceneGraph {
@@ -75,6 +152,19 @@ public:
     std::vector<RenderCommand> buildRenderList(
         int64_t scene_time_ms,
         const EvaluationContext& ctx
+    ) const;
+
+    // Collects up to max_cutouts (default 8) active spotlight/player-ring cutout regions for Scene Dimming.
+    std::vector<DimmingCutout> collectDimmingCutouts(
+        int64_t scene_time_ms,
+        const EvaluationContext& ctx,
+        int max_cutouts = 8
+    ) const;
+
+    // Collects up to max_magnifiers (default 4) active zoom loupes for FrameCompositor Pass 4.
+    std::vector<MagnifierRenderParams> collectMagnifiers(
+        int64_t scene_time_ms,
+        int max_magnifiers = 4
     ) const;
 
     // SQLite persistence (drawing_scenes + graphic_objects).

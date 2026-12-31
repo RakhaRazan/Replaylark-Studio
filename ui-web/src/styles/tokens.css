@@ -1,0 +1,314 @@
+@import "tailwindcss";
+
+/*
+ * Replaylark v2.0 Design System Tokens
+ * - Themes: Sumi Graphite (dark), Daylight Paper (light), System (auto)
+ * - Accents: indigo (brand default + Lark Pink highlight), orange, green, red, blue
+ * - Density: comfortable | compact
+ * - UI Scale: 80% - 150% (--ui-scale)
+ * - 2015 PC Tier-0 Guardrail: [data-reduced-effects="true"] disables backdrop-filter
+ */
+
+:root {
+  --ui-scale: 1;
+  --rl-radius-sm: 6px;
+  --rl-radius-md: 10px;
+  --rl-radius-lg: 14px;
+  --rl-blur-radius: 16px;
+  --rl-space-unit: 1;
+  --rl-transition-fast: 140ms;
+  --rl-transition-spring: 220ms cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* Brand Accent Default: Indigo + Lark Pink */
+  --rl-accent: #5b4ce6;
+  --rl-accent-hover: #4939d6;
+  --rl-accent-deep: #331d8a;
+  --rl-accent-soft: rgba(91, 76, 230, 0.16);
+  --rl-accent-highlight: #f8b4cb;
+  --rl-accent-text: #f8b4cb;
+
+  --rl-status-ok: #34d399;
+  --rl-status-ok-soft: rgba(52, 211, 153, 0.16);
+  --rl-status-warn: #fbbf24;
+  --rl-status-err: #f87171;
+  --rl-status-info: #60a5fa;
+}
+
+/* Sumi Graphite (Dark) */
+:root,
+[data-theme="dark"] {
+  --rl-bg-canvas: #0f1012;
+  --rl-bg-surface: #17191e;
+  --rl-bg-elevated: #20232b;
+  --rl-bg-hover: #272b35;
+  --rl-bg-glass: rgba(20, 22, 28, 0.78);
+  --rl-bg-glass-solid: #17191e;
+  --rl-bg-scrim: rgba(7, 8, 10, 0.68);
+  --rl-border-subtle: rgba(255, 255, 255, 0.09);
+  --rl-border-strong: rgba(255, 255, 255, 0.2);
+  --rl-text-primary: #f4f5f7;
+  --rl-text-secondary: #a1a7b5;
+  --rl-text-muted: #8b93a5;
+  --rl-accent-text: var(--rl-accent-highlight);
+
+  /* Semantic Timeline Canvas2D Tokens (Dark) */
+  --rl-tl-ruler-bg: rgba(15, 16, 18, 0.72);
+  --rl-tl-tick: rgba(255, 255, 255, 0.16);
+  --rl-tl-tick-text: #a1a7b5;
+  --rl-tl-lane-alt: rgba(255, 255, 255, 0.025);
+  --rl-tl-lane-odd: rgba(0, 0, 0, 0.08);
+  --rl-tl-lane-border: rgba(255, 255, 255, 0.07);
+  --rl-tl-waveform: rgba(255, 255, 255, 0.34);
+  --rl-tl-duck-scrim: rgba(15, 16, 18, 0.45);
+  --rl-tl-excitement: rgba(248, 180, 203, 0.35);
+}
+
+/* Daylight Paper (Light) */
+[data-theme="light"] {
+  --rl-bg-canvas: #f7f7f5;
+  --rl-bg-surface: #ffffff;
+  --rl-bg-elevated: #eeeeea;
+  --rl-bg-hover: #e4e4de;
+  --rl-bg-glass: rgba(247, 247, 245, 0.86);
+  --rl-bg-glass-solid: #ffffff;
+  --rl-bg-scrim: rgba(15, 16, 18, 0.42);
+  --rl-border-subtle: rgba(15, 16, 18, 0.1);
+  --rl-border-strong: rgba(15, 16, 18, 0.22);
+  --rl-text-primary: #14161b;
+  --rl-text-secondary: #4b5160;
+  --rl-text-muted: #575f6e;
+  --rl-accent-text: var(--rl-accent-deep);
+
+  --rl-status-ok: #059669;
+  --rl-status-ok-soft: rgba(5, 150, 105, 0.14);
+  --rl-status-warn: #d97706;
+  --rl-status-err: #dc2626;
+  --rl-status-info: #2563eb;
+
+  /* Semantic Timeline Canvas2D Tokens (Light) */
+  --rl-tl-ruler-bg: #eeeeea;
+  --rl-tl-tick: rgba(15, 16, 18, 0.22);
+  --rl-tl-tick-text: #4b5160;
+  --rl-tl-lane-alt: rgba(15, 16, 18, 0.025);
+  --rl-tl-lane-odd: rgba(15, 16, 18, 0.055);
+  --rl-tl-lane-border: rgba(15, 16, 18, 0.1);
+  --rl-tl-waveform: rgba(255, 255, 255, 0.52);
+  --rl-tl-duck-scrim: rgba(15, 16, 18, 0.28);
+  --rl-tl-excitement: rgba(91, 76, 230, 0.28);
+}
+
+/* Accent Variants */
+[data-accent="indigo"] {
+  --rl-accent: #5b4ce6;
+  --rl-accent-hover: #4939d6;
+  --rl-accent-deep: #331d8a;
+  --rl-accent-soft: rgba(91, 76, 230, 0.18);
+  --rl-accent-highlight: #f8b4cb;
+}
+
+[data-accent="orange"] {
+  --rl-accent: #ea580c;
+  --rl-accent-hover: #c2410c;
+  --rl-accent-deep: #7c2d12;
+  --rl-accent-soft: rgba(234, 88, 12, 0.18);
+  --rl-accent-highlight: #fdba74;
+}
+
+[data-accent="green"] {
+  --rl-accent: #10b981;
+  --rl-accent-hover: #059669;
+  --rl-accent-deep: #065f46;
+  --rl-accent-soft: rgba(16, 185, 129, 0.18);
+  --rl-accent-highlight: #6ee7b7;
+}
+
+[data-accent="red"] {
+  --rl-accent: #e05252;
+  --rl-accent-hover: #dc2626;
+  --rl-accent-deep: #7f1d1d;
+  --rl-accent-soft: rgba(224, 82, 82, 0.18);
+  --rl-accent-highlight: #fca5a5;
+}
+
+[data-accent="blue"] {
+  --rl-accent: #2563eb;
+  --rl-accent-hover: #1d4ed8;
+  --rl-accent-deep: #1e3a8a;
+  --rl-accent-soft: rgba(37, 99, 235, 0.18);
+  --rl-accent-highlight: #93c5fd;
+}
+
+/* Density */
+[data-density="compact"] {
+  --rl-space-unit: 0.82;
+}
+
+[data-density="comfortable"] {
+  --rl-space-unit: 1;
+}
+
+html {
+  font-size: calc(16px * var(--ui-scale));
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  color: var(--rl-text-primary);
+  font-family: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+.tabular-nums,
+code,
+pre,
+.rl-kpi-val {
+  font-variant-numeric: tabular-nums;
+}
+
+.rl-surface {
+  background-color: var(--rl-bg-surface);
+  border-color: var(--rl-border-subtle);
+}
+
+.rl-canvas {
+  background-color: var(--rl-bg-canvas);
+}
+
+.rl-glass {
+  background-color: var(--rl-bg-glass);
+  border: 1px solid var(--rl-border-subtle);
+  backdrop-filter: blur(var(--rl-blur-radius));
+  -webkit-backdrop-filter: blur(var(--rl-blur-radius));
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.34);
+}
+
+/* 2015 PC Tier-0 solid fallback: zero blur cost */
+[data-reduced-effects="true"] .rl-glass {
+  background-color: var(--rl-bg-glass-solid);
+  border-color: var(--rl-border-strong);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.32);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .rl-glass {
+    background-color: var(--rl-bg-glass-solid);
+    border-color: var(--rl-border-strong);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --rl-transition-fast: 0ms;
+    --rl-transition-spring: 0ms linear;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root,
+  [data-theme="dark"] {
+    --rl-border-subtle: rgba(255, 255, 255, 0.32);
+    --rl-border-strong: rgba(255, 255, 255, 0.56);
+  }
+  [data-theme="light"] {
+    --rl-border-subtle: rgba(15, 16, 18, 0.34);
+    --rl-border-strong: rgba(15, 16, 18, 0.62);
+  }
+}
+
+.rl-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  padding: calc(0.42rem * var(--rl-space-unit)) calc(0.8rem * var(--rl-space-unit));
+  border-radius: var(--rl-radius-sm);
+  font-size: 0.78rem;
+  font-weight: 600;
+  border: 1px solid var(--rl-border-subtle);
+  background-color: var(--rl-bg-elevated);
+  color: var(--rl-text-primary);
+  cursor: pointer;
+  transition: background-color var(--rl-transition-fast) ease,
+    border-color var(--rl-transition-fast) ease,
+    color var(--rl-transition-fast) ease;
+  white-space: nowrap;
+}
+
+.rl-btn:hover {
+  background-color: var(--rl-bg-hover);
+  border-color: var(--rl-accent);
+}
+
+.rl-btn-primary {
+  background-color: var(--rl-accent);
+  border-color: var(--rl-accent);
+  color: #ffffff;
+}
+
+.rl-btn-primary:hover {
+  background-color: var(--rl-accent-hover);
+  border-color: var(--rl-accent-highlight);
+}
+
+.rl-btn-ghost {
+  background-color: transparent;
+  border-color: transparent;
+}
+
+.rl-btn-ghost:hover {
+  background-color: var(--rl-bg-elevated);
+  border-color: var(--rl-border-subtle);
+}
+
+/* Subtle tactical pitch motif for Start Screen */
+.rl-pitch-motif {
+  background-image:
+    radial-gradient(circle at 50% 48%, rgba(91, 76, 230, 0.14), transparent 58%),
+    linear-gradient(to right, rgba(255, 255, 255, 0.025) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
+  background-size: 100% 100%, 48px 48px, 48px 48px;
+}
+
+[data-theme="light"] .rl-pitch-motif {
+  background-image:
+    radial-gradient(circle at 50% 48%, rgba(91, 76, 230, 0.09), transparent 58%),
+    linear-gradient(to right, rgba(15, 16, 18, 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(15, 16, 18, 0.035) 1px, transparent 1px);
+}
+
+/* Guided Tour Spotlight Ring */
+@keyframes rl-spotlight-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 3px var(--rl-accent), 0 0 0 8px var(--rl-accent-soft);
+  }
+  50% {
+    box-shadow: 0 0 0 4px var(--rl-accent-highlight), 0 0 0 12px var(--rl-accent-soft);
+  }
+}
+
+.rl-tour-spotlight {
+  position: fixed;
+  pointer-events: none;
+  z-index: 90;
+  border-radius: 10px;
+  animation: rl-spotlight-pulse 1.5s ease-in-out infinite;
+}

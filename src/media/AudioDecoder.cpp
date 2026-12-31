@@ -13,6 +13,8 @@ AudioDecoder::~AudioDecoder() {
 
 Result<void> AudioDecoder::open(const std::filesystem::path& path) {
     close();
+    media_path_ = path;
+    suspended_.store(false, std::memory_order_release);
 
     auto fmt_res = openInputFormat(path);
     if (!fmt_res.ok()) {
@@ -146,8 +148,77 @@ Result<void> AudioDecoder::open(const std::filesystem::path& path) {
     return Result<void>::success();
 }
 
+void AudioDecoder::suspend() {
+    if (!is_open_.load(std::memory_order_acquire) || suspended_.load(std::memory_order_acquire)) {
+        return;
+    }
+
+    is_open_.store(false, std::memory_order_release);
+    if (worker_thread_.joinable()) {
+        worker_thread_.request_stop();
+        worker_cv_.notify_all();
+        worker_thread_.join();
+    }
+
+    swr_ctx_.reset();
+    codec_ctx_.reset();
+    format_ctx_.reset();
+    audio_stream_index_ = -1;
+
+    {
+        std::lock_guard<std::mutex> lock(ring_mutex_);
+        ring_samples_.clear();
+        ring_samples_.shrink_to_fit();
+        clearRingLocked();
+    }
+    suspended_.store(true, std::memory_order_release);
+}
+
+Result<void> AudioDecoder::wakeup(TimecodeMs initial_seek_ms) {
+    if (is_open_.load(std::memory_order_acquire) && !suspended_.load(std::memory_order_acquire)) {
+        if (initial_seek_ms > 0) {
+            seekToTimeMs(initial_seek_ms);
+        }
+        return Result<void>::success();
+    }
+    if (media_path_.empty()) {
+        return Result<void>::failure(ErrorCode::InvalidArgument, "AudioDecoder cannot wakeup without media path");
+    }
+    const std::filesystem::path saved_path = media_path_;
+    auto res = open(saved_path);
+    if (res.ok() && hasAudio() && initial_seek_ms > 0) {
+        seekToTimeMs(initial_seek_ms);
+    }
+    return res;
+}
+
+bool AudioDecoder::checkAndCorrectSampleDrift(int64_t expected_sample_pos) {
+    std::lock_guard<std::mutex> lock(ring_mutex_);
+    if (!anchor_valid_) {
+        return false;
+    }
+    const int64_t current_sample_pos =
+        (anchor_time_ms_ * kOutputSampleRate) / 1000 + consumed_frames_since_anchor_;
+    const int64_t drift = expected_sample_pos - current_sample_pos;
+    if (std::abs(drift) <= kMaxAllowedMismatchSamples) {
+        return false;
+    }
+    if (drift > 0) {
+        // Skip ahead within buffered ring frames.
+        const size_t skip = std::min<size_t>(available_frames_, static_cast<size_t>(drift));
+        read_pos_ = (read_pos_ + skip) % kRingCapacityFrames;
+        available_frames_ -= skip;
+        consumed_frames_since_anchor_ += static_cast<int64_t>(skip);
+    } else {
+        // Re-anchor smoothly backward by zero-padding deficit (caller ramps gain).
+        consumed_frames_since_anchor_ += drift;
+    }
+    return true;
+}
+
 void AudioDecoder::close() {
     is_open_.store(false, std::memory_order_release);
+    suspended_.store(false, std::memory_order_release);
     has_audio_.store(false, std::memory_order_release);
 
     if (worker_thread_.joinable()) {
@@ -160,6 +231,7 @@ void AudioDecoder::close() {
     codec_ctx_.reset();
     format_ctx_.reset();
     audio_stream_index_ = -1;
+    media_path_.clear();
 
     std::lock_guard<std::mutex> lock(ring_mutex_);
     ring_samples_.clear();

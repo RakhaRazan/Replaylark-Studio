@@ -17,18 +17,27 @@ uniform int uColorSpace;
 // 0 = limited (studio swing 16..235 / 16..240), 1 = full (0..255)
 uniform int uFullRange;
 
+// Phase E5: Zero-VRAM stabilization UV warp (identity when disabled).
+uniform int uStabEnabled;
+uniform mat3 u_stab_uv_matrix;
+
 void main() {
-    float y = texture(uTexY, vTexCoord).r;
+    vec2 uvSample = vTexCoord;
+    if (uStabEnabled != 0) {
+        uvSample = clamp((u_stab_uv_matrix * vec3(vTexCoord, 1.0)).xy, vec2(0.0), vec2(1.0));
+    }
+
+    float y = texture(uTexY, uvSample).r;
     float u = 0.5;
     float v = 0.5;
 
     if (uPixelFormat == 0) {
-        vec2 uv = texture(uTexU, vTexCoord).rg;
+        vec2 uv = texture(uTexU, uvSample).rg;
         u = uv.r;
         v = uv.g;
     } else {
-        u = texture(uTexU, vTexCoord).r;
-        v = texture(uTexV, vTexCoord).r;
+        u = texture(uTexU, uvSample).r;
+        v = texture(uTexV, uvSample).r;
     }
 
     if (uFullRange == 0) {
