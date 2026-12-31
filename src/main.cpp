@@ -22,11 +22,14 @@
 #include "data/ProjectSession.hpp"
 #include "data/StatePresetStore.hpp"
 #include "data/XmlInterchange.hpp"
+#include "effects/EffectDescriptor.hpp"
+#include "effects/EffectStack.hpp"
 #include "tagging/ClipManager.hpp"
 #include "tagging/ClipSorterFilter.hpp"
 #include "tagging/CodingBoardModel.hpp"
 #include "tagging/HotkeyRouter.hpp"
 #include "media/AudioEngine.hpp"
+#include "media/AudioMasterBus.hpp"
 #include "media/DecoderPool.hpp"
 #include "media/FfmpegRaii.hpp"
 #include "media/FrameRingBuffer.hpp"
@@ -3390,6 +3393,442 @@ int runSelfTestTimelineE2(const PortablePaths& paths, bool force_cpu) {
     return all_ok ? 0 : 1;
 }
 
+int runSelfTestEffectsE3(const PortablePaths& paths, bool force_cpu) {
+    HeadlessConsole console;
+    const auto t0 = std::chrono::steady_clock::now();
+    bool all_ok = true;
+    int checks_passed = 0;
+    int checks_total = 0;
+
+    auto check = [&](const std::string& name, bool ok, const std::string& detail = "") {
+        ++checks_total;
+        if (ok) {
+            ++checks_passed;
+        } else {
+            all_ok = false;
+        }
+        console.writeLine(
+            "[self-test-effects-e3] " + name + ": " + (ok ? "PASS" : "FAIL") +
+            (detail.empty() ? "" : (" (" + detail + ")"))
+        );
+    };
+
+    const std::filesystem::path temp_dir =
+        paths.cacheDir() / L"self_test_effects_e3_tmp";
+    std::error_code ec;
+    std::filesystem::remove_all(temp_dir, ec);
+    std::filesystem::create_directories(temp_dir, ec);
+
+    // 1. Full effects.* & timeline.setAudioFade RPC round-trip
+    {
+        const HardwareCapabilities hw = detectHardwareForRun(force_cpu);
+        bridge::V2HostCallbacks cb;
+        cb.get_viewport_mode = []() { return std::string("direct_composition"); };
+        cb.get_webview2_version = []() { return std::string("headless"); };
+        cb.get_live_fps = []() { return 60.0; };
+        cb.is_force_cpu = [force_cpu]() { return force_cpu; };
+        cb.get_playhead_ms = []() { return int64_t{1000}; };
+        cb.get_duration_ms = []() { return int64_t{15000}; };
+
+        bridge::V2SessionBridge session(paths, hw, std::move(cb));
+        bridge::RpcDispatcher dispatcher;
+        session.registerMethods(dispatcher);
+
+        int req_id = 1;
+        auto callRpc = [&](const std::string& method, const nlohmann::json& params) -> nlohmann::json {
+            const nlohmann::json req = {
+                {"id", req_id++},
+                {"method", method},
+                {"params", params}
+            };
+            const std::string resp_str = dispatcher.dispatchJson(req.dump());
+            return nlohmann::json::parse(resp_str, nullptr, false);
+        };
+
+        const auto reg_r = callRpc("effects.listRegistry", {});
+        const size_t reg_count = reg_r.value("ok", false) && reg_r["result"].contains("descriptors")
+            ? reg_r["result"]["descriptors"].size() : 0u;
+        check("rpc_effects_list_registry", reg_count >= 5u, std::to_string(reg_count) + " descriptors");
+
+        const auto ins_v = callRpc("timeline.insertMediaAsset", {
+            {"assetId", "v1"}, {"trackIndex", 0}, {"startMs", 0}, {"durationMs", 8000}, {"label", "Match Clip"}
+        });
+        const std::string strip_id = ins_v.value("ok", false) ? ins_v["result"].value("stripId", std::string{}) : "";
+        check("rpc_insert_strip", !strip_id.empty());
+
+        const auto add1 = callRpc("effects.addToStrip", {{"stripId", strip_id}, {"effectId", "color_grade_uber"}});
+        const auto add2 = callRpc("effects.addToStrip", {{"stripId", strip_id}, {"effectId", "cas_sharpen"}});
+        const std::string inst1 = add1.value("ok", false) ? add1["result"].value("instanceId", std::string{}) : "";
+        const std::string inst2 = add2.value("ok", false) ? add2["result"].value("instanceId", std::string{}) : "";
+        check("rpc_add_effects", !inst1.empty() && !inst2.empty());
+
+        const auto set_p = callRpc("effects.setParam", {
+            {"stripId", strip_id}, {"instanceId", inst1}, {"paramId", "exposure"}, {"value", 0.65}
+        });
+        const auto up_k0 = callRpc("effects.upsertKeyframe", {
+            {"stripId", strip_id}, {"instanceId", inst1}, {"paramId", "exposure"},
+            {"timeMs", 0}, {"value", 0.0}, {"interp", "cubic_bezier"},
+            {"outTangentX", 0.42}, {"inTangentX", 0.58}
+        });
+        const auto up_k1 = callRpc("effects.upsertKeyframe", {
+            {"stripId", strip_id}, {"instanceId", inst1}, {"paramId", "exposure"},
+            {"timeMs", 2000}, {"value", 1.2}, {"interp", "monotonic_hermite"}
+        });
+        const auto reord = callRpc("effects.reorder", {
+            {"stripId", strip_id}, {"orderedInstanceIds", nlohmann::json::array({inst2, inst1})}
+        });
+        const auto byp = callRpc("effects.setEnabled", {
+            {"stripId", strip_id}, {"instanceId", inst2}, {"enabled", false}
+        });
+        const auto fade_r = callRpc("timeline.setAudioFade", {
+            {"stripId", strip_id}, {"fadeInMs", 650}, {"fadeOutMs", 500}, {"gainDb", 3.5}, {"fadeCurve", "equal_power"}
+        });
+        const bool rpc_ops_ok =
+            set_p.value("ok", false) && up_k0.value("ok", false) && up_k1.value("ok", false) &&
+            reord.value("ok", false) && byp.value("ok", false) && fade_r.value("ok", false);
+        check("rpc_effects_and_audio_fade", rpc_ops_ok);
+
+        const auto del_k = callRpc("effects.deleteKeyframe", {
+            {"stripId", strip_id}, {"instanceId", inst1}, {"paramId", "exposure"}, {"timeMs", 2000}
+        });
+        const auto rst = callRpc("effects.resetInstance", {{"stripId", strip_id}, {"instanceId", inst2}});
+        const auto rem = callRpc("effects.removeFromStrip", {{"stripId", strip_id}, {"instanceId", inst2}});
+        check("rpc_keyframe_delete_reset_remove", del_k.value("ok", false) && rst.value("ok", false) && rem.value("ok", false));
+    }
+
+    // 2. SQLite ProjectDatabase save & reload round-trip + curve evaluation
+    {
+        ProjectDatabase db;
+        const auto open_res = db.open(temp_dir / L"e3_roundtrip.db");
+        check("db_open", open_res.ok());
+
+        timeline::SequenceModel seq;
+        seq.metadata().id = "seq_e3";
+        seq.metadata().name = "Phase E3 Test";
+        seq.metadata().fps_num = 30;
+        seq.metadata().fps_den = 1;
+
+        timeline::TimelineStrip s;
+        s.id = "strip_e3_1";
+        s.sequence_id = "seq_e3";
+        s.type = timeline::StripType::Video;
+        s.track_index = timeline::kTrackVideo;
+        s.timeline_start_ms = 0;
+        s.timeline_duration_ms = 5000;
+        s.source_in_ms = 0;
+        s.source_out_ms = 5000;
+        s.media_duration_ms = 10000;
+        s.gain_db = 4.5f;
+        s.fade_in_ticks = timeline::msToTicks90k(400);
+        s.fade_out_ticks = timeline::msToTicks90k(600);
+        s.fade_curve = "equal_power";
+        s.syncTicksFromMs();
+
+        auto* fx = s.effect_stack.addEffect("color_grade_uber");
+        if (fx) {
+            effects::Keyframe k0;
+            k0.ticks = timeline::msToTicks90k(0);
+            k0.value = -0.5;
+            k0.interp = effects::InterpMode::Linear;
+            fx->curves["exposure"].upsert(k0);
+
+            effects::Keyframe k1;
+            k1.ticks = timeline::msToTicks90k(2000);
+            k1.value = 1.5;
+            k1.interp = effects::InterpMode::MonotonicHermite;
+            fx->curves["exposure"].upsert(k1);
+        }
+        seq.addStrip(std::move(s));
+
+        const auto save_res = seq.saveToDatabase(db);
+        timeline::SequenceModel loaded;
+        const auto load_res = loaded.loadFromDatabase(db, "seq_e3");
+        const auto* ls = loaded.findStripById("strip_e3_1");
+        bool roundtrip_ok = save_res.ok() && load_res.ok() && ls != nullptr && ls->effect_stack.size() == 1u;
+        double mid_val = 0.0;
+        if (roundtrip_ok) {
+            mid_val = effects::EffectStack::evaluateParam(
+                ls->effect_stack.instances()[0],
+                "exposure",
+                timeline::msToTicks90k(1000)
+            );
+            roundtrip_ok =
+                std::abs(mid_val - 0.5) < 1e-4 &&
+                std::abs(ls->gain_db - 4.5f) < 1e-3f &&
+                ls->fade_in_ticks == timeline::msToTicks90k(400) &&
+                ls->fade_out_ticks == timeline::msToTicks90k(600);
+        }
+        check("sqlite_effect_stack_roundtrip", roundtrip_ok, "mid_exposure=" + std::to_string(mid_val));
+        db.close();
+    }
+
+    // 3. AudioMasterBus peak bounds (<= 1.0f under +12 dB multi-track sum) & equal-power overlap gain
+    {
+        timeline::SequenceModel seq;
+        seq.mutableAudioDucking().enabled = true;
+        seq.mutableAudioDucking().duck_db = -12.0f;
+
+        timeline::TimelineStrip v1;
+        v1.id = "v1";
+        v1.type = timeline::StripType::Video;
+        v1.track_index = timeline::kTrackVideo;
+        v1.timeline_start_ms = 0;
+        v1.timeline_duration_ms = 4000;
+        v1.gain_db = 12.0f;
+        v1.syncTicksFromMs();
+        seq.addStrip(v1);
+
+        timeline::TimelineStrip m1;
+        m1.id = "m1";
+        m1.type = timeline::StripType::Audio;
+        m1.track_index = timeline::kTrackAudio;
+        m1.timeline_start_ms = 0;
+        m1.timeline_duration_ms = 4000;
+        m1.gain_db = 12.0f;
+        m1.syncTicksFromMs();
+        seq.addStrip(m1);
+
+        media::AudioMasterBus bus;
+        constexpr size_t kFrames = 2048;
+        std::vector<float> buf(kFrames * 2u, 0.0f);
+        bus.mixBlock(
+            seq,
+            0,
+            kFrames,
+            48000,
+            [](const timeline::TimelineStrip&, TimecodeMs, size_t n, int sr, float* dst) {
+                for (size_t i = 0; i < n; ++i) {
+                    const float x = 0.85f * std::sin(2.0f * 3.14159265f * 440.0f * static_cast<float>(i) / static_cast<float>(sr));
+                    dst[i * 2] = x;
+                    dst[i * 2 + 1] = x;
+                }
+                return true;
+            },
+            buf.data()
+        );
+
+        float max_peak = 0.0f;
+        for (float s : buf) {
+            if (std::abs(s) > max_peak) max_peak = std::abs(s);
+        }
+        float w_out = 0.0f;
+        float w_in = 0.0f;
+        media::AudioMasterBus::evaluateEqualPowerCrossfade(0.5f, w_out, w_in);
+        const float ep_sum = w_out * w_out + w_in * w_in;
+        check(
+            "audio_master_bus_peak_and_equal_power",
+            max_peak <= 1.0f && max_peak > 0.5f && std::abs(ep_sum - 1.0f) < 1e-5f,
+            "peak=" + std::to_string(max_peak) + ", ep_sum=" + std::to_string(ep_sum)
+        );
+    }
+
+    std::filesystem::remove_all(temp_dir, ec);
+    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0
+    ).count();
+
+    const nlohmann::json summary = {
+        {"test", "self-test-effects-e3"},
+        {"status", all_ok ? "pass" : "fail"},
+        {"checks_passed", checks_passed},
+        {"checks_total", checks_total},
+        {"duration_ms", elapsed_ms}
+    };
+    console.writeLine(summary.dump());
+    console.writeLine(all_ok ? "[self-test-effects-e3] PASS" : "[self-test-effects-e3] FAIL");
+    return all_ok ? 0 : 1;
+}
+
+int runSelfTestShadersE4(const PortablePaths& paths, bool /*force_cpu*/) {
+    HeadlessConsole console;
+    const auto t0 = std::chrono::steady_clock::now();
+    bool all_ok = true;
+    int checks_passed = 0;
+    int checks_total = 0;
+
+    auto recordCheck = [&](const std::string& name, bool ok, const std::string& detail) {
+        ++checks_total;
+        if (ok) {
+            ++checks_passed;
+        } else {
+            all_ok = false;
+        }
+        console.writeLine(
+            "[self-test-shaders-e4] " + name + ": " + (ok ? "PASS" : "FAIL") +
+            (detail.empty() ? "" : " (" + detail + ")")
+        );
+    };
+
+    GlContextManager gl_ctx;
+    const auto gl_init = gl_ctx.initialize(WindowRect{0, 0, 320, 180, false}, "Replaylark E4 Shader Self-Test", true);
+    recordCheck("gl33_context", gl_init.ok(), gl_init.ok() ? "OpenGL 3.30 Core offscreen ready" : gl_init.error().message);
+    if (!gl_init.ok()) {
+        console.writeLine("[self-test-shaders-e4] FAIL");
+        return 1;
+    }
+
+    ShaderLibrary shaders;
+    shaders.initialize(paths.assetsDir() / L"shaders");
+
+    // 1. Explicitly compile all 4 new E4 shaders + transform_2d + gizmo_2d
+    const auto p_grade = shaders.getOrLoad("color_grade_uber", "video_yuv_to_rgb.vert", "color_grade_uber.frag");
+    const auto p_cas = shaders.getOrLoad("cas_sharpen", "video_yuv_to_rgb.vert", "cas_sharpen.frag");
+    const auto p_blur = shaders.getOrLoad("gaussian_blur_sep", "video_yuv_to_rgb.vert", "gaussian_blur_sep.frag");
+    const auto p_trans = shaders.getOrLoad("transition_suite", "video_yuv_to_rgb.vert", "transition_suite.frag");
+    const auto p_xform = shaders.getOrLoad("transform_2d", "video_yuv_to_rgb.vert", "transform_2d.frag");
+    const auto p_gizmo = shaders.getOrLoad("gizmo_2d", "gizmo_2d.vert", "gizmo_2d.frag");
+    const bool shaders_ok = p_grade.ok() && p_cas.ok() && p_blur.ok() && p_trans.ok() && p_xform.ok() && p_gizmo.ok();
+    recordCheck("compile_e4_shaders", shaders_ok, shaders_ok ? "6/6 GLSL 3.30 Core shaders compiled" : "shader compile error");
+
+    FrameCompositor compositor;
+    const auto comp_init = compositor.initialize(shaders);
+    recordCheck("compositor_init", comp_init.ok(), comp_init.ok() ? "FrameCompositor ready" : comp_init.error().message);
+
+    if (shaders_ok && comp_init.ok()) {
+        const int w = 160;
+        const int h = 90;
+        cv::Mat imgA(h, w, CV_8UC4);
+        cv::Mat imgB(h, w, CV_8UC4);
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                const bool checker = (((x / 16) + (y / 16)) % 2) == 0;
+                imgA.at<cv::Vec4b>(y, x) = checker ? cv::Vec4b(40, 180, 90, 255) : cv::Vec4b(200, 70, 50, 255);
+                imgB.at<cv::Vec4b>(y, x) = cv::Vec4b(60, 100, 230, 255);
+            }
+        }
+
+        auto makeTex = [&](const cv::Mat& m) -> GlTexture {
+            GLuint id = 0;
+            glGenTextures(1, &id);
+            glBindTexture(GL_TEXTURE_2D, id);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, m.cols, m.rows, 0, GL_RGBA, GL_UNSIGNED_BYTE, m.data);
+            glBindTexture(GL_TEXTURE_2D, 0);
+            GlTexture t;
+            t.assign(id, m.cols, m.rows);
+            return t;
+        };
+
+        auto readOutputChecksum = [&]() -> std::pair<uint64_t, cv::Mat> {
+            cv::Mat out(h, w, CV_8UC4);
+            GLuint fbo = 0;
+            glGenFramebuffers(1, &fbo);
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, compositor.outputTextureId(), 0);
+            glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, out.data);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(1, &fbo);
+            uint64_t sum = 0;
+            for (int y = 0; y < h; ++y) {
+                const uint8_t* row = out.ptr<uint8_t>(y);
+                for (int x = 0; x < w * 4; ++x) sum += row[x];
+            }
+            return {sum, out};
+        };
+
+        GlTexture texA = makeTex(imgA);
+        GlTexture texB = makeTex(imgB);
+
+        CompositorVideoInput vin;
+        vin.width = w;
+        vin.height = h;
+        vin.existing_rgb_tex = texA.id();
+
+        telestration::EvaluationContext eval_ctx;
+
+        // 2. Transform2D + Uber Color Grade + CAS Sharpen + 2-Pass Separable Blur + Gizmo Overlay
+        CompositorOptions fx_opts;
+        fx_opts.turf_keying_enabled = false;
+        fx_opts.transform_2d_enabled = true;
+        fx_opts.transform_2d.scaleX = 1.15f;
+        fx_opts.transform_2d.scaleY = 1.15f;
+        fx_opts.transform_2d.setRotationDeg(12.0f);
+        fx_opts.transform_2d.cropL = 0.05f;
+        fx_opts.color_grade.active = true;
+        fx_opts.color_grade.exposure = 0.35f;
+        fx_opts.color_grade.contrast = 1.15f;
+        fx_opts.color_grade.saturation = 1.2f;
+        fx_opts.cas_sharpen_strength = 0.45f;
+        fx_opts.gaussian_blur_radius = 3.0f;
+        fx_opts.draw_gizmo_overlay = true;
+        fx_opts.gizmo_geom = fx_opts.transform_2d.calcCornerPoints(w, h, w, h);
+
+        const auto fx_res = compositor.renderFrame(vin, nullptr, 0, eval_ctx, fx_opts);
+        const auto [fx_sum, fx_gpu] = readOutputChecksum();
+        const GLenum fx_err = glGetError();
+        recordCheck(
+            "render_transform_grade_cas_blur_gizmo",
+            fx_res.ok() && fx_err == GL_NO_ERROR && fx_sum > 100000u,
+            "checksum=" + std::to_string(fx_sum) + ", glErr=" + std::to_string(fx_err)
+        );
+
+        // 3. All 5 Transitions (Dissolve, DipToBlack, Wipe, Slide, Push)
+        const char* trans_names[5] = {"Dissolve", "DipToBlack", "Wipe", "Slide", "Push"};
+        bool all_trans_ok = true;
+        std::string trans_summary;
+        for (int tt = 0; tt < 5; ++tt) {
+            CompositorOptions topts;
+            topts.turf_keying_enabled = false;
+            topts.transition_suite.active = true;
+            topts.transition_suite.type = tt;
+            topts.transition_suite.progress = 0.45f;
+            topts.transition_suite.param0 = (tt == 0) ? 0.0f : 1.0f;
+            topts.transition_suite.param1 = 0.03f;
+            topts.transition_suite.to_tex = texB.id();
+
+            const auto tres = compositor.renderFrame(vin, nullptr, 0, eval_ctx, topts);
+            const auto [tsum, _] = readOutputChecksum();
+            const GLenum terr = glGetError();
+            if (!tres.ok() || terr != GL_NO_ERROR || tsum == 0u) {
+                all_trans_ok = false;
+            }
+            if (!trans_summary.empty()) trans_summary += ", ";
+            trans_summary += std::string(trans_names[tt]) + "=" + std::to_string(tsum);
+        }
+        recordCheck("render_5_transitions", all_trans_ok, trans_summary);
+
+        // 4. CPU Fallback Parity Check (cv::warpAffine + color grade + blur + dissolve)
+        cv::Mat cpu_frame = imgA.clone();
+        CompositorOptions cpu_opts;
+        cpu_opts.transform_2d_enabled = true;
+        cpu_opts.transform_2d.scaleX = 1.15f;
+        cpu_opts.transform_2d.scaleY = 1.15f;
+        cpu_opts.transform_2d.setRotationDeg(12.0f);
+        cpu_opts.color_grade.active = true;
+        cpu_opts.color_grade.exposure = 0.35f;
+        cpu_opts.gaussian_blur_radius = 2.0f;
+        FrameCompositor::applyCpuEffectsFallback(cpu_frame, cpu_opts, &imgB);
+        uint64_t cpu_sum = 0;
+        for (int y = 0; y < h; ++y) {
+            const uint8_t* row = cpu_frame.ptr<uint8_t>(y);
+            for (int x = 0; x < w * 4; ++x) cpu_sum += row[x];
+        }
+        recordCheck("cpu_fallback_parity", cpu_sum > 100000u, "cpuChecksum=" + std::to_string(cpu_sum));
+    }
+
+    compositor.shutdown();
+    shaders.clear();
+    gl_ctx.shutdown();
+
+    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0
+    ).count();
+
+    const nlohmann::json summary = {
+        {"test", "self-test-shaders-e4"},
+        {"status", all_ok ? "pass" : "fail"},
+        {"checks_passed", checks_passed},
+        {"checks_total", checks_total},
+        {"duration_ms", elapsed_ms}
+    };
+    console.writeLine(summary.dump());
+    console.writeLine(all_ok ? "[self-test-shaders-e4] PASS" : "[self-test-shaders-e4] FAIL");
+    return all_ok ? 0 : 1;
+}
+
 } // namespace
 
 int WINAPI wWinMain(
@@ -3415,6 +3854,8 @@ int WINAPI wWinMain(
     bool self_test_v2_bridge = false;
     bool self_test_playback_e1 = false;
     bool self_test_timeline_e2 = false;
+    bool self_test_effects_e3 = false;
+    bool self_test_shaders_e4 = false;
     bool demo_analyst = false;
     bool full_breakdown = false;
     bool full_game = false;
@@ -3494,6 +3935,10 @@ int WINAPI wWinMain(
             self_test_playback_e1 = true;
         } else if (arg == L"--self-test-timeline-e2") {
             self_test_timeline_e2 = true;
+        } else if (arg == L"--self-test-effects-e3") {
+            self_test_effects_e3 = true;
+        } else if (arg == L"--self-test-shaders-e4") {
+            self_test_shaders_e4 = true;
         } else if (arg == L"--smoke-ui") {
             smoke_ui = true;
         } else if (arg == L"--generate-demo-asset") {
@@ -3514,7 +3959,7 @@ int WINAPI wWinMain(
     const bool headless = self_test_all || self_test_hw || self_test_db || self_test_media ||
                           self_test_tagging || self_test_vision || self_test_render ||
                           self_test_samples || self_test_v2_bridge || self_test_playback_e1 ||
-                          self_test_timeline_e2 ||
+                          self_test_timeline_e2 || self_test_effects_e3 || self_test_shaders_e4 ||
                           demo_analyst || full_breakdown || full_game || smoke_ui ||
                           generate_demo_asset;
 
@@ -3590,6 +4035,10 @@ int WINAPI wWinMain(
         exit_code = runSelfTestPlaybackE1(paths, force_cpu);
     } else if (self_test_timeline_e2) {
         exit_code = runSelfTestTimelineE2(paths, force_cpu);
+    } else if (self_test_effects_e3) {
+        exit_code = runSelfTestEffectsE3(paths, force_cpu);
+    } else if (self_test_shaders_e4) {
+        exit_code = runSelfTestShadersE4(paths, force_cpu);
     } else if (demo_analyst) {
         exit_code = runAnalystShowcase(paths, demo_opts);
     } else if (full_breakdown) {

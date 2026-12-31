@@ -1544,7 +1544,60 @@ Result<void> OffscreenRenderer::renderFrameRgba(
     // Keyframed Tactical Camera Zoom/Pan normalized crop rect (pixel-locked with 3D homography + turf keying).
     options.camera_crop_rect = sequence.evaluateCameraTransform(timeline_ms);
 
-    // 6. Execute 4-pass GPU FrameCompositor.
+    // Phase E4: Populate per-clip EffectStack (Transform2D, Uber Color Grade, CAS Sharpen, Gaussian Blur)
+    if (video_strip != nullptr) {
+        const timeline::Ticks90k clip_local_ticks = timeline::msToTicks90k(
+            std::max<TimecodeMs>(0, timeline_ms - video_strip->timeline_start_ms)
+        );
+        FrameCompositor::populateEffectsFromStack(
+            options,
+            video_strip->effect_stack,
+            clip_local_ticks,
+            target_width_,
+            target_height_
+        );
+    }
+
+    // Phase E4: Evaluate unified 5-transition suite for active OverlapTransition on kTrackVideo
+    const timeline::Ticks90k now_ticks = timeline::msToTicks90k(timeline_ms);
+    for (const auto& ov : sequence.overlaps()) {
+        if (ov.track_index == timeline::kTrackVideo &&
+            now_ticks >= ov.start_ticks && now_ticks < ov.end_ticks &&
+            ov.end_ticks > ov.start_ticks) {
+            const float prog = std::clamp(
+                static_cast<float>(now_ticks - ov.start_ticks) /
+                    static_cast<float>(ov.end_ticks - ov.start_ticks),
+                0.0f,
+                1.0f
+            );
+            int suite_type = 0; // Dissolve / Crossfade
+            if (ov.transition_type == "dip_to_black") suite_type = 1;
+            else if (ov.transition_type == "wipe") suite_type = 2;
+            else if (ov.transition_type == "slide") suite_type = 3;
+            else if (ov.transition_type == "push") suite_type = 4;
+
+            const auto* rear_strip = sequence.findStripById(ov.rear_strip_id);
+            if (rear_strip != nullptr) {
+                cv::Mat rear_rgba;
+                if (decodeStripFrameToRgba(*rear_strip, timeline_ms, ctx, rear_rgba)) {
+                    uploadRgbaTexture(transition_video_tex_, rear_rgba.data, target_width_, target_height_);
+                    options.transition_suite.active = true;
+                    options.transition_suite.type = suite_type;
+                    options.transition_suite.progress = prog;
+                    options.transition_suite.param0 = static_cast<float>(ov.direction);
+                    options.transition_suite.param1 = ov.feather;
+                    options.transition_suite.to_tex = transition_video_tex_.id();
+                }
+            } else if (suite_type == 1) {
+                options.transition_suite.active = true;
+                options.transition_suite.type = 1;
+                options.transition_suite.progress = prog;
+            }
+            break;
+        }
+    }
+
+    // 6. Execute GPU FrameCompositor (enforcing locked E4 pipeline order).
     const auto render_res = compositor_.renderFrame(
         video_input,
         active_scene,

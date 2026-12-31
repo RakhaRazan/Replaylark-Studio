@@ -2,6 +2,7 @@
 
 #include "core/Types.hpp"
 #include "data/ProjectDatabase.hpp"
+#include "effects/EffectStack.hpp"
 #include "telestration/AnimationEvaluator.hpp"
 
 #include <nlohmann/json.hpp>
@@ -112,7 +113,9 @@ struct OverlapTransition {
     std::string rear_strip_id;
     Ticks90k start_ticks = 0;
     Ticks90k end_ticks = 0;
-    std::string transition_type = "crossfade"; // "crossfade" | "dip_to_black" | "equal_power"
+    std::string transition_type = "crossfade"; // "crossfade" | "dissolve" | "dip_to_black" | "wipe" | "slide" | "push" | "equal_power"
+    int direction = 0;                         // 0=Left->Right, 1=Right->Left, 2=Top->Bottom, 3=Bottom->Top
+    float feather = 0.02f;                     // Wipe / Luma-burn smoothstep feather [0.002, 0.25]
 
     nlohmann::json toJson() const;
     static OverlapTransition fromJson(const nlohmann::json& j);
@@ -369,6 +372,13 @@ struct TimelineStrip {
     ImageOverlayPayload image_overlay;
     AudioClipPayload audio_clip;
     std::string payload_json = "{}";
+
+    // Phase E3: Per-clip audio mastering & flat ordered EffectStack.
+    float gain_db = 0.0f; // [-24.0..+12.0 dB]
+    Ticks90k fade_in_ticks = 0;
+    Ticks90k fade_out_ticks = 0;
+    std::string fade_curve = "equal_power"; // "equal_power" | "linear" | "s_curve"
+    effects::EffectStack effect_stack;
 
     TimecodeMs timelineEndMs() const noexcept {
         return timeline_start_ms + timeline_duration_ms;

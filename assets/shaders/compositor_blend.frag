@@ -107,9 +107,9 @@ void main() {
     // 1. ColorMatte
     col = mix(col, uColorMatte.rgb, clamp(uColorMatte.a, 0.0, 1.0));
 
-    // 2. Telestration3D (pre-keyed against turf mask in Pass 3)
+    // 2. Telestration3D (pre-keyed against turf mask in Pass 3; premultiplied Porter-Duff Over)
     vec4 tele = texture(uTelestrationTex, sceneUv);
-    col = mix(col, tele.rgb, clamp(tele.a, 0.0, 1.0));
+    col = tele.rgb + col * (1.0 - clamp(tele.a, 0.0, 1.0));
 
     // 2.5 Magnifier / Zoom Loupes (sampling high-res uVideoTex BEFORE telestration burn-in)
     if (uMagnifierCount > 0) {

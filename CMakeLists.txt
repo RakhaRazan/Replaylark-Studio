@@ -112,6 +112,7 @@ add_library(ReplaylarkCoreLib STATIC
     src/media/VideoDecoder.cpp
     src/media/AudioDecoder.cpp
     src/media/AudioEngine.cpp
+    src/media/AudioMasterBus.cpp
     src/media/DecoderPool.cpp
     src/media/VoiceOverRecorder.cpp
     src/media/ProxyGenerator.cpp
@@ -139,11 +140,14 @@ add_library(ReplaylarkCoreLib STATIC
     src/telestration/objects/TextCalloutObject.cpp
     src/telestration/objects/MagnifierObject.cpp
     src/timeline/SequenceModel.cpp
+    src/effects/KeyframeCurve.cpp
+    src/effects/EffectStack.cpp
     src/timeline/TimeRemapper.cpp
     src/timeline/TimelineOperations.cpp
     src/timeline/TimelineSnapIndex.cpp
     src/timeline/EditAlgebra.cpp
     src/timeline/TitleCardBuilder.cpp
+    src/render/Transform2D.cpp
     src/render/VideoEncoder.cpp
     src/board2d/BoardDocument.cpp
     src/board2d/BoardAnimator.cpp
@@ -604,7 +608,41 @@ add_test(
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 )
 
-set_tests_properties(test_coding_board_xml test_packet_index_vfr test_tagging_engine test_homography_accuracy test_telestration_scene test_time_remapper_stopframe test_board2d_and_report test_onnx_bytetrack test_i18n_parity test_hw_fallback_probe test_v2_broadcast_visuals test_v2_time_camera_audio test_e1_playback_engine test_e2_timeline_algebra PROPERTIES
+add_executable(test_e3_effects_audio
+    tests/test_e3_effects_audio.cpp
+)
+
+replaylark_apply_common_options(test_e3_effects_audio)
+
+target_link_libraries(test_e3_effects_audio PRIVATE
+    ReplaylarkCoreLib
+    GTest::gtest_main
+)
+
+add_test(
+    NAME test_e3_effects_audio
+    COMMAND test_e3_effects_audio
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+)
+
+add_executable(test_e4_gizmo_shaders
+    tests/test_e4_gizmo_shaders.cpp
+)
+
+replaylark_apply_common_options(test_e4_gizmo_shaders)
+
+target_link_libraries(test_e4_gizmo_shaders PRIVATE
+    ReplaylarkCoreLib
+    GTest::gtest_main
+)
+
+add_test(
+    NAME test_e4_gizmo_shaders
+    COMMAND test_e4_gizmo_shaders
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+)
+
+set_tests_properties(test_coding_board_xml test_packet_index_vfr test_tagging_engine test_homography_accuracy test_telestration_scene test_time_remapper_stopframe test_board2d_and_report test_onnx_bytetrack test_i18n_parity test_hw_fallback_probe test_v2_broadcast_visuals test_v2_time_camera_audio test_e1_playback_engine test_e2_timeline_algebra test_e3_effects_audio test_e4_gizmo_shaders PROPERTIES
     ENVIRONMENT "PATH=${CMAKE_SOURCE_DIR}/runtime;$ENV{PATH}"
 )
 

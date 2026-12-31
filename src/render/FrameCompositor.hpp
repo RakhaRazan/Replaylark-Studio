@@ -1,13 +1,17 @@
 #pragma once
 
 #include "core/Types.hpp"
+#include "effects/EffectStack.hpp"
 #include "render/GlContextManager.hpp"
 #include "render/ShaderLibrary.hpp"
+#include "render/Transform2D.hpp"
 #include "telestration/SceneGraph.hpp"
 #include "vision/TurfSegmentation.hpp"
 
 #include <glad/glad.h>
+#include <opencv2/core/mat.hpp>
 
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -76,6 +80,38 @@ struct CompositorVideoInput {
     GLuint existing_rgb_tex = 0;
 };
 
+struct UberColorGradeParams {
+    bool active = false;
+    float exposure = 0.0f;
+    float brightness = 0.0f;
+    float contrast = 1.0f;
+    float saturation = 1.0f;
+    float gamma = 1.0f;
+    float temperature = 0.0f;
+    float tint = 0.0f;
+
+    bool isNeutral() const noexcept {
+        return !active || (
+            std::abs(exposure) < 1.0e-4f &&
+            std::abs(brightness) < 1.0e-4f &&
+            std::abs(contrast - 1.0f) < 1.0e-4f &&
+            std::abs(saturation - 1.0f) < 1.0e-4f &&
+            std::abs(gamma - 1.0f) < 1.0e-4f &&
+            std::abs(temperature) < 1.0e-4f &&
+            std::abs(tint) < 1.0e-4f
+        );
+    }
+};
+
+struct TransitionSuiteParams {
+    bool active = false;
+    int type = 0; // 0=Dissolve, 1=DipToBlack, 2=Wipe, 3=Slide, 4=Push
+    float progress = 0.0f;
+    float param0 = 0.0f; // direction (0..3) or lumaBurn (0/1)
+    float param1 = 0.02f; // smoothstep feather
+    GLuint to_tex = 0;
+};
+
 struct CompositorOptions {
     bool turf_keying_enabled = true;
     vision::TurfHsvParams turf_params;
@@ -83,7 +119,7 @@ struct CompositorOptions {
     GLuint overlay_tex = 0;
     GLuint burnout_tex = 0;
 
-    // Clip transition (0 = None, 1 = Crossfade, 2 = DipToBlack).
+    // Legacy clip transition (0 = None, 1 = Crossfade, 2 = DipToBlack).
     GLuint transition_video_tex = 0;
     int transition_mode = 0;
     float transition_blend = 0.0f;
@@ -108,13 +144,26 @@ struct CompositorOptions {
 
     // Keyframed Tactical Camera Zoom/Pan normalized crop rect (default = full frame).
     RectF camera_crop_rect{0.0f, 0.0f, 1.0f, 1.0f};
+
+    // Phase E4: Transform2D (applied AFTER 3D Homography + Turf Keying + Telestration)
+    bool transform_2d_enabled = false;
+    render::Transform2DParams transform_2d;
+
+    // Phase E4: GLSL 3.30 Core Shader Suite (applied AFTER Transform2D, BEFORE Lower-Third/Watermark)
+    UberColorGradeParams color_grade;
+    float cas_sharpen_strength = 0.0f;
+    float gaussian_blur_radius = 0.0f;
+    TransitionSuiteParams transition_suite;
+
+    // Phase E4: Dual-mode Gizmo overlay (drawn in GL inside gl_hwnd_ for child_hwnd_fallback)
+    bool draw_gizmo_overlay = false;
+    render::TransformGizmoGeometry gizmo_geom;
 };
 
-// 4-Pass OpenGL 3.3 Core Frame Compositor:
-// Pass 1: YUV -> RGB (videoFbo)
-// Pass 2: RGB -> R8 Turf Mask (turfMaskFbo; bypassed with 0 ms cost when disabled)
-// Pass 3A/3B: 3D/2D Telestration & Offside Plane (telestrationFbo)
-// Pass 4: Final Z-order Composite (finalOutputFbo)
+// OpenGL 3.30 Core Frame Compositor enforcing the locked E4 pipeline order:
+// Source Video -> [E5 Stabilization Slot (identity hook)] -> 3D Pitch Homography + Turf Keying + Telestration
+// -> Transform2D -> Uber Color Grade / CAS Sharpen / Separable Blur / Overlap Transitions
+// -> Lower-Third / Watermark -> [Optional child_hwnd_fallback Gizmo Overlay].
 class FrameCompositor {
 public:
     FrameCompositor() = default;
@@ -127,6 +176,23 @@ public:
     void shutdown() noexcept;
 
     bool isInitialized() const noexcept { return initialized_; }
+
+    // Populates Transform2D + Uber Color Grade + CAS Sharpen + Gaussian Blur from E3 EffectStack.
+    static void populateEffectsFromStack(
+        CompositorOptions& opts,
+        const effects::EffectStack& stack,
+        effects::Ticks90k clip_local_ticks,
+        int out_w,
+        int out_h
+    ) noexcept;
+
+    // CPU fallback equivalent (cv::warpAffine + color grade + GaussianBlur + 5-transition blend)
+    // for --force-cpu export parity.
+    static void applyCpuEffectsFallback(
+        cv::Mat& rgba_in_out,
+        const CompositorOptions& options,
+        const cv::Mat* transition_to_rgba = nullptr
+    );
 
     Result<void> renderFrame(
         const CompositorVideoInput& video,
@@ -154,12 +220,21 @@ private:
         bool turf_key_active
     );
     void runPass4Composite(
+        GLuint target_fbo,
         GLuint video_rgb_tex,
         const telestration::SceneGraph* scene,
         int64_t scene_time_ms,
         const telestration::EvaluationContext& eval_ctx,
-        const CompositorOptions& options
+        const CompositorOptions& options,
+        bool include_top_overlays
     );
+    void runPassTransform2D(GLuint src_tex, GLuint dst_fbo, const render::Transform2DParams& params);
+    void runPassColorGrade(GLuint src_tex, GLuint dst_fbo, const UberColorGradeParams& grade);
+    void runPassCasSharpen(GLuint src_tex, GLuint dst_fbo, float strength);
+    void runPassGaussianBlur(GLuint src_tex, GLuint ping_fbo, GLuint ping_tex, GLuint dst_fbo, float radius);
+    void runPassTransitionSuite(GLuint from_tex, GLuint dst_fbo, const TransitionSuiteParams& trans);
+    void runPassTopOverlays(GLuint src_tex, GLuint dst_fbo, const CompositorOptions& options);
+    void runPassGizmoOverlay(GLuint target_fbo, const render::TransformGizmoGeometry& geom);
 
     bool initialized_ = false;
     int width_ = 0;
@@ -171,11 +246,19 @@ private:
     const GlShaderProgram* prog_telestration_3d_ = nullptr;
     const GlShaderProgram* prog_offside_plane_ = nullptr;
     const GlShaderProgram* prog_compositor_blend_ = nullptr;
+    const GlShaderProgram* prog_transform_2d_ = nullptr;
+    const GlShaderProgram* prog_color_grade_ = nullptr;
+    const GlShaderProgram* prog_cas_sharpen_ = nullptr;
+    const GlShaderProgram* prog_gaussian_blur_ = nullptr;
+    const GlShaderProgram* prog_transition_suite_ = nullptr;
+    const GlShaderProgram* prog_gizmo_2d_ = nullptr;
 
-    // RAII FBOs (lazily resized only on resolution change).
+    // RAII FBOs (lazily resized only on resolution change; <= 2 ping-pong RGBA8 FBOs:
+    // effect_ping_fbo_ + final_output_fbo_).
     GlFramebuffer video_fbo_;
     GlFramebuffer turf_mask_fbo_;
     GlFramebuffer telestration_fbo_;
+    GlFramebuffer effect_ping_fbo_;
     GlFramebuffer final_output_fbo_;
 
     // RAII YUV plane textures & 1x1 white fallback mask texture.
@@ -189,6 +272,8 @@ private:
     GLuint mesh_vao_ = 0;
     GLuint mesh_vbo_ = 0;
     size_t mesh_vbo_capacity_bytes_ = 0;
+    GLuint gizmo_vao_ = 0;
+    GLuint gizmo_vbo_ = 0;
 };
 
 } // namespace replaylark

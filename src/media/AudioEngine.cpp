@@ -273,6 +273,7 @@ StereoAudioLevels AudioEngine::stereoLevels() const noexcept {
     lv.right_rms_db = level_right_rms_db_.load(std::memory_order_acquire);
     lv.left_peak_db = level_left_peak_db_.load(std::memory_order_acquire);
     lv.right_peak_db = level_right_peak_db_.load(std::memory_order_acquire);
+    lv.duck_reduction_db = master_bus_.duckReductionDb();
     lv.clip_left = clip_left_.load(std::memory_order_acquire);
     lv.clip_right = clip_right_.load(std::memory_order_acquire);
     return lv;
@@ -493,10 +494,11 @@ void AudioEngine::onAudioCallback(float* output, uint32_t frame_count) {
     TimecodeMs end_pts_ms = last_audio_pts_ms_.load(std::memory_order_acquire);
 
     if (std::abs(r - 1.0) < 0.001) {
-        // Fast path: 1.0x direct copy + click-free gain ramp.
+        // Fast path: 1.0x direct copy + click-free gain ramp + single post-mix limiter.
         const size_t read = decoder_.readFrames(output, frame_count, &end_pts_ms);
         if (read > 0) {
             applyGainRamp(output, read, current_gain_, user_vol);
+            master_bus_.applyMasterLimiter(output, read, AudioDecoder::kOutputSampleRate);
             prev_sample_l_ = output[(read - 1) * 2];
             prev_sample_r_ = output[(read - 1) * 2 + 1];
             has_prev_sample_ = true;
@@ -551,6 +553,7 @@ void AudioEngine::onAudioCallback(float* output, uint32_t frame_count) {
     }
     resample_frac_ = pos - std::floor(pos);
     applyGainRamp(output, produced, current_gain_, user_vol);
+    master_bus_.applyMasterLimiter(output, produced, AudioDecoder::kOutputSampleRate);
 
     hw_frames_played_.fetch_add(produced, std::memory_order_acq_rel);
     last_audio_pts_ms_.store(end_pts_ms, std::memory_order_release);

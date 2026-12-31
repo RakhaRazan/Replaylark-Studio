@@ -1,4 +1,5 @@
 #include "render/ExportJobQueue.hpp"
+#include "media/AudioMasterBus.hpp"
 #include "core/PortablePaths.hpp"
 #include "render/GlContextManager.hpp"
 
@@ -64,6 +65,7 @@ Result<ExportProgress> renderSequenceSpanToFile(
 
     std::vector<uint8_t> rgba_frame;
     std::vector<float> audio_chunk;
+    media::AudioMasterBus export_master_bus;
     int64_t total_audio_samples_emitted = 0;
 
     for (int64_t frame_idx = 0; frame_idx < total_frames; ++frame_idx) {
@@ -112,8 +114,21 @@ Result<ExportProgress> renderSequenceSpanToFile(
                     if (audio_chunk.size() < n_frames * 2u) {
                         audio_chunk.resize(n_frames * 2u, 0.0f);
                     }
+                    export_master_bus.applyMasterLimiter(
+                        audio_chunk.data(),
+                        n_frames,
+                        enc_cfg.audio_sample_rate
+                    );
                 } else {
                     audio_chunk.assign(n_frames * 2u, 0.0f);
+                    export_master_bus.mixBlock(
+                        sequence,
+                        t_ms,
+                        n_frames,
+                        enc_cfg.audio_sample_rate,
+                        nullptr,
+                        audio_chunk.data()
+                    );
                 }
 
                 const auto push_a = encoder.pushAudioSamples(audio_chunk.data(), n_frames);

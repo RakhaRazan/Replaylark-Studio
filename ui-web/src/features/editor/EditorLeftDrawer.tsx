@@ -2,6 +2,7 @@ import type { EditorToolId, TimelineSequencePayload } from "../../bridge/rpc";
 import { useI18n } from "../../i18n/useI18n";
 import type { ToastKind } from "../../stores/appStore";
 import { DrawingRail } from "./DrawingRail";
+import { FxBrowserPanel } from "./FxBrowserPanel";
 import { MediaBinPanel } from "./MediaBinPanel";
 
 export type LeftDrawerTabId = "drawing" | "media" | "fx";
@@ -10,20 +11,26 @@ export interface EditorLeftDrawerProps {
   projectId: string;
   activeTab: LeftDrawerTabId;
   activeTool: EditorToolId;
+  selectedStripId?: string | null;
+  selectedOverlapId?: string | null;
   onSelectTab: (tab: LeftDrawerTabId) => void;
   onSelectTool: (tool: EditorToolId) => void;
   onSequenceChange: (seq: TimelineSequencePayload) => void;
   onPushToast: (message: string, kind?: ToastKind) => void;
+  onActivateGizmoForStrip?: (stripId: string) => void;
 }
 
 export function EditorLeftDrawer({
   projectId,
   activeTab,
   activeTool,
+  selectedStripId = null,
+  selectedOverlapId = null,
   onSelectTab,
   onSelectTool,
   onSequenceChange,
   onPushToast,
+  onActivateGizmoForStrip,
 }: EditorLeftDrawerProps) {
   const { t } = useI18n();
   const drawerOpen = activeTab !== "drawing";
@@ -114,12 +121,13 @@ export function EditorLeftDrawer({
               onPushToast={onPushToast}
             />
           ) : (
-            <div className="flex flex-1 flex-col gap-2 p-3 text-xs">
-              <div className="font-semibold">{t("mediabin_e2.tab_fx")}</div>
-              <p className="text-[11px] opacity-70">
-                {t("mediabin_e2.fx_placeholder")}
-              </p>
-            </div>
+            <FxBrowserPanel
+              selectedStripId={selectedStripId}
+              selectedOverlapId={selectedOverlapId}
+              onSequenceChange={onSequenceChange}
+              onPushToast={onPushToast}
+              onActivateGizmoForStrip={onActivateGizmoForStrip}
+            />
           )}
         </aside>
       )}

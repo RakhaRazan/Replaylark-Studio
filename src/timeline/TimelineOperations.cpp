@@ -357,6 +357,9 @@ Result<void> TimelineOperations::trimStripEdge(
             );
             strip->source_in_ms = new_src_in;
             strip->timeline_start_ms = std::max<TimecodeMs>(0, strip->timeline_start_ms + actual_tl_delta);
+            if (actual_tl_delta != 0) {
+                strip->effect_stack.shiftOnLeftTrim(msToTicks90k(actual_tl_delta));
+            }
             strip->timeline_duration_ms = (strip->type == StripType::Video)
                 ? TimeRemapper::effectiveDurationMs(*strip)
                 : static_cast<TimecodeMs>(

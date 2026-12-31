@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import {
   rpcBridge,
   type BrandingStatePayload,
+  type EffectDescriptorItem,
   type EditorToolId,
   type FrameScenePayload,
   type MonitorZoomMode,
@@ -26,6 +27,7 @@ import { EditorInspector } from "./EditorInspector";
 import { EditorLeftDrawer, type LeftDrawerTabId } from "./EditorLeftDrawer";
 import { MiniToolbar } from "./MiniToolbar";
 import { PitchModeHeader } from "./PitchModeHeader";
+import { TransformGizmo } from "./TransformGizmo";
 
 const ExportModal = lazy(() => import("../timeline/ExportModal"));
 
@@ -140,6 +142,11 @@ export default function EditorWorkspace({
   const [branding, setBranding] = useState<BrandingStatePayload>(EMPTY_BRANDING);
   const [sequence, setSequence] = useState<TimelineSequencePayload>(EMPTY_SEQUENCE);
   const [exportOpen, setExportOpen] = useState(false);
+  const [selectedStripId, setSelectedStripId] = useState<string | null>(null);
+  const [selectedOverlapId, setSelectedOverlapId] = useState<string | null>(null);
+  const [gizmoActive, setGizmoActive] = useState(false);
+  const [autoKeyframe, setAutoKeyframe] = useState(false);
+  const [effectDescriptors, setEffectDescriptors] = useState<EffectDescriptorItem[]>([]);
   const [activeTool, setActiveTool] = useState<EditorToolId>("select");
   const [leftDrawerTab, setLeftDrawerTab] = useState<LeftDrawerTabId>("drawing");
   const [isCompactViewport, setIsCompactViewport] = useState(() =>
@@ -177,16 +184,18 @@ export default function EditorWorkspace({
 
   const refreshScene = useCallback(async () => {
     try {
-      const [sc, br, seq] = await Promise.all([
+      const [sc, br, seq, reg] = await Promise.all([
         rpcBridge.invoke<FrameScenePayload>("telestration.getFrameScene", {
           timeMs: playheadMsRef.current,
         }),
         rpcBridge.invoke<BrandingStatePayload>("branding.getState"),
         rpcBridge.invoke<TimelineSequencePayload>("timeline.getSequence"),
+        rpcBridge.invoke<{ descriptors?: EffectDescriptorItem[] }>("effects.listRegistry"),
       ]);
       if (sc && Array.isArray(sc.objects)) setScene(sc);
       if (br && br.watermark) setBranding(br);
       if (seq && Array.isArray(seq.tracks)) setSequence(seq);
+      if (reg && Array.isArray(reg.descriptors)) setEffectDescriptors(reg.descriptors);
     } catch {
       // Ignore
     }
@@ -517,6 +526,40 @@ export default function EditorWorkspace({
     }
   };
 
+  const toggleGizmoMode = useCallback(
+    (nextActive: boolean, stripIdOverride?: string | null) => {
+      const targetStrip = stripIdOverride ?? selectedStripId;
+      setGizmoActive(nextActive);
+      if (nextActive) {
+        setActiveTool("select");
+        setCalibratingManual(false);
+        setReanchoringObjectId(null);
+      }
+      void rpcBridge
+        .invoke("transform.setGizmoActive", {
+          active: nextActive,
+          stripId: targetStrip ?? "",
+          autoKeyframe,
+        })
+        .catch(() => {});
+    },
+    [autoKeyframe, selectedStripId]
+  );
+
+  const toggleAutoKeyframeMode = useCallback(() => {
+    setAutoKeyframe((prev) => {
+      const next = !prev;
+      void rpcBridge
+        .invoke("transform.setGizmoActive", {
+          active: gizmoActive,
+          stripId: selectedStripId ?? "",
+          autoKeyframe: next,
+        })
+        .catch(() => {});
+      return next;
+    });
+  }, [gizmoActive, selectedStripId]);
+
   const selectedObjects = scene.objects.filter((o) =>
     selectedIds.includes(o.id)
   );
@@ -529,15 +572,19 @@ export default function EditorWorkspace({
         projectId={projectId}
         activeTab={leftDrawerTab}
         activeTool={activeTool}
+        selectedStripId={selectedStripId}
+        selectedOverlapId={selectedOverlapId ?? sequence.overlaps?.[0]?.id ?? null}
         onSelectTab={setLeftDrawerTab}
         onSelectTool={(tool) => {
           onSetEditDomain("editor");
+          if (gizmoActive) toggleGizmoMode(false);
           setActiveTool(tool);
           setCalibratingManual(false);
           setReanchoringObjectId(null);
         }}
         onSequenceChange={setSequence}
         onPushToast={onPushToast}
+        onActivateGizmoForStrip={(sid) => toggleGizmoMode(true, sid)}
       />
 
       {/* Center Column: Pitch Mode Header + Video Stage / Vector HUD + TransportBar */}
@@ -548,6 +595,10 @@ export default function EditorWorkspace({
           calibratingManual={calibratingManual}
           turfKeyEnabled={scene.turfKeying.enabled}
           dimmingEnabled={scene.dimming.enabled}
+          gizmoActive={gizmoActive}
+          autoKeyframe={autoKeyframe}
+          onToggleGizmo={() => toggleGizmoMode(!gizmoActive)}
+          onToggleAutoKeyframe={toggleAutoKeyframeMode}
           videoWidth={scene.videoWidth}
           videoHeight={scene.videoHeight}
           monitorZoom={monitorZoom}
@@ -680,6 +731,17 @@ export default function EditorWorkspace({
             onReturnToSelect={() => setActiveTool("select")}
           />
 
+          {/* Phase E4: DirectComposition SVG Transform2D Gizmo (child_hwnd_fallback draws in GL) */}
+          {!isChildHwnd && gizmoActive && (
+            <TransformGizmo
+              active={gizmoActive}
+              stripId={selectedStripId}
+              autoKeyframe={autoKeyframe}
+              playheadMsRef={playheadMsRef}
+              onSequenceChange={setSequence}
+            />
+          )}
+
           {/* In DirectComposition mode, float MiniToolbar over selected object */}
           {!isChildHwnd && selectedObjects.length > 0 && (
             <MiniToolbar
@@ -740,7 +802,24 @@ export default function EditorWorkspace({
           releaseAirspaceLock={releaseAirspaceLock}
           onDomainActive={() => onSetEditDomain("timeline")}
           onSequenceChange={setSequence}
+          onSelectStripId={(id) => {
+            setSelectedStripId(id);
+            if (id) {
+              setSelectedIds([]);
+              if (gizmoActive) {
+                void rpcBridge
+                  .invoke("transform.setGizmoActive", {
+                    active: true,
+                    stripId: id,
+                    autoKeyframe,
+                  })
+                  .catch(() => {});
+              }
+            }
+          }}
+          onSelectOverlapId={(oid) => setSelectedOverlapId(oid)}
           onSelectTelestrationId={(id) => {
+            setSelectedStripId(null);
             onSetEditDomain("editor");
             setSelectedIds([id]);
           }}
@@ -782,6 +861,22 @@ export default function EditorWorkspace({
         pitchMode={scene.pitchMode}
         objects={scene.objects}
         selectedIds={selectedIds}
+        gizmoActive={gizmoActive}
+        autoKeyframe={autoKeyframe}
+        onToggleGizmo={() => toggleGizmoMode(!gizmoActive)}
+        onToggleAutoKeyframe={toggleAutoKeyframeMode}
+        selectedStrip={
+          selectedStripId
+            ? sequence.strips.find((s) => s.id === selectedStripId) ?? null
+            : null
+        }
+        audioDucking={sequence.audioDucking}
+        effectDescriptors={effectDescriptors}
+        playheadMsRef={playheadMsRef}
+        onSequenceChange={setSequence}
+        onSeekTimelineMs={(ms) => {
+          void rpcBridge.invoke("playback.seek", { timeMs: ms }).catch(() => {});
+        }}
         dimming={scene.dimming}
         turfKeying={scene.turfKeying}
         branding={branding}

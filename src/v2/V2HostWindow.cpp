@@ -2441,11 +2441,44 @@ LRESULT CALLBACK V2HostWindow::hostWndProc(HWND hwnd, UINT msg, WPARAM wparam, L
 }
 
 LRESULT CALLBACK V2HostWindow::glChildWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
+    HWND parent = GetParent(hwnd);
     if (msg == WM_KEYDOWN) {
-        HWND parent = GetParent(hwnd);
         if (parent) {
             SendMessageW(parent, WM_KEYDOWN, wparam, lparam);
             return 0;
+        }
+    }
+    auto* self = parent
+        ? reinterpret_cast<V2HostWindow*>(GetWindowLongPtrW(parent, GWLP_USERDATA))
+        : nullptr;
+    if (self && self->session_bridge_ && self->session_bridge_->isGizmoActive()) {
+        if (msg == WM_LBUTTONDOWN || msg == WM_MOUSEMOVE || msg == WM_LBUTTONUP) {
+            RECT rc{};
+            GetClientRect(hwnd, &rc);
+            const float cw = static_cast<float>(std::max<LONG>(1, rc.right - rc.left));
+            const float ch = static_cast<float>(std::max<LONG>(1, rc.bottom - rc.top));
+            const float nx = std::clamp(static_cast<float>(GET_X_LPARAM(lparam)) / cw, 0.0f, 1.0f);
+            const float ny = std::clamp(static_cast<float>(GET_Y_LPARAM(lparam)) / ch, 0.0f, 1.0f);
+            const bool shift = (wparam & MK_SHIFT) != 0;
+
+            if (msg == WM_LBUTTONDOWN) {
+                SetCapture(hwnd);
+                if (self->session_bridge_->handleChildHwndGizmoPointer(0, nx, ny, shift)) {
+                    self->renderOpenGlFrame();
+                    return 0;
+                }
+            } else if (msg == WM_MOUSEMOVE && (wparam & MK_LBUTTON)) {
+                if (self->session_bridge_->handleChildHwndGizmoPointer(1, nx, ny, shift)) {
+                    self->renderOpenGlFrame();
+                    return 0;
+                }
+            } else if (msg == WM_LBUTTONUP) {
+                ReleaseCapture();
+                if (self->session_bridge_->handleChildHwndGizmoPointer(2, nx, ny, shift)) {
+                    self->renderOpenGlFrame();
+                    return 0;
+                }
+            }
         }
     }
     return DefWindowProcW(hwnd, msg, wparam, lparam);

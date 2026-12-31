@@ -9,10 +9,13 @@
 #include "core/PortablePaths.hpp"
 #include "core/SettingsManager.hpp"
 #include "data/ProjectDatabase.hpp"
+#include "effects/EffectDescriptor.hpp"
+#include "effects/EffectStack.hpp"
 #include "media/ThumbnailStripGen.hpp"
 #include "media/VoiceOverRecorder.hpp"
 #include "render/ExportJobQueue.hpp"
 #include "render/FrameCompositor.hpp"
+#include "render/Transform2D.hpp"
 #include "report/PdfReportWriter.hpp"
 #include "report/ReportDataAggregator.hpp"
 #include "report/ReportSnapshotter.hpp"
@@ -149,11 +152,20 @@ public:
     TimecodeMs sequenceDurationMs() const;
 
     // Renders the active telestration SceneGraph (dimming, turf key, magnifiers, 9 tools)
-    // directly through FrameCompositor on the OpenGL render thread.
+    // and Phase E4 Transform2D / FX / Gizmo directly through FrameCompositor on the OpenGL render thread.
     bool renderSceneWithCompositor(
         FrameCompositor& compositor,
         const CompositorVideoInput& video_in,
         int64_t time_ms
+    );
+
+    // Phase E4: Dual-mode Gizmo support for child_hwnd_fallback glChildWndProc.
+    bool isGizmoActive() const noexcept;
+    bool handleChildHwndGizmoPointer(
+        int event_type, // 0 = down, 1 = move, 2 = up
+        float norm_x,
+        float norm_y,
+        bool shift_down
     );
 
 private:
@@ -302,6 +314,17 @@ private:
     std::vector<V2StoryboardItem> report_storyboard_;
     std::atomic<bool> report_export_running_{false};
     std::jthread report_export_thread_;
+
+    // Phase E4: Video Transform2D Gizmo state (shared between RPC/CanvasHud & child_hwnd_fallback).
+    std::atomic<bool> gizmo_active_{false};
+    std::string gizmo_strip_id_;
+    bool gizmo_auto_keyframe_ = false;
+    render::GizmoHitHandle gizmo_drag_handle_ = render::GizmoHitHandle::None;
+    render::Transform2DParams gizmo_drag_start_params_;
+    Vec2 gizmo_drag_start_px_{};
+    timeline::SequenceModelSnapshot gizmo_drag_before_snap_;
+    bool gizmo_drag_has_before_snap_ = false;
+    std::chrono::steady_clock::time_point last_gizmo_readout_emit_;
 };
 
 } // namespace replaylark::bridge

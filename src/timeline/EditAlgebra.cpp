@@ -540,6 +540,9 @@ Result<Ticks90k> EditAlgebra::trimStripClamped(
             s->start_ticks += effective_delta;
             s->duration_ticks = std::max(frame_ticks, s->duration_ticks - effective_delta);
             s->source_in_ticks = std::max<Ticks90k>(0, s->source_in_ticks + effective_delta);
+            if (effective_delta != 0) {
+                s->effect_stack.shiftOnLeftTrim(effective_delta);
+            }
         } else {
             s->duration_ticks = std::max(frame_ticks, s->duration_ticks + effective_delta);
             s->source_out_ticks = std::max(s->source_in_ticks + frame_ticks, s->source_out_ticks + effective_delta);
@@ -693,6 +696,9 @@ Result<Ticks90k> EditAlgebra::rippleTrim(
         const Ticks90k clamped_d = std::clamp(delta_ticks, min_d, max_d);
         target->source_in_ticks += clamped_d;
         target->duration_ticks -= clamped_d;
+        if (clamped_d != 0) {
+            target->effect_stack.shiftOnLeftTrim(clamped_d);
+        }
         target->syncMsFromTicks();
         actual_shift = -clamped_d;
     } else {
@@ -790,6 +796,9 @@ Result<Ticks90k> EditAlgebra::rollingEdit(
     b->start_ticks += clamped;
     b->duration_ticks -= clamped;
     b->source_in_ticks += clamped;
+    if (clamped != 0) {
+        b->effect_stack.shiftOnLeftTrim(clamped);
+    }
     b->syncMsFromTicks();
 
     reconcileTrackOverlaps(after.strips, after.overlaps, a->track_index);
@@ -913,6 +922,9 @@ Result<Ticks90k> EditAlgebra::slideEdit(const std::string& strip_id, Ticks90k de
         c->start_ticks += clamped;
         c->duration_ticks -= clamped;
         c->source_in_ticks += clamped;
+        if (clamped != 0) {
+            c->effect_stack.shiftOnLeftTrim(clamped);
+        }
         c->syncMsFromTicks();
     }
 
@@ -1201,7 +1213,11 @@ Result<void> EditAlgebra::setOverlapTransition(
     const std::string& transition_type
 ) {
     if (transition_type != "crossfade" &&
+        transition_type != "dissolve" &&
         transition_type != "dip_to_black" &&
+        transition_type != "wipe" &&
+        transition_type != "slide" &&
+        transition_type != "push" &&
         transition_type != "equal_power") {
         return Result<void>::failure(ErrorCode::InvalidArgument, "Unsupported overlap transition type");
     }

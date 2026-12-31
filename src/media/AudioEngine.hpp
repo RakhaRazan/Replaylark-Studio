@@ -3,6 +3,7 @@
 #include "core/Clock.hpp"
 #include "core/Types.hpp"
 #include "media/AudioDecoder.hpp"
+#include "media/AudioMasterBus.hpp"
 
 #include <atomic>
 #include <filesystem>
@@ -24,6 +25,7 @@ struct StereoAudioLevels {
     float right_rms_db = -60.0f;
     float left_peak_db = -60.0f;
     float right_peak_db = -60.0f;
+    float duck_reduction_db = 0.0f;
     bool clip_left = false;
     bool clip_right = false;
 };
@@ -93,9 +95,11 @@ public:
         return audio_clock_active_.load(std::memory_order_acquire);
     }
 
-    // Lock-free stereo peak & RMS VU metering.
+    // Lock-free stereo peak & RMS VU metering (+ VO ducking gain reduction dB).
     StereoAudioLevels stereoLevels() const noexcept;
     void resetClipLatch() noexcept;
+    AudioMasterBus& masterBus() noexcept { return master_bus_; }
+    const AudioMasterBus& masterBus() const noexcept { return master_bus_; }
 
     // Pure testable per-sample click-free gain ramp helper (5-15 ms cosine/linear ramp).
     static void applyGainRamp(
@@ -149,6 +153,7 @@ private:
     std::atomic<bool> clip_right_{false};
 
     // Callback-only gain ramp & resampler state (zero mutex, zero alloc in callback).
+    AudioMasterBus master_bus_;
     std::vector<float> callback_scratch_;
     float current_gain_ = 0.0f;
     double resample_frac_ = 0.0;

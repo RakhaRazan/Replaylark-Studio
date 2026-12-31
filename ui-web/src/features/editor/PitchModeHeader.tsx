@@ -1,9 +1,11 @@
-import { useState } from "react";
-import type {
-  EditorToolId,
-  MonitorZoomMode,
-  PitchModeId,
-  ViewportCompositionMode,
+import { useEffect, useRef, useState } from "react";
+import {
+  rpcBridge,
+  type EditorToolId,
+  type GizmoReadoutTelemetry,
+  type MonitorZoomMode,
+  type PitchModeId,
+  type ViewportCompositionMode,
 } from "../../bridge/rpc";
 import { useI18n } from "../../i18n/useI18n";
 
@@ -13,6 +15,10 @@ export interface PitchModeHeaderProps {
   calibratingManual: boolean;
   turfKeyEnabled: boolean;
   dimmingEnabled: boolean;
+  gizmoActive?: boolean;
+  autoKeyframe?: boolean;
+  onToggleGizmo?: () => void;
+  onToggleAutoKeyframe?: () => void;
   videoWidth?: number;
   videoHeight?: number;
   monitorZoom?: MonitorZoomMode;
@@ -41,6 +47,10 @@ export function PitchModeHeader({
   calibratingManual,
   turfKeyEnabled,
   dimmingEnabled,
+  gizmoActive = false,
+  autoKeyframe = false,
+  onToggleGizmo,
+  onToggleAutoKeyframe,
   videoWidth = 1280,
   videoHeight = 720,
   monitorZoom = "fit",
@@ -60,8 +70,27 @@ export function PitchModeHeader({
 }: PitchModeHeaderProps) {
   const { t } = useI18n();
   const [dockedText, setDockedText] = useState("");
+  const gizmoReadoutRef = useRef<HTMLSpanElement | null>(null);
   const showDockedTextInput =
     viewportMode === "child_hwnd_fallback" && activeTool === "text_callout";
+
+  // 60 Hz hygiene: imperative live readout for child_hwnd_fallback Gizmo drags (0 React re-renders!)
+  useEffect(() => {
+    const unsub = rpcBridge.subscribeTelemetry<GizmoReadoutTelemetry>(
+      "telemetry.gizmoReadout",
+      (ev) => {
+        const el = gizmoReadoutRef.current;
+        if (!el) return;
+        if (ev.dragging && typeof ev.scalePct === "number") {
+          el.style.display = "inline-block";
+          el.textContent = `Pos ${Math.round(ev.posX ?? 0)},${Math.round(ev.posY ?? 0)} | ${Math.round(ev.scalePct)}% | ${(ev.rotationDeg ?? 0).toFixed(1)}deg`;
+        } else {
+          el.style.display = "none";
+        }
+      }
+    );
+    return () => unsub();
+  }, []);
 
   const aspectBadge =
     videoWidth > 0 && videoHeight > 0
@@ -222,6 +251,34 @@ export function PitchModeHeader({
             </button>
           </>
         )}
+        {onToggleGizmo && (
+          <button
+            type="button"
+            onClick={onToggleGizmo}
+            title={t("transform_e4.gizmo_toggle_tip")}
+            className={`rl-btn px-2 py-1 text-[11px] ${
+              gizmoActive ? "rl-btn-primary" : ""
+            }`}
+          >
+            {t("transform_e4.gizmo_btn")}
+          </button>
+        )}
+        {gizmoActive && onToggleAutoKeyframe && (
+          <button
+            type="button"
+            onClick={onToggleAutoKeyframe}
+            title={t("transform_e4.auto_kf_tip")}
+            className={`rl-btn px-1.5 py-1 text-[10px] ${
+              autoKeyframe ? "rl-btn-primary" : ""
+            }`}
+          >
+            {t("transform_e4.auto_kf")}
+          </button>
+        )}
+        <span
+          ref={gizmoReadoutRef}
+          className="hidden rounded bg-(--rl-bg-elevated) px-1.5 py-0.5 font-mono text-[10px] font-semibold text-(--rl-accent-text) tabular-nums"
+        />
         <button
           type="button"
           onClick={onToggleTurfKey}

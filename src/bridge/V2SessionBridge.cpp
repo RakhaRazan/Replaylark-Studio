@@ -3774,6 +3774,737 @@ void V2SessionBridge::registerMethods(RpcDispatcher& dispatcher) {
         return RpcResult::success({{"sequence", timelineSequenceToJsonLocked()}});
     });
 
+    // -----------------------------------------------------------------------
+    // Phase E3: Declarative EffectStack, Keyframe Curves & Audio Fades RPCs
+    // -----------------------------------------------------------------------
+    auto emitTimelineChanged = [this](const nlohmann::json& seq_j) {
+        if (host_cb_.post_event_json) {
+            host_cb_.post_event_json(RpcDispatcher::makePushEventJson("timeline.changed", seq_j));
+        }
+    };
+
+    dispatcher.registerMethod("effects.listRegistry", [](const nlohmann::json&) {
+        return RpcResult::success({
+            {"descriptors", effects::EffectRegistry::instance().toJson()}
+        });
+    });
+
+    dispatcher.registerMethod("effects.addToStrip", [this, emitTimelineChanged](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string strip_id = params.value("stripId", std::string{});
+        const std::string effect_id = params.value("effectId", std::string{});
+        if (strip_id.empty() || effect_id.empty()) {
+            return RpcResult::failure("INVALID_PARAMS", "effects.addToStrip requires 'stripId' and 'effectId'");
+        }
+        const auto* existing = sequence_model_.findStripById(strip_id);
+        if (!existing) {
+            return RpcResult::failure("NOT_FOUND", "Strip not found: " + strip_id);
+        }
+        if (sequence_model_.isTrackLocked(existing->track_index)) {
+            return RpcResult::failure("LOCKED_TRACK", "Track is locked");
+        }
+        if (!effects::EffectRegistry::instance().find(effect_id)) {
+            return RpcResult::failure("INVALID_PARAMS", "Unknown effectId: " + effect_id);
+        }
+
+        auto before = timeline::EditAlgebra::captureSnapshot(sequence_model_);
+        auto after = before;
+        std::string new_instance_id;
+        for (auto& s : after.strips) {
+            if (s.id == strip_id) {
+                if (auto* inst = s.effect_stack.addEffect(effect_id)) {
+                    new_instance_id = inst->instance_id;
+                }
+                break;
+            }
+        }
+        if (new_instance_id.empty()) {
+            return RpcResult::failure("EFFECT_ADD_FAILED", "Failed to add effect instance");
+        }
+        const auto commit = timeline::EditAlgebra::commitPureDelta(
+            sequence_model_,
+            timeline_cmd_stack_,
+            project_db_.isOpen() ? &project_db_ : nullptr,
+            "Add effect",
+            std::move(before),
+            std::move(after)
+        );
+        if (!commit.ok()) {
+            return RpcResult::failure("COMMIT_FAILED", commit.error().message);
+        }
+        const nlohmann::json seq_j = timelineSequenceToJsonLocked();
+        emitTimelineChanged(seq_j);
+        return RpcResult::success({{"instanceId", new_instance_id}, {"sequence", seq_j}});
+    });
+
+    dispatcher.registerMethod("effects.removeFromStrip", [this, emitTimelineChanged](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string strip_id = params.value("stripId", std::string{});
+        const std::string instance_id = params.value("instanceId", std::string{});
+        if (strip_id.empty() || instance_id.empty()) {
+            return RpcResult::failure("INVALID_PARAMS", "effects.removeFromStrip requires 'stripId' and 'instanceId'");
+        }
+        const auto* existing = sequence_model_.findStripById(strip_id);
+        if (!existing) {
+            return RpcResult::failure("NOT_FOUND", "Strip not found: " + strip_id);
+        }
+        if (sequence_model_.isTrackLocked(existing->track_index)) {
+            return RpcResult::failure("LOCKED_TRACK", "Track is locked");
+        }
+
+        auto before = timeline::EditAlgebra::captureSnapshot(sequence_model_);
+        auto after = before;
+        bool removed = false;
+        for (auto& s : after.strips) {
+            if (s.id == strip_id) {
+                removed = s.effect_stack.removeEffect(instance_id);
+                break;
+            }
+        }
+        if (!removed) {
+            return RpcResult::failure("NOT_FOUND", "Effect instance not found: " + instance_id);
+        }
+        const auto commit = timeline::EditAlgebra::commitPureDelta(
+            sequence_model_,
+            timeline_cmd_stack_,
+            project_db_.isOpen() ? &project_db_ : nullptr,
+            "Remove effect",
+            std::move(before),
+            std::move(after)
+        );
+        if (!commit.ok()) {
+            return RpcResult::failure("COMMIT_FAILED", commit.error().message);
+        }
+        const nlohmann::json seq_j = timelineSequenceToJsonLocked();
+        emitTimelineChanged(seq_j);
+        return RpcResult::success({{"sequence", seq_j}});
+    });
+
+    dispatcher.registerMethod("effects.reorder", [this, emitTimelineChanged](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string strip_id = params.value("stripId", std::string{});
+        if (strip_id.empty() || !params.contains("orderedInstanceIds") || !params["orderedInstanceIds"].is_array()) {
+            return RpcResult::failure("INVALID_PARAMS", "effects.reorder requires 'stripId' and 'orderedInstanceIds'");
+        }
+        const auto* existing = sequence_model_.findStripById(strip_id);
+        if (!existing) {
+            return RpcResult::failure("NOT_FOUND", "Strip not found: " + strip_id);
+        }
+        if (sequence_model_.isTrackLocked(existing->track_index)) {
+            return RpcResult::failure("LOCKED_TRACK", "Track is locked");
+        }
+        std::vector<std::string> order;
+        for (const auto& item : params["orderedInstanceIds"]) {
+            if (item.is_string()) order.push_back(item.get<std::string>());
+        }
+
+        auto before = timeline::EditAlgebra::captureSnapshot(sequence_model_);
+        auto after = before;
+        for (auto& s : after.strips) {
+            if (s.id == strip_id) {
+                s.effect_stack.reorder(order);
+                break;
+            }
+        }
+        const auto commit = timeline::EditAlgebra::commitPureDelta(
+            sequence_model_,
+            timeline_cmd_stack_,
+            project_db_.isOpen() ? &project_db_ : nullptr,
+            "Reorder effects",
+            std::move(before),
+            std::move(after)
+        );
+        if (!commit.ok()) {
+            return RpcResult::failure("COMMIT_FAILED", commit.error().message);
+        }
+        const nlohmann::json seq_j = timelineSequenceToJsonLocked();
+        emitTimelineChanged(seq_j);
+        return RpcResult::success({{"sequence", seq_j}});
+    });
+
+    dispatcher.registerMethod("effects.setEnabled", [this, emitTimelineChanged](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string strip_id = params.value("stripId", std::string{});
+        const std::string instance_id = params.value("instanceId", std::string{});
+        const bool enabled = params.value("enabled", true);
+        if (strip_id.empty() || instance_id.empty()) {
+            return RpcResult::failure("INVALID_PARAMS", "effects.setEnabled requires 'stripId' and 'instanceId'");
+        }
+        const auto* existing = sequence_model_.findStripById(strip_id);
+        if (!existing) {
+            return RpcResult::failure("NOT_FOUND", "Strip not found: " + strip_id);
+        }
+        if (sequence_model_.isTrackLocked(existing->track_index)) {
+            return RpcResult::failure("LOCKED_TRACK", "Track is locked");
+        }
+
+        auto before = timeline::EditAlgebra::captureSnapshot(sequence_model_);
+        auto after = before;
+        bool updated = false;
+        for (auto& s : after.strips) {
+            if (s.id == strip_id) {
+                updated = s.effect_stack.setEnabled(instance_id, enabled);
+                break;
+            }
+        }
+        if (!updated) {
+            return RpcResult::failure("NOT_FOUND", "Effect instance not found: " + instance_id);
+        }
+        const auto commit = timeline::EditAlgebra::commitPureDelta(
+            sequence_model_,
+            timeline_cmd_stack_,
+            project_db_.isOpen() ? &project_db_ : nullptr,
+            enabled ? "Enable effect" : "Bypass effect",
+            std::move(before),
+            std::move(after)
+        );
+        if (!commit.ok()) {
+            return RpcResult::failure("COMMIT_FAILED", commit.error().message);
+        }
+        const nlohmann::json seq_j = timelineSequenceToJsonLocked();
+        emitTimelineChanged(seq_j);
+        return RpcResult::success({{"sequence", seq_j}});
+    });
+
+    dispatcher.registerMethod("effects.resetInstance", [this, emitTimelineChanged](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string strip_id = params.value("stripId", std::string{});
+        const std::string instance_id = params.value("instanceId", std::string{});
+        if (strip_id.empty() || instance_id.empty()) {
+            return RpcResult::failure("INVALID_PARAMS", "effects.resetInstance requires 'stripId' and 'instanceId'");
+        }
+        const auto* existing = sequence_model_.findStripById(strip_id);
+        if (!existing) {
+            return RpcResult::failure("NOT_FOUND", "Strip not found: " + strip_id);
+        }
+        if (sequence_model_.isTrackLocked(existing->track_index)) {
+            return RpcResult::failure("LOCKED_TRACK", "Track is locked");
+        }
+
+        auto before = timeline::EditAlgebra::captureSnapshot(sequence_model_);
+        auto after = before;
+        bool reset_ok = false;
+        for (auto& s : after.strips) {
+            if (s.id == strip_id) {
+                reset_ok = s.effect_stack.resetToDefaults(instance_id);
+                break;
+            }
+        }
+        if (!reset_ok) {
+            return RpcResult::failure("NOT_FOUND", "Effect instance not found: " + instance_id);
+        }
+        const auto commit = timeline::EditAlgebra::commitPureDelta(
+            sequence_model_,
+            timeline_cmd_stack_,
+            project_db_.isOpen() ? &project_db_ : nullptr,
+            "Reset effect",
+            std::move(before),
+            std::move(after)
+        );
+        if (!commit.ok()) {
+            return RpcResult::failure("COMMIT_FAILED", commit.error().message);
+        }
+        const nlohmann::json seq_j = timelineSequenceToJsonLocked();
+        emitTimelineChanged(seq_j);
+        return RpcResult::success({{"sequence", seq_j}});
+    });
+
+    dispatcher.registerMethod("effects.setParam", [this, emitTimelineChanged](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string strip_id = params.value("stripId", std::string{});
+        const std::string instance_id = params.value("instanceId", std::string{});
+        const std::string param_id = params.value("paramId", std::string{});
+        if (strip_id.empty() || instance_id.empty() || param_id.empty() || !params.contains("value")) {
+            return RpcResult::failure("INVALID_PARAMS", "effects.setParam requires 'stripId', 'instanceId', 'paramId', 'value'");
+        }
+        const auto* existing = sequence_model_.findStripById(strip_id);
+        if (!existing) {
+            return RpcResult::failure("NOT_FOUND", "Strip not found: " + strip_id);
+        }
+        if (sequence_model_.isTrackLocked(existing->track_index)) {
+            return RpcResult::failure("LOCKED_TRACK", "Track is locked");
+        }
+
+        auto before = timeline::EditAlgebra::captureSnapshot(sequence_model_);
+        auto after = before;
+        bool updated = false;
+        for (auto& s : after.strips) {
+            if (s.id == strip_id) {
+                if (auto* inst = s.effect_stack.findById(instance_id)) {
+                    nlohmann::json val = params["value"];
+                    if (const auto* desc = effects::EffectRegistry::instance().find(inst->effect_id)) {
+                        if (const auto* pd = desc->findParam(param_id)) {
+                            if (val.is_number() && (pd->type == effects::ParamType::Float || pd->type == effects::ParamType::Int || pd->type == effects::ParamType::Enum)) {
+                                double num = std::clamp(val.get<double>(), pd->min_val, pd->max_val);
+                                val = (pd->type == effects::ParamType::Float) ? nlohmann::json(num) : nlohmann::json(static_cast<int>(std::llround(num)));
+                            }
+                        }
+                    }
+                    inst->params[param_id] = std::move(val);
+                    updated = true;
+                }
+                break;
+            }
+        }
+        if (!updated) {
+            return RpcResult::failure("NOT_FOUND", "Effect instance not found: " + instance_id);
+        }
+        const auto commit = timeline::EditAlgebra::commitPureDelta(
+            sequence_model_,
+            timeline_cmd_stack_,
+            project_db_.isOpen() ? &project_db_ : nullptr,
+            "Edit effect parameter",
+            std::move(before),
+            std::move(after)
+        );
+        if (!commit.ok()) {
+            return RpcResult::failure("COMMIT_FAILED", commit.error().message);
+        }
+        const nlohmann::json seq_j = timelineSequenceToJsonLocked();
+        emitTimelineChanged(seq_j);
+        return RpcResult::success({{"sequence", seq_j}});
+    });
+
+    dispatcher.registerMethod("effects.upsertKeyframe", [this, emitTimelineChanged](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string strip_id = params.value("stripId", std::string{});
+        const std::string instance_id = params.value("instanceId", std::string{});
+        const std::string param_id = params.value("paramId", std::string{});
+        if (strip_id.empty() || instance_id.empty() || param_id.empty() || !params.contains("timeMs") || !params.contains("value")) {
+            return RpcResult::failure("INVALID_PARAMS", "effects.upsertKeyframe requires 'stripId', 'instanceId', 'paramId', 'timeMs', 'value'");
+        }
+        const auto* existing = sequence_model_.findStripById(strip_id);
+        if (!existing) {
+            return RpcResult::failure("NOT_FOUND", "Strip not found: " + strip_id);
+        }
+        if (sequence_model_.isTrackLocked(existing->track_index)) {
+            return RpcResult::failure("LOCKED_TRACK", "Track is locked");
+        }
+
+        effects::Keyframe kf;
+        kf.ticks = timeline::msToTicks90k(params.value("timeMs", TimecodeMs{0}));
+        kf.value = params.value("value", 0.0);
+        kf.interp = effects::interpModeFromString(params.value("interp", std::string{"linear"}));
+        kf.out_tangent_x = params.value("outTangentX", 0.3333);
+        kf.out_tangent_y = params.value("outTangentY", 0.0);
+        kf.in_tangent_x = params.value("inTangentX", 0.6667);
+        kf.in_tangent_y = params.value("inTangentY", 0.0);
+        kf.clampTangents();
+
+        auto before = timeline::EditAlgebra::captureSnapshot(sequence_model_);
+        auto after = before;
+        bool updated = false;
+        for (auto& s : after.strips) {
+            if (s.id == strip_id) {
+                if (auto* inst = s.effect_stack.findById(instance_id)) {
+                    inst->curves[param_id].upsert(kf, timeline::msToTicks90k(5));
+                    updated = true;
+                }
+                break;
+            }
+        }
+        if (!updated) {
+            return RpcResult::failure("NOT_FOUND", "Effect instance not found: " + instance_id);
+        }
+        const auto commit = timeline::EditAlgebra::commitPureDelta(
+            sequence_model_,
+            timeline_cmd_stack_,
+            project_db_.isOpen() ? &project_db_ : nullptr,
+            "Upsert keyframe",
+            std::move(before),
+            std::move(after)
+        );
+        if (!commit.ok()) {
+            return RpcResult::failure("COMMIT_FAILED", commit.error().message);
+        }
+        const nlohmann::json seq_j = timelineSequenceToJsonLocked();
+        emitTimelineChanged(seq_j);
+        return RpcResult::success({{"sequence", seq_j}});
+    });
+
+    dispatcher.registerMethod("effects.deleteKeyframe", [this, emitTimelineChanged](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string strip_id = params.value("stripId", std::string{});
+        const std::string instance_id = params.value("instanceId", std::string{});
+        const std::string param_id = params.value("paramId", std::string{});
+        if (strip_id.empty() || instance_id.empty() || param_id.empty() || !params.contains("timeMs")) {
+            return RpcResult::failure("INVALID_PARAMS", "effects.deleteKeyframe requires 'stripId', 'instanceId', 'paramId', 'timeMs'");
+        }
+        const auto* existing = sequence_model_.findStripById(strip_id);
+        if (!existing) {
+            return RpcResult::failure("NOT_FOUND", "Strip not found: " + strip_id);
+        }
+        if (sequence_model_.isTrackLocked(existing->track_index)) {
+            return RpcResult::failure("LOCKED_TRACK", "Track is locked");
+        }
+
+        const timeline::Ticks90k target_ticks = timeline::msToTicks90k(params.value("timeMs", TimecodeMs{0}));
+        auto before = timeline::EditAlgebra::captureSnapshot(sequence_model_);
+        auto after = before;
+        bool updated = false;
+        for (auto& s : after.strips) {
+            if (s.id == strip_id) {
+                if (auto* inst = s.effect_stack.findById(instance_id)) {
+                    auto it = inst->curves.find(param_id);
+                    if (it != inst->curves.end()) {
+                        updated = it->second.removeAt(target_ticks, timeline::msToTicks90k(20));
+                        if (it->second.empty()) {
+                            inst->curves.erase(it);
+                        }
+                    }
+                }
+                break;
+            }
+        }
+        if (!updated) {
+            return RpcResult::failure("NOT_FOUND", "Keyframe not found at specified time");
+        }
+        const auto commit = timeline::EditAlgebra::commitPureDelta(
+            sequence_model_,
+            timeline_cmd_stack_,
+            project_db_.isOpen() ? &project_db_ : nullptr,
+            "Delete keyframe",
+            std::move(before),
+            std::move(after)
+        );
+        if (!commit.ok()) {
+            return RpcResult::failure("COMMIT_FAILED", commit.error().message);
+        }
+        const nlohmann::json seq_j = timelineSequenceToJsonLocked();
+        emitTimelineChanged(seq_j);
+        return RpcResult::success({{"sequence", seq_j}});
+    });
+
+    // -----------------------------------------------------------------------
+    // Phase E4: Transform2D Gizmo & Unified 5-Transition Suite RPCs
+    // -----------------------------------------------------------------------
+    auto resolveTargetVideoStripLocked = [this](const std::string& requested_id, int64_t time_ms) -> const timeline::TimelineStrip* {
+        if (!requested_id.empty()) {
+            if (const auto* s = sequence_model_.findStripById(requested_id)) {
+                return s;
+            }
+        }
+        if (!gizmo_strip_id_.empty()) {
+            if (const auto* s = sequence_model_.findStripById(gizmo_strip_id_)) {
+                return s;
+            }
+        }
+        for (const auto& s : sequence_model_.strips()) {
+            if (s.track_index == timeline::kTrackVideo &&
+                time_ms >= s.timeline_start_ms &&
+                time_ms < s.timelineEndMs()) {
+                return &s;
+            }
+        }
+        for (const auto& s : sequence_model_.strips()) {
+            if (s.track_index == timeline::kTrackVideo) {
+                return &s;
+            }
+        }
+        return nullptr;
+    };
+
+    auto buildTransformCornersJson = [](
+        const std::string& strip_id,
+        const render::Transform2DParams& p,
+        bool has_fx,
+        int vw,
+        int vh
+    ) -> nlohmann::json {
+        const auto geom = p.calcCornerPoints(vw, vh, vw, vh);
+        auto ptJ = [vw, vh](Vec2 pt) -> nlohmann::json {
+            return {
+                {"x", pt.x / static_cast<float>(std::max(1, vw))},
+                {"y", pt.y / static_cast<float>(std::max(1, vh))},
+                {"px", pt.x},
+                {"py", pt.y}
+            };
+        };
+        nlohmann::json corners_j = nlohmann::json::array();
+        for (const auto& c : geom.corners) corners_j.push_back(ptJ(c));
+        nlohmann::json crops_j = nlohmann::json::array();
+        for (const auto& h : geom.cropHandles) crops_j.push_back(ptJ(h));
+        return {
+            {"stripId", strip_id},
+            {"corners", std::move(corners_j)},
+            {"cropHandles", std::move(crops_j)},
+            {"rotHandle", ptJ(geom.rotHandle)},
+            {"rotStalkBase", ptJ(geom.rotStalkBase)},
+            {"center", ptJ(geom.croppedCenter)},
+            {"pivot", ptJ(geom.pivotPx)},
+            {"params", p.toJson()},
+            {"hasTransformEffect", has_fx},
+            {"videoWidth", vw},
+            {"videoHeight", vh}
+        };
+    };
+
+    dispatcher.registerMethod("transform.getCorners", [this, resolveTargetVideoStripLocked, buildTransformCornersJson](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const int64_t time_ms = params.value("timeMs", host_cb_.get_playhead_ms ? host_cb_.get_playhead_ms() : int64_t{0});
+        const std::string req_id = params.value("stripId", std::string{});
+        int vw = 1280, vh = 720;
+        activeVideoDimensionsLocked(vw, vh);
+
+        const auto* strip = resolveTargetVideoStripLocked(req_id, time_ms);
+        render::Transform2DParams tp;
+        bool has_fx = false;
+        std::string resolved_id;
+        if (strip != nullptr) {
+            resolved_id = strip->id;
+            const timeline::Ticks90k local_ticks = timeline::msToTicks90k(
+                std::max<int64_t>(0, time_ms - strip->timeline_start_ms)
+            );
+            has_fx = render::Transform2DParams::hasActiveTransform(strip->effect_stack, local_ticks);
+            if (has_fx) {
+                tp = render::Transform2DParams::fromEffectStack(strip->effect_stack, local_ticks, vw, vh);
+            }
+        }
+        return RpcResult::success(buildTransformCornersJson(resolved_id, tp, has_fx, vw, vh));
+    });
+
+    dispatcher.registerMethod("transform.setParams", [this, emitTimelineChanged, resolveTargetVideoStripLocked, buildTransformCornersJson](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const int64_t time_ms = params.value("timeMs", host_cb_.get_playhead_ms ? host_cb_.get_playhead_ms() : int64_t{0});
+        const std::string req_id = params.value("stripId", std::string{});
+        const bool auto_kf = params.value("autoKeyframe", gizmo_auto_keyframe_);
+        const nlohmann::json patch = params.contains("patch") && params["patch"].is_object()
+            ? params["patch"]
+            : params;
+
+        int vw = 1280, vh = 720;
+        activeVideoDimensionsLocked(vw, vh);
+
+        const auto* target = resolveTargetVideoStripLocked(req_id, time_ms);
+        if (!target) {
+            return RpcResult::failure("NOT_FOUND", "No video strip available for transform.setParams");
+        }
+        if (sequence_model_.isTrackLocked(target->track_index)) {
+            return RpcResult::failure("LOCKED_TRACK", "Track is locked");
+        }
+
+        const std::string strip_id = target->id;
+        const timeline::Ticks90k local_ticks = timeline::msToTicks90k(
+            std::max<int64_t>(0, time_ms - target->timeline_start_ms)
+        );
+
+        auto before = timeline::EditAlgebra::captureSnapshot(sequence_model_);
+        auto after = before;
+        render::Transform2DParams updated_tp;
+
+        for (auto& s : after.strips) {
+            if (s.id != strip_id) continue;
+
+            effects::EffectInstance* inst = nullptr;
+            for (auto& e : s.effect_stack.mutableInstances()) {
+                if (e.effect_id == "transform_2d") {
+                    inst = &e;
+                    break;
+                }
+            }
+            if (!inst) {
+                inst = s.effect_stack.addEffect("transform_2d");
+            }
+            if (!inst) break;
+            inst->enabled = true;
+
+            render::Transform2DParams tp = render::Transform2DParams::fromEffectStack(s.effect_stack, local_ticks, vw, vh);
+            if (patch.contains("posX") && patch["posX"].is_number()) tp.setPosOffsetX(patch["posX"].get<float>());
+            if (patch.contains("posY") && patch["posY"].is_number()) tp.setPosOffsetY(patch["posY"].get<float>());
+            if (patch.contains("scaleX") && patch["scaleX"].is_number()) tp.scaleX = std::clamp(patch["scaleX"].get<float>(), 0.05f, 8.0f);
+            if (patch.contains("scaleY") && patch["scaleY"].is_number()) tp.scaleY = std::clamp(patch["scaleY"].get<float>(), 0.05f, 8.0f);
+            if (patch.contains("keepAspectRatio") && patch["keepAspectRatio"].is_boolean()) tp.keepAspectRatio = patch["keepAspectRatio"].get<bool>();
+            if (patch.contains("rotationDeg") && patch["rotationDeg"].is_number()) tp.setRotationDeg(patch["rotationDeg"].get<float>());
+            if (patch.contains("pivotX") && patch["pivotX"].is_number()) tp.pivotX = std::clamp(patch["pivotX"].get<float>(), 0.0f, 1.0f);
+            if (patch.contains("pivotY") && patch["pivotY"].is_number()) tp.pivotY = std::clamp(patch["pivotY"].get<float>(), 0.0f, 1.0f);
+            if (patch.contains("cropL") && patch["cropL"].is_number()) tp.cropL = patch["cropL"].get<float>();
+            if (patch.contains("cropT") && patch["cropT"].is_number()) tp.cropT = patch["cropT"].get<float>();
+            if (patch.contains("cropR") && patch["cropR"].is_number()) tp.cropR = patch["cropR"].get<float>();
+            if (patch.contains("cropB") && patch["cropB"].is_number()) tp.cropB = patch["cropB"].get<float>();
+            if (patch.contains("opacity") && patch["opacity"].is_number()) tp.setOpacity(patch["opacity"].get<float>());
+            if (patch.contains("aspectMode") && patch["aspectMode"].is_number()) tp.aspectMode = render::aspectFitModeFromInt(patch["aspectMode"].get<int>());
+            tp.sanitizeCrops();
+
+            const Vec2 posPx = tp.calcPosOffsetPx(vw, vh, vw, vh);
+            auto setField = [&](const std::string& param_id, double val) {
+                inst->params[param_id] = val;
+                if (auto_kf || !inst->curves[param_id].empty()) {
+                    effects::Keyframe kf;
+                    kf.ticks = local_ticks;
+                    kf.value = val;
+                    kf.interp = effects::InterpMode::Linear;
+                    inst->curves[param_id].upsert(kf, timeline::msToTicks90k(5));
+                }
+            };
+            setField("pos_x", static_cast<double>(posPx.x));
+            setField("pos_y", static_cast<double>(posPx.y));
+            setField("scale_x", static_cast<double>(tp.scaleX));
+            setField("scale_y", static_cast<double>(tp.keepAspectRatio ? tp.scaleX : tp.scaleY));
+            setField("rotation_deg", static_cast<double>(tp.rotationDeg));
+            setField("crop_l", static_cast<double>(tp.cropL));
+            setField("crop_t", static_cast<double>(tp.cropT));
+            setField("crop_r", static_cast<double>(tp.cropR));
+            setField("crop_b", static_cast<double>(tp.cropB));
+            setField("opacity", static_cast<double>(tp.opacity));
+            inst->params["aspect_mode"] = static_cast<int>(tp.aspectMode);
+            inst->params["keep_aspect"] = tp.keepAspectRatio;
+            inst->params["pivot_x"] = tp.pivotX;
+            inst->params["pivot_y"] = tp.pivotY;
+            updated_tp = tp;
+            break;
+        }
+
+        const auto commit = timeline::EditAlgebra::commitPureDelta(
+            sequence_model_,
+            timeline_cmd_stack_,
+            project_db_.isOpen() ? &project_db_ : nullptr,
+            "Transform2D edit",
+            std::move(before),
+            std::move(after)
+        );
+        if (!commit.ok()) {
+            return RpcResult::failure("COMMIT_FAILED", commit.error().message);
+        }
+
+        const nlohmann::json seq_j = timelineSequenceToJsonLocked();
+        emitTimelineChanged(seq_j);
+        nlohmann::json res = buildTransformCornersJson(strip_id, updated_tp, true, vw, vh);
+        res["sequence"] = seq_j;
+        return RpcResult::success(std::move(res));
+    });
+
+    dispatcher.registerMethod("transform.setGizmoActive", [this](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const bool active = params.value("active", false);
+        gizmo_active_.store(active);
+        if (params.contains("stripId") && params["stripId"].is_string()) {
+            gizmo_strip_id_ = params["stripId"].get<std::string>();
+        }
+        if (params.contains("autoKeyframe") && params["autoKeyframe"].is_boolean()) {
+            gizmo_auto_keyframe_ = params["autoKeyframe"].get<bool>();
+        }
+        return RpcResult::success({
+            {"active", active},
+            {"stripId", gizmo_strip_id_},
+            {"autoKeyframe", gizmo_auto_keyframe_}
+        });
+    });
+
+    dispatcher.registerMethod("transition.setType", [this, emitTimelineChanged](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string overlap_id = params.value("overlapId", std::string{});
+        const std::string type = params.value("type", params.value("transitionType", std::string{"dissolve"}));
+        if (overlap_id.empty()) {
+            return RpcResult::failure("INVALID_PARAMS", "transition.setType requires 'overlapId'");
+        }
+        if (type != "crossfade" && type != "dissolve" && type != "dip_to_black" &&
+            type != "wipe" && type != "slide" && type != "push" && type != "equal_power") {
+            return RpcResult::failure("INVALID_PARAMS", "Unsupported transition type: " + type);
+        }
+
+        auto before = timeline::EditAlgebra::captureSnapshot(sequence_model_);
+        auto after = before;
+        bool found = false;
+        for (auto& ov : after.overlaps) {
+            if (ov.id == overlap_id) {
+                if (sequence_model_.isTrackLocked(ov.track_index)) {
+                    return RpcResult::failure("LOCKED_TRACK", "Track is locked");
+                }
+                ov.transition_type = type;
+                if (params.contains("direction") && params["direction"].is_number()) {
+                    ov.direction = std::clamp(params["direction"].get<int>(), 0, 3);
+                }
+                if (params.contains("feather") && params["feather"].is_number()) {
+                    ov.feather = std::clamp(params["feather"].get<float>(), 0.002f, 0.25f);
+                }
+                if (params.contains("durationMs") && params["durationMs"].is_number()) {
+                    const timeline::Ticks90k dur = std::max<timeline::Ticks90k>(
+                        timeline::msToTicks90k(100),
+                        timeline::msToTicks90k(params["durationMs"].get<TimecodeMs>())
+                    );
+                    ov.end_ticks = ov.start_ticks + dur;
+                }
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            return RpcResult::failure("NOT_FOUND", "Overlap not found: " + overlap_id);
+        }
+
+        const auto commit = timeline::EditAlgebra::commitPureDelta(
+            sequence_model_,
+            timeline_cmd_stack_,
+            project_db_.isOpen() ? &project_db_ : nullptr,
+            "Set overlap transition",
+            std::move(before),
+            std::move(after)
+        );
+        if (!commit.ok()) {
+            return RpcResult::failure("COMMIT_FAILED", commit.error().message);
+        }
+        const nlohmann::json seq_j = timelineSequenceToJsonLocked();
+        emitTimelineChanged(seq_j);
+        return RpcResult::success({{"sequence", seq_j}});
+    });
+
+    dispatcher.registerMethod("timeline.setAudioFade", [this, emitTimelineChanged](const nlohmann::json& params) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string strip_id = params.value("stripId", std::string{});
+        if (strip_id.empty()) {
+            return RpcResult::failure("INVALID_PARAMS", "timeline.setAudioFade requires 'stripId'");
+        }
+        const auto* existing = sequence_model_.findStripById(strip_id);
+        if (!existing) {
+            return RpcResult::failure("NOT_FOUND", "Strip not found: " + strip_id);
+        }
+        if (sequence_model_.isTrackLocked(existing->track_index)) {
+            return RpcResult::failure("LOCKED_TRACK", "Track is locked");
+        }
+
+        auto before = timeline::EditAlgebra::captureSnapshot(sequence_model_);
+        auto after = before;
+        for (auto& s : after.strips) {
+            if (s.id == strip_id) {
+                const timeline::Ticks90k dur = std::max<timeline::Ticks90k>(1, s.effectiveDurationTicks());
+                if (params.contains("fadeInMs") && params["fadeInMs"].is_number()) {
+                    const timeline::Ticks90k fi = std::max<timeline::Ticks90k>(0, timeline::msToTicks90k(params["fadeInMs"].get<TimecodeMs>()));
+                    s.fade_in_ticks = std::min(fi, std::max<timeline::Ticks90k>(0, dur - s.fade_out_ticks));
+                    s.audio_clip.fade_in_ms = timeline::ticks90kToMs(s.fade_in_ticks);
+                }
+                if (params.contains("fadeOutMs") && params["fadeOutMs"].is_number()) {
+                    const timeline::Ticks90k fo = std::max<timeline::Ticks90k>(0, timeline::msToTicks90k(params["fadeOutMs"].get<TimecodeMs>()));
+                    s.fade_out_ticks = std::min(fo, std::max<timeline::Ticks90k>(0, dur - s.fade_in_ticks));
+                    s.audio_clip.fade_out_ms = timeline::ticks90kToMs(s.fade_out_ticks);
+                }
+                if (params.contains("gainDb") && params["gainDb"].is_number()) {
+                    s.gain_db = std::clamp(params["gainDb"].get<float>(), -24.0f, 12.0f);
+                }
+                if (params.contains("fadeCurve") && params["fadeCurve"].is_string()) {
+                    const std::string fc = params["fadeCurve"].get<std::string>();
+                    if (fc == "equal_power" || fc == "linear" || fc == "s_curve") {
+                        s.fade_curve = fc;
+                    }
+                }
+                break;
+            }
+        }
+        const auto commit = timeline::EditAlgebra::commitPureDelta(
+            sequence_model_,
+            timeline_cmd_stack_,
+            project_db_.isOpen() ? &project_db_ : nullptr,
+            "Edit audio fade / gain",
+            std::move(before),
+            std::move(after)
+        );
+        if (!commit.ok()) {
+            return RpcResult::failure("COMMIT_FAILED", commit.error().message);
+        }
+        const nlohmann::json seq_j = timelineSequenceToJsonLocked();
+        emitTimelineChanged(seq_j);
+        return RpcResult::success({{"sequence", seq_j}});
+    });
+
     dispatcher.registerMethod("timeline.getWaveformLod", [this](const nlohmann::json& params) {
         std::filesystem::path target_path;
         TimecodeMs start_ms = params.value("startMs", TimecodeMs{0});
@@ -6306,7 +7037,12 @@ nlohmann::json V2SessionBridge::timelineSequenceToJsonLocked() const {
             {"transitionOut", s.transition_out.toJson()},
             {"speedRamps", std::move(ramps_j)},
             {"audioPath", s.audio_clip.relative_path},
-            {"groupId", s.group_id}
+            {"groupId", s.group_id},
+            {"gainDb", s.gain_db},
+            {"fadeInMs", timeline::ticks90kToMs(s.fade_in_ticks)},
+            {"fadeOutMs", timeline::ticks90kToMs(s.fade_out_ticks)},
+            {"fadeCurve", s.fade_curve},
+            {"effectStack", s.effect_stack.toJson()}
         });
     }
 
@@ -6397,7 +7133,9 @@ nlohmann::json V2SessionBridge::timelineSequenceToJsonLocked() const {
             {"rearStripId", ov.rear_strip_id},
             {"startMs", timeline::ticks90kToMs(ov.start_ticks)},
             {"endMs", timeline::ticks90kToMs(ov.end_ticks)},
-            {"transitionType", ov.transition_type}
+            {"transitionType", ov.transition_type},
+            {"direction", ov.direction},
+            {"feather", ov.feather}
         });
     }
 
@@ -6462,6 +7200,207 @@ void V2SessionBridge::restoreSceneSnapshotLocked(const nlohmann::json& snap) {
     }
 }
 
+bool V2SessionBridge::isGizmoActive() const noexcept {
+    return gizmo_active_.load();
+}
+
+bool V2SessionBridge::handleChildHwndGizmoPointer(
+    int event_type,
+    float norm_x,
+    float norm_y,
+    bool shift_down
+) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!gizmo_active_.load()) {
+        return false;
+    }
+    int vw = 1280, vh = 720;
+    activeVideoDimensionsLocked(vw, vh);
+    const int64_t time_ms = host_cb_.get_playhead_ms ? host_cb_.get_playhead_ms() : int64_t{0};
+
+    const timeline::TimelineStrip* target = nullptr;
+    if (!gizmo_strip_id_.empty()) {
+        target = sequence_model_.findStripById(gizmo_strip_id_);
+    }
+    if (!target) {
+        for (const auto& s : sequence_model_.strips()) {
+            if (s.track_index == timeline::kTrackVideo && time_ms >= s.timeline_start_ms && time_ms < s.timelineEndMs()) {
+                target = &s;
+                break;
+            }
+        }
+    }
+    if (!target) {
+        for (const auto& s : sequence_model_.strips()) {
+            if (s.track_index == timeline::kTrackVideo) {
+                target = &s;
+                break;
+            }
+        }
+    }
+    if (!target || sequence_model_.isTrackLocked(target->track_index)) {
+        return false;
+    }
+
+    const Vec2 mousePx{norm_x * static_cast<float>(vw), norm_y * static_cast<float>(vh)};
+    const timeline::Ticks90k local_ticks = timeline::msToTicks90k(
+        std::max<int64_t>(0, time_ms - target->timeline_start_ms)
+    );
+
+    if (event_type == 0) {
+        // Pointer down: hit test
+        const render::Transform2DParams cur = render::Transform2DParams::fromEffectStack(target->effect_stack, local_ticks, vw, vh);
+        const auto geom = cur.calcCornerPoints(vw, vh, vw, vh);
+        const auto hit = render::hitTestGizmo(mousePx, geom, 14.0f);
+        if (hit == render::GizmoHitHandle::None) {
+            return false;
+        }
+        gizmo_drag_handle_ = hit;
+        gizmo_drag_start_params_ = cur;
+        gizmo_drag_start_px_ = mousePx;
+        gizmo_drag_before_snap_ = timeline::EditAlgebra::captureSnapshot(sequence_model_);
+        gizmo_drag_has_before_snap_ = true;
+        return true;
+    }
+
+    if (gizmo_drag_handle_ == render::GizmoHitHandle::None) {
+        return false;
+    }
+
+    render::Transform2DParams next = gizmo_drag_start_params_;
+    switch (gizmo_drag_handle_) {
+        case render::GizmoHitHandle::CornerTL:
+        case render::GizmoHitHandle::CornerTR:
+        case render::GizmoHitHandle::CornerBR:
+        case render::GizmoHitHandle::CornerBL:
+            next = render::solveCornerScaleDrag(
+                gizmo_drag_start_params_, gizmo_drag_handle_,
+                gizmo_drag_start_px_, mousePx, vw, vh, vw, vh, shift_down
+            );
+            break;
+        case render::GizmoHitHandle::CropL:
+        case render::GizmoHitHandle::CropT:
+        case render::GizmoHitHandle::CropR:
+        case render::GizmoHitHandle::CropB:
+            next = render::solveEdgeCropDrag(
+                gizmo_drag_start_params_, gizmo_drag_handle_,
+                gizmo_drag_start_px_, mousePx, vw, vh, vw, vh
+            );
+            break;
+        case render::GizmoHitHandle::Rotate:
+            next = render::solveRotationDrag(
+                gizmo_drag_start_params_, gizmo_drag_start_px_, mousePx,
+                vw, vh, vw, vh, shift_down
+            );
+            break;
+        case render::GizmoHitHandle::Move:
+            next = render::solveMoveDrag(
+                gizmo_drag_start_params_, gizmo_drag_start_px_, mousePx,
+                vw, vh, vw, vh, 8.0f
+            );
+            break;
+        default:
+            break;
+    }
+
+    // Apply live to target strip's EffectStack
+    const std::string strip_id = target->id;
+    auto applyToStrip = [&](timeline::TimelineStrip& s) {
+        effects::EffectInstance* inst = nullptr;
+        for (auto& e : s.effect_stack.mutableInstances()) {
+            if (e.effect_id == "transform_2d") {
+                inst = &e;
+                break;
+            }
+        }
+        if (!inst) {
+            inst = s.effect_stack.addEffect("transform_2d");
+        }
+        if (!inst) return;
+        inst->enabled = true;
+        const Vec2 posPx = next.calcPosOffsetPx(vw, vh, vw, vh);
+        auto setField = [&](const std::string& pid, double val) {
+            inst->params[pid] = val;
+            if (gizmo_auto_keyframe_ || !inst->curves[pid].empty()) {
+                effects::Keyframe kf;
+                kf.ticks = local_ticks;
+                kf.value = val;
+                kf.interp = effects::InterpMode::Linear;
+                inst->curves[pid].upsert(kf, timeline::msToTicks90k(5));
+            }
+        };
+        setField("pos_x", static_cast<double>(posPx.x));
+        setField("pos_y", static_cast<double>(posPx.y));
+        setField("scale_x", static_cast<double>(next.scaleX));
+        setField("scale_y", static_cast<double>(next.keepAspectRatio ? next.scaleX : next.scaleY));
+        setField("rotation_deg", static_cast<double>(next.rotationDeg));
+        setField("crop_l", static_cast<double>(next.cropL));
+        setField("crop_t", static_cast<double>(next.cropT));
+        setField("crop_r", static_cast<double>(next.cropR));
+        setField("crop_b", static_cast<double>(next.cropB));
+        setField("opacity", static_cast<double>(next.opacity));
+        inst->params["keep_aspect"] = next.keepAspectRatio;
+    };
+
+    if (event_type == 1) {
+        // Live drag update without spamming undo stack
+        if (auto* mut_s = sequence_model_.findStripById(strip_id)) {
+            applyToStrip(*mut_s);
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (host_cb_.post_event_json &&
+            std::chrono::duration_cast<std::chrono::milliseconds>(now - last_gizmo_readout_emit_).count() >= 33) {
+            last_gizmo_readout_emit_ = now;
+            const Vec2 posPx = next.calcPosOffsetPx(vw, vh, vw, vh);
+            host_cb_.post_event_json(RpcDispatcher::makePushEventJson("telemetry.gizmoReadout", {
+                {"active", true},
+                {"dragging", true},
+                {"posX", posPx.x},
+                {"posY", posPx.y},
+                {"scalePct", std::round(next.scaleX * 100.0f)},
+                {"rotationDeg", next.rotationDeg},
+                {"cropL", next.cropL},
+                {"cropT", next.cropT},
+                {"cropR", next.cropR},
+                {"cropB", next.cropB}
+            }));
+        }
+        return true;
+    }
+
+    if (event_type == 2) {
+        // Pointer up: commit pure delta to undo/redo stack and emit timeline.changed
+        if (gizmo_drag_has_before_snap_) {
+            auto after = timeline::EditAlgebra::captureSnapshot(sequence_model_);
+            for (auto& s : after.strips) {
+                if (s.id == strip_id) {
+                    applyToStrip(s);
+                    break;
+                }
+            }
+            (void)timeline::EditAlgebra::commitPureDelta(
+                sequence_model_,
+                timeline_cmd_stack_,
+                project_db_.isOpen() ? &project_db_ : nullptr,
+                "Transform2D drag",
+                std::move(gizmo_drag_before_snap_),
+                std::move(after)
+            );
+            gizmo_drag_has_before_snap_ = false;
+        }
+        gizmo_drag_handle_ = render::GizmoHitHandle::None;
+        if (host_cb_.post_event_json) {
+            host_cb_.post_event_json(RpcDispatcher::makePushEventJson("telemetry.gizmoReadout", {
+                {"active", true},
+                {"dragging", false}
+            }));
+            host_cb_.post_event_json(RpcDispatcher::makePushEventJson("timeline.changed", timelineSequenceToJsonLocked()));
+        }
+        return true;
+    }
+    return false;
+}
+
 bool V2SessionBridge::renderSceneWithCompositor(
     FrameCompositor& compositor,
     const CompositorVideoInput& video_in,
@@ -6478,6 +7417,42 @@ bool V2SessionBridge::renderSceneWithCompositor(
         opts.dimming_cutouts = scene_graph_.collectDimmingCutouts(time_ms, ctx, 8);
     }
     opts.magnifiers = scene_graph_.collectMagnifiers(time_ms, 4);
+
+    // Phase E4: Evaluate active video strip EffectStack (Transform2D, Uber Color Grade, CAS, Blur)
+    const timeline::TimelineStrip* active_strip = nullptr;
+    for (const auto& s : sequence_model_.strips()) {
+        if (s.track_index == timeline::kTrackVideo &&
+            time_ms >= s.timeline_start_ms &&
+            time_ms < s.timelineEndMs()) {
+            active_strip = &s;
+            break;
+        }
+    }
+    if (!active_strip && !gizmo_strip_id_.empty()) {
+        active_strip = sequence_model_.findStripById(gizmo_strip_id_);
+    }
+    if (active_strip != nullptr) {
+        const timeline::Ticks90k local_ticks = timeline::msToTicks90k(
+            std::max<int64_t>(0, time_ms - active_strip->timeline_start_ms)
+        );
+        FrameCompositor::populateEffectsFromStack(
+            opts,
+            active_strip->effect_stack,
+            local_ticks,
+            video_in.width,
+            video_in.height
+        );
+    }
+
+    // Phase E4: Dual-mode Gizmo overlay in child_hwnd_fallback
+    if (gizmo_active_.load() &&
+        host_cb_.get_viewport_mode &&
+        host_cb_.get_viewport_mode() == "child_hwnd_fallback") {
+        opts.draw_gizmo_overlay = true;
+        opts.gizmo_geom = opts.transform_2d.calcCornerPoints(
+            video_in.width, video_in.height, video_in.width, video_in.height
+        );
+    }
 
     return compositor.renderFrame(video_in, &scene_graph_, time_ms, ctx, opts).ok();
 }

@@ -1,7 +1,10 @@
 #include "render/FrameCompositor.hpp"
 
+#include <opencv2/imgproc.hpp>
+
 #include <algorithm>
 #include <array>
+#include <cmath>
 
 namespace replaylark {
 
@@ -126,12 +129,42 @@ Result<void> FrameCompositor::initialize(ShaderLibrary& shaders) {
     if (!p_blend.ok()) {
         return Result<void>::failure(p_blend.error().code, p_blend.error().message);
     }
+    auto p_xform = shaders.getOrLoad("transform_2d", "video_yuv_to_rgb.vert", "transform_2d.frag");
+    if (!p_xform.ok()) {
+        return Result<void>::failure(p_xform.error().code, p_xform.error().message);
+    }
+    auto p_grade = shaders.getOrLoad("color_grade_uber", "video_yuv_to_rgb.vert", "color_grade_uber.frag");
+    if (!p_grade.ok()) {
+        return Result<void>::failure(p_grade.error().code, p_grade.error().message);
+    }
+    auto p_cas = shaders.getOrLoad("cas_sharpen", "video_yuv_to_rgb.vert", "cas_sharpen.frag");
+    if (!p_cas.ok()) {
+        return Result<void>::failure(p_cas.error().code, p_cas.error().message);
+    }
+    auto p_blur = shaders.getOrLoad("gaussian_blur_sep", "video_yuv_to_rgb.vert", "gaussian_blur_sep.frag");
+    if (!p_blur.ok()) {
+        return Result<void>::failure(p_blur.error().code, p_blur.error().message);
+    }
+    auto p_trans = shaders.getOrLoad("transition_suite", "video_yuv_to_rgb.vert", "transition_suite.frag");
+    if (!p_trans.ok()) {
+        return Result<void>::failure(p_trans.error().code, p_trans.error().message);
+    }
+    auto p_gizmo = shaders.getOrLoad("gizmo_2d", "gizmo_2d.vert", "gizmo_2d.frag");
+    if (!p_gizmo.ok()) {
+        return Result<void>::failure(p_gizmo.error().code, p_gizmo.error().message);
+    }
 
     prog_yuv_ = p_yuv.value();
     prog_turf_key_ = p_turf.value();
     prog_telestration_3d_ = p_tele.value();
     prog_offside_plane_ = p_offside.value();
     prog_compositor_blend_ = p_blend.value();
+    prog_transform_2d_ = p_xform.value();
+    prog_color_grade_ = p_grade.value();
+    prog_cas_sharpen_ = p_cas.value();
+    prog_gaussian_blur_ = p_blur.value();
+    prog_transition_suite_ = p_trans.value();
+    prog_gizmo_2d_ = p_gizmo.value();
 
     glGenVertexArrays(1, &fullscreen_vao_);
 
@@ -154,6 +187,18 @@ Result<void> FrameCompositor::initialize(ShaderLibrary& shaders) {
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     glBindVertexArray(0);
 
+    // Lightweight 2D Gizmo overlay VAO/VBO (pos_ndc: vec2, color_rgba: vec4)
+    glGenVertexArrays(1, &gizmo_vao_);
+    glGenBuffers(1, &gizmo_vbo_);
+    glBindVertexArray(gizmo_vao_);
+    glBindBuffer(GL_ARRAY_BUFFER, gizmo_vbo_);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(float) * 6, reinterpret_cast<const void*>(0));
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(float) * 6, reinterpret_cast<const void*>(sizeof(float) * 2));
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindVertexArray(0);
+
     // Create 1x1 white fallback texture for when turf keying is bypassed.
     GLuint white_id = 0;
     glGenTextures(1, &white_id);
@@ -173,12 +218,22 @@ void FrameCompositor::shutdown() noexcept {
     video_fbo_.reset();
     turf_mask_fbo_.reset();
     telestration_fbo_.reset();
+    effect_ping_fbo_.reset();
     final_output_fbo_.reset();
 
     tex_y_.reset();
     tex_u_.reset();
     tex_v_.reset();
     white_1x1_tex_.reset();
+
+    if (gizmo_vbo_ != 0) {
+        glDeleteBuffers(1, &gizmo_vbo_);
+        gizmo_vbo_ = 0;
+    }
+    if (gizmo_vao_ != 0) {
+        glDeleteVertexArrays(1, &gizmo_vao_);
+        gizmo_vao_ = 0;
+    }
 
     if (mesh_vbo_ != 0) {
         glDeleteBuffers(1, &mesh_vbo_);
@@ -206,8 +261,9 @@ bool FrameCompositor::ensureResources(int width, int height) {
     const bool ok_vid = video_fbo_.ensureSize(width, height, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE);
     const bool ok_turf = turf_mask_fbo_.ensureSize(width, height, GL_R8, GL_RED, GL_UNSIGNED_BYTE);
     const bool ok_tele = telestration_fbo_.ensureSize(width, height, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE);
+    const bool ok_ping = effect_ping_fbo_.ensureSize(width, height, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE);
     const bool ok_out = final_output_fbo_.ensureSize(width, height, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE);
-    if (!ok_vid || !ok_turf || !ok_tele || !ok_out) {
+    if (!ok_vid || !ok_turf || !ok_tele || !ok_ping || !ok_out) {
         return false;
     }
     width_ = width;
@@ -340,7 +396,8 @@ void FrameCompositor::runPass3Telestration(
     }
 
     glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    // Output premultiplied RGBA into telestration_fbo_ (zero dark halos during Porter-Duff Over composite).
+    glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 
     const Mat3x3 H_inv = (eval_ctx.H_pitch_to_img != nullptr)
         ? *eval_ctx.H_pitch_to_img
@@ -404,17 +461,31 @@ void FrameCompositor::runPass3Telestration(
 
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     glBindVertexArray(0);
+
+    // Lightweight 2D Gizmo overlay VAO/VBO (pos_ndc: vec2, color_rgba: vec4)
+    glGenVertexArrays(1, &gizmo_vao_);
+    glGenBuffers(1, &gizmo_vbo_);
+    glBindVertexArray(gizmo_vao_);
+    glBindBuffer(GL_ARRAY_BUFFER, gizmo_vbo_);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(float) * 6, reinterpret_cast<const void*>(0));
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(float) * 6, reinterpret_cast<const void*>(sizeof(float) * 2));
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindVertexArray(0);
     glDisable(GL_BLEND);
 }
 
 void FrameCompositor::runPass4Composite(
+    GLuint target_fbo,
     GLuint video_rgb_tex,
     const telestration::SceneGraph* scene,
     int64_t scene_time_ms,
     const telestration::EvaluationContext& eval_ctx,
-    const CompositorOptions& options
+    const CompositorOptions& options,
+    bool include_top_overlays
 ) {
-    glBindFramebuffer(GL_FRAMEBUFFER, final_output_fbo_.fboId());
+    glBindFramebuffer(GL_FRAMEBUFFER, target_fbo);
     glViewport(0, 0, width_, height_);
     glDisable(GL_BLEND);
 
@@ -448,8 +519,8 @@ void FrameCompositor::runPass4Composite(
         options.color_matte.b,
         options.color_matte.a
     );
-    prog_compositor_blend_->setInt("uHasOverlayTex", options.overlay_tex != 0 ? 1 : 0);
-    prog_compositor_blend_->setInt("uHasBurnoutTex", options.burnout_tex != 0 ? 1 : 0);
+    prog_compositor_blend_->setInt("uHasOverlayTex", (include_top_overlays && options.overlay_tex != 0) ? 1 : 0);
+    prog_compositor_blend_->setInt("uHasBurnoutTex", (include_top_overlays && options.burnout_tex != 0) ? 1 : 0);
 
     // Clip transition uniforms
     const int trans_mode = (options.transition_mode == 1 && options.transition_video_tex == 0)
@@ -533,7 +604,7 @@ void FrameCompositor::runPass4Composite(
     }
 
     // Cached Broadcast Lower-Third uniforms
-    prog_compositor_blend_->setInt("uHasLowerThirdTex", options.lower_third_tex != 0 ? 1 : 0);
+    prog_compositor_blend_->setInt("uHasLowerThirdTex", (include_top_overlays && options.lower_third_tex != 0) ? 1 : 0);
     setUniformVec4(
         prog_compositor_blend_,
         "uLowerThirdRect",
@@ -545,7 +616,7 @@ void FrameCompositor::runPass4Composite(
     prog_compositor_blend_->setFloat("uLowerThirdOpacity", std::clamp(options.lower_third_opacity, 0.0f, 1.0f));
 
     // Cached Club Watermark uniforms
-    prog_compositor_blend_->setInt("uHasWatermarkTex", options.watermark_tex != 0 ? 1 : 0);
+    prog_compositor_blend_->setInt("uHasWatermarkTex", (include_top_overlays && options.watermark_tex != 0) ? 1 : 0);
     setUniformVec4(
         prog_compositor_blend_,
         "uWatermarkRect",
@@ -576,6 +647,474 @@ void FrameCompositor::runPass4Composite(
     glBindVertexArray(0);
 }
 
+void FrameCompositor::populateEffectsFromStack(
+    CompositorOptions& opts,
+    const effects::EffectStack& stack,
+    effects::Ticks90k clip_local_ticks,
+    int out_w,
+    int out_h
+) noexcept {
+    if (render::Transform2DParams::hasActiveTransform(stack, clip_local_ticks)) {
+        opts.transform_2d = render::Transform2DParams::fromEffectStack(stack, clip_local_ticks, out_w, out_h);
+        opts.transform_2d_enabled = true;
+    }
+
+    for (const auto& inst : stack.instances()) {
+        if (!inst.isActiveAt(clip_local_ticks)) {
+            continue;
+        }
+        if (inst.effect_id == "color_grade_uber") {
+            opts.color_grade.active = true;
+            opts.color_grade.exposure = static_cast<float>(effects::EffectStack::evaluateParam(inst, "exposure", clip_local_ticks));
+            opts.color_grade.brightness = static_cast<float>(effects::EffectStack::evaluateParam(inst, "brightness", clip_local_ticks));
+            opts.color_grade.contrast = static_cast<float>(effects::EffectStack::evaluateParam(inst, "contrast", clip_local_ticks));
+            opts.color_grade.saturation = static_cast<float>(effects::EffectStack::evaluateParam(inst, "saturation", clip_local_ticks));
+            opts.color_grade.gamma = static_cast<float>(effects::EffectStack::evaluateParam(inst, "gamma", clip_local_ticks));
+            opts.color_grade.temperature = static_cast<float>(effects::EffectStack::evaluateParam(inst, "temperature", clip_local_ticks));
+            opts.color_grade.tint = static_cast<float>(effects::EffectStack::evaluateParam(inst, "tint", clip_local_ticks));
+        } else if (inst.effect_id == "cas_sharpen") {
+            opts.cas_sharpen_strength = std::clamp(
+                static_cast<float>(effects::EffectStack::evaluateParam(inst, "strength", clip_local_ticks)),
+                0.0f,
+                1.0f
+            );
+        } else if (inst.effect_id == "gaussian_blur") {
+            opts.gaussian_blur_radius = std::clamp(
+                static_cast<float>(effects::EffectStack::evaluateParam(inst, "radius", clip_local_ticks)),
+                0.0f,
+                25.0f
+            );
+        }
+    }
+}
+
+void FrameCompositor::applyCpuEffectsFallback(
+    cv::Mat& rgba_in_out,
+    const CompositorOptions& options,
+    const cv::Mat* transition_to_rgba
+) {
+    if (rgba_in_out.empty() || rgba_in_out.type() != CV_8UC4) {
+        return;
+    }
+    const int w = rgba_in_out.cols;
+    const int h = rgba_in_out.rows;
+
+    // 1. Transform2D via cv::warpAffine (using exact inverse 2x3 affine matrix)
+    if (options.transform_2d_enabled && !options.transform_2d.isIdentity(w, h, w, h)) {
+        render::Transform2DParams clean = options.transform_2d;
+        clean.sanitizeCrops();
+        const render::Affine2x3 inv = clean.calcInverseAffine2x3(w, h, w, h);
+        cv::Mat M = (cv::Mat_<double>(2, 3) <<
+            inv.m00, inv.m01, inv.m02,
+            inv.m10, inv.m11, inv.m12);
+        cv::Mat warped(h, w, CV_8UC4, cv::Scalar(0, 0, 0, 0));
+        cv::warpAffine(
+            rgba_in_out,
+            warped,
+            M,
+            cv::Size(w, h),
+            cv::INTER_LINEAR | cv::WARP_INVERSE_MAP,
+            cv::BORDER_CONSTANT,
+            cv::Scalar(0, 0, 0, 0)
+        );
+        const float op = std::clamp(clean.opacity, 0.0f, 1.0f);
+        if (op < 0.999f) {
+            for (int y = 0; y < h; ++y) {
+                uint8_t* row = warped.ptr<uint8_t>(y);
+                for (int x = 0; x < w * 4; ++x) {
+                    row[x] = static_cast<uint8_t>(std::clamp(static_cast<int>(std::lround(row[x] * op)), 0, 255));
+                }
+            }
+        }
+        rgba_in_out = std::move(warped);
+    }
+
+    // 2. Single-pass Uber Color Grade
+    if (!options.color_grade.isNeutral()) {
+        const auto& g = options.color_grade;
+        const float expMul = std::exp2(g.exposure);
+        const float invGamma = 1.0f / std::max(g.gamma, 0.05f);
+        const float rWb = 1.0f + g.temperature * 0.18f + g.tint * 0.06f;
+        const float gWb = 1.0f - g.tint * 0.14f;
+        const float bWb = 1.0f - g.temperature * 0.18f + g.tint * 0.06f;
+        for (int y = 0; y < h; ++y) {
+            uint8_t* row = rgba_in_out.ptr<uint8_t>(y);
+            for (int x = 0; x < w; ++x) {
+                float r = (row[x * 4 + 0] / 255.0f) * expMul * rWb;
+                float gr = (row[x * 4 + 1] / 255.0f) * expMul * gWb;
+                float b = (row[x * 4 + 2] / 255.0f) * expMul * bWb;
+                r = (r + g.brightness - 0.5f) * g.contrast + 0.5f;
+                gr = (gr + g.brightness - 0.5f) * g.contrast + 0.5f;
+                b = (b + g.brightness - 0.5f) * g.contrast + 0.5f;
+                const float luma = 0.2126f * r + 0.7152f * gr + 0.0722f * b;
+                r = luma + (r - luma) * g.saturation;
+                gr = luma + (gr - luma) * g.saturation;
+                b = luma + (b - luma) * g.saturation;
+                r = std::pow(std::max(0.0f, r), invGamma);
+                gr = std::pow(std::max(0.0f, gr), invGamma);
+                b = std::pow(std::max(0.0f, b), invGamma);
+                row[x * 4 + 0] = static_cast<uint8_t>(std::clamp(static_cast<int>(std::lround(r * 255.0f)), 0, 255));
+                row[x * 4 + 1] = static_cast<uint8_t>(std::clamp(static_cast<int>(std::lround(gr * 255.0f)), 0, 255));
+                row[x * 4 + 2] = static_cast<uint8_t>(std::clamp(static_cast<int>(std::lround(b * 255.0f)), 0, 255));
+            }
+        }
+    }
+
+    // 3. Lightweight CAS-equivalent unsharp mask
+    if (options.cas_sharpen_strength > 1.0e-3f) {
+        cv::Mat blurred;
+        cv::GaussianBlur(rgba_in_out, blurred, cv::Size(3, 3), 0.8);
+        cv::addWeighted(rgba_in_out, 1.0 + 0.6 * options.cas_sharpen_strength, blurred, -0.6 * options.cas_sharpen_strength, 0.0, rgba_in_out);
+    }
+
+    // 4. Separable Gaussian Blur
+    if (options.gaussian_blur_radius > 0.1f) {
+        const int k = std::max(3, static_cast<int>(std::ceil(options.gaussian_blur_radius)) * 2 + 1);
+        cv::GaussianBlur(rgba_in_out, rgba_in_out, cv::Size(k, k), options.gaussian_blur_radius * 0.45);
+    }
+
+    // 5. 5-Transition Suite CPU fallback
+    if (options.transition_suite.active) {
+        const float p = std::clamp(options.transition_suite.progress, 0.0f, 1.0f);
+        const int type = options.transition_suite.type;
+        const int dir = static_cast<int>(std::lround(options.transition_suite.param0));
+        if (type == 1) {
+            const float k = (p < 0.5f) ? (1.0f - p * 2.0f) : ((p - 0.5f) * 2.0f);
+            const cv::Mat& src = (p >= 0.5f && transition_to_rgba && transition_to_rgba->size() == rgba_in_out.size())
+                ? *transition_to_rgba
+                : rgba_in_out;
+            src.convertTo(rgba_in_out, CV_8UC4, k);
+        } else if (transition_to_rgba && transition_to_rgba->size() == rgba_in_out.size()) {
+            if (type == 0) {
+                cv::addWeighted(rgba_in_out, 1.0 - p, *transition_to_rgba, p, 0.0, rgba_in_out);
+            } else if (type == 2) {
+                cv::Mat out = rgba_in_out.clone();
+                const int splitX = static_cast<int>(std::lround(p * w));
+                const int splitY = static_cast<int>(std::lround(p * h));
+                if (dir == 0 && splitX > 0) {
+                    (*transition_to_rgba)(cv::Rect(0, 0, std::min(w, splitX), h)).copyTo(out(cv::Rect(0, 0, std::min(w, splitX), h)));
+                } else if (dir == 1 && splitX > 0) {
+                    const int sx = std::max(0, w - splitX);
+                    (*transition_to_rgba)(cv::Rect(sx, 0, w - sx, h)).copyTo(out(cv::Rect(sx, 0, w - sx, h)));
+                } else if (dir == 2 && splitY > 0) {
+                    (*transition_to_rgba)(cv::Rect(0, 0, w, std::min(h, splitY))).copyTo(out(cv::Rect(0, 0, w, std::min(h, splitY))));
+                } else if (dir == 3 && splitY > 0) {
+                    const int sy = std::max(0, h - splitY);
+                    (*transition_to_rgba)(cv::Rect(0, sy, w, h - sy)).copyTo(out(cv::Rect(0, sy, w, h - sy)));
+                }
+                rgba_in_out = std::move(out);
+            } else if (type == 3 || type == 4) {
+                // Slide / Push horizontal or vertical
+                cv::Mat out = rgba_in_out.clone();
+                const int dx = static_cast<int>(std::lround(p * w));
+                if (dx > 0 && dx <= w) {
+                    if (type == 4 && dx < w) {
+                        rgba_in_out(cv::Rect(0, 0, w - dx, h)).copyTo(out(cv::Rect(dx, 0, w - dx, h)));
+                    }
+                    (*transition_to_rgba)(cv::Rect(w - dx, 0, dx, h)).copyTo(out(cv::Rect(0, 0, dx, h)));
+                }
+                rgba_in_out = std::move(out);
+            }
+        }
+    }
+}
+
+void FrameCompositor::runPassTransform2D(
+    GLuint src_tex,
+    GLuint dst_fbo,
+    const render::Transform2DParams& params
+) {
+    render::Transform2DParams clean = params;
+    clean.sanitizeCrops();
+    const render::Affine2x3 inv = clean.calcInverseAffine2x3(width_, height_, width_, height_);
+
+    glBindFramebuffer(GL_FRAMEBUFFER, dst_fbo);
+    glViewport(0, 0, width_, height_);
+    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDisable(GL_BLEND);
+
+    prog_transform_2d_->use();
+    prog_transform_2d_->setInt("u_tex", 0);
+    setUniformVec3(prog_transform_2d_, "u_invAffineRow0", inv.m00, inv.m01, inv.m02);
+    setUniformVec3(prog_transform_2d_, "u_invAffineRow1", inv.m10, inv.m11, inv.m12);
+    setUniformVec2(prog_transform_2d_, "u_inSize", static_cast<float>(width_), static_cast<float>(height_));
+    setUniformVec2(prog_transform_2d_, "u_outSize", static_cast<float>(width_), static_cast<float>(height_));
+    setUniformVec4(
+        prog_transform_2d_,
+        "u_cropBounds",
+        clean.cropL * static_cast<float>(width_),
+        clean.cropT * static_cast<float>(height_),
+        (1.0f - clean.cropR) * static_cast<float>(width_),
+        (1.0f - clean.cropB) * static_cast<float>(height_)
+    );
+    prog_transform_2d_->setFloat("u_opacity", std::clamp(clean.opacity, 0.0f, 1.0f));
+
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, src_tex);
+    glBindVertexArray(fullscreen_vao_);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glBindVertexArray(0);
+}
+
+void FrameCompositor::runPassColorGrade(
+    GLuint src_tex,
+    GLuint dst_fbo,
+    const UberColorGradeParams& grade
+) {
+    glBindFramebuffer(GL_FRAMEBUFFER, dst_fbo);
+    glViewport(0, 0, width_, height_);
+    glDisable(GL_BLEND);
+
+    prog_color_grade_->use();
+    prog_color_grade_->setInt("u_tex", 0);
+    prog_color_grade_->setFloat("u_exposure", grade.exposure);
+    prog_color_grade_->setFloat("u_brightness", grade.brightness);
+    prog_color_grade_->setFloat("u_contrast", grade.contrast);
+    prog_color_grade_->setFloat("u_saturation", grade.saturation);
+    prog_color_grade_->setFloat("u_gamma", grade.gamma);
+    prog_color_grade_->setFloat("u_temperature", grade.temperature);
+    prog_color_grade_->setFloat("u_tint", grade.tint);
+
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, src_tex);
+    glBindVertexArray(fullscreen_vao_);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glBindVertexArray(0);
+}
+
+void FrameCompositor::runPassCasSharpen(
+    GLuint src_tex,
+    GLuint dst_fbo,
+    float strength
+) {
+    glBindFramebuffer(GL_FRAMEBUFFER, dst_fbo);
+    glViewport(0, 0, width_, height_);
+    glDisable(GL_BLEND);
+
+    prog_cas_sharpen_->use();
+    prog_cas_sharpen_->setInt("u_tex", 0);
+    setUniformVec2(
+        prog_cas_sharpen_,
+        "u_texelSize",
+        1.0f / static_cast<float>(std::max(1, width_)),
+        1.0f / static_cast<float>(std::max(1, height_))
+    );
+    prog_cas_sharpen_->setFloat("u_strength", std::clamp(strength, 0.0f, 1.0f));
+
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, src_tex);
+    glBindVertexArray(fullscreen_vao_);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glBindVertexArray(0);
+}
+
+void FrameCompositor::runPassGaussianBlur(
+    GLuint src_tex,
+    GLuint ping_fbo,
+    GLuint ping_tex,
+    GLuint dst_fbo,
+    float radius
+) {
+    const float tx = 1.0f / static_cast<float>(std::max(1, width_));
+    const float ty = 1.0f / static_cast<float>(std::max(1, height_));
+
+    // Pass A: Horizontal
+    glBindFramebuffer(GL_FRAMEBUFFER, ping_fbo);
+    glViewport(0, 0, width_, height_);
+    glDisable(GL_BLEND);
+
+    prog_gaussian_blur_->use();
+    prog_gaussian_blur_->setInt("u_tex", 0);
+    setUniformVec2(prog_gaussian_blur_, "u_texelSize", tx, ty);
+    setUniformVec2(prog_gaussian_blur_, "u_direction", 1.0f, 0.0f);
+    prog_gaussian_blur_->setFloat("u_radius", radius);
+
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, src_tex);
+    glBindVertexArray(fullscreen_vao_);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+
+    // Pass B: Vertical
+    glBindFramebuffer(GL_FRAMEBUFFER, dst_fbo);
+    setUniformVec2(prog_gaussian_blur_, "u_direction", 0.0f, 1.0f);
+    glBindTexture(GL_TEXTURE_2D, ping_tex);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glBindVertexArray(0);
+}
+
+void FrameCompositor::runPassTransitionSuite(
+    GLuint from_tex,
+    GLuint dst_fbo,
+    const TransitionSuiteParams& trans
+) {
+    glBindFramebuffer(GL_FRAMEBUFFER, dst_fbo);
+    glViewport(0, 0, width_, height_);
+    glDisable(GL_BLEND);
+
+    prog_transition_suite_->use();
+    prog_transition_suite_->setInt("u_from", 0);
+    prog_transition_suite_->setInt("u_to", 1);
+    prog_transition_suite_->setFloat("u_progress", std::clamp(trans.progress, 0.0f, 1.0f));
+    prog_transition_suite_->setInt("u_type", trans.type);
+    setUniformVec4(prog_transition_suite_, "u_params", trans.param0, trans.param1, 0.0f, 0.0f);
+
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, from_tex);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, trans.to_tex != 0 ? trans.to_tex : from_tex);
+    glBindVertexArray(fullscreen_vao_);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glBindVertexArray(0);
+    glActiveTexture(GL_TEXTURE0);
+}
+
+void FrameCompositor::runPassTopOverlays(
+    GLuint src_tex,
+    GLuint dst_fbo,
+    const CompositorOptions& options
+) {
+    glBindFramebuffer(GL_FRAMEBUFFER, dst_fbo);
+    glViewport(0, 0, width_, height_);
+    glDisable(GL_BLEND);
+
+    // Reuse compositor_blend with identity crop, no dimming/telestration/magnifiers,
+    // compositing ONLY top overlays (overlay_tex, lower_third, watermark, burnout) onto src_tex.
+    prog_compositor_blend_->use();
+    prog_compositor_blend_->setInt("uVideoTex", 0);
+    prog_compositor_blend_->setInt("uTelestrationTex", 1);
+    prog_compositor_blend_->setInt("uOverlayTex", 2);
+    prog_compositor_blend_->setInt("uBurnoutTex", 3);
+    prog_compositor_blend_->setInt("uTransitionVideoTex", 4);
+    prog_compositor_blend_->setInt("uLowerThirdTex", 5);
+    prog_compositor_blend_->setInt("uWatermarkTex", 6);
+    setUniformVec2(prog_compositor_blend_, "uVideoResolution", static_cast<float>(width_), static_cast<float>(height_));
+    setUniformVec4(prog_compositor_blend_, "uCameraCropRect", 0.0f, 0.0f, 1.0f, 1.0f);
+    setUniformVec4(prog_compositor_blend_, "uColorMatte", 0.0f, 0.0f, 0.0f, 0.0f);
+    prog_compositor_blend_->setInt("uTransitionMode", 0);
+    prog_compositor_blend_->setFloat("uTransitionBlend", 0.0f);
+    prog_compositor_blend_->setInt("uDimmingEnabled", 0);
+    prog_compositor_blend_->setInt("uDimmingCutoutCount", 0);
+    prog_compositor_blend_->setInt("uMagnifierCount", 0);
+    prog_compositor_blend_->setInt("uHasOverlayTex", options.overlay_tex != 0 ? 1 : 0);
+    prog_compositor_blend_->setInt("uHasBurnoutTex", options.burnout_tex != 0 ? 1 : 0);
+    prog_compositor_blend_->setInt("uHasLowerThirdTex", options.lower_third_tex != 0 ? 1 : 0);
+    setUniformVec4(prog_compositor_blend_, "uLowerThirdRect", options.lower_third_rect.x, options.lower_third_rect.y, options.lower_third_rect.w, options.lower_third_rect.h);
+    prog_compositor_blend_->setFloat("uLowerThirdOpacity", std::clamp(options.lower_third_opacity, 0.0f, 1.0f));
+    prog_compositor_blend_->setInt("uHasWatermarkTex", options.watermark_tex != 0 ? 1 : 0);
+    setUniformVec4(prog_compositor_blend_, "uWatermarkRect", options.watermark_rect.x, options.watermark_rect.y, options.watermark_rect.w, options.watermark_rect.h);
+    prog_compositor_blend_->setFloat("uWatermarkOpacity", std::clamp(options.watermark_opacity, 0.0f, 1.0f));
+
+    // Clear telestration_fbo_ to transparent so it contributes 0 on top of src_tex
+    glBindFramebuffer(GL_FRAMEBUFFER, telestration_fbo_.fboId());
+    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBindFramebuffer(GL_FRAMEBUFFER, dst_fbo);
+
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, src_tex);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, telestration_fbo_.textureId());
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, options.overlay_tex != 0 ? options.overlay_tex : white_1x1_tex_.id());
+    glActiveTexture(GL_TEXTURE3);
+    glBindTexture(GL_TEXTURE_2D, options.burnout_tex != 0 ? options.burnout_tex : white_1x1_tex_.id());
+    glActiveTexture(GL_TEXTURE4);
+    glBindTexture(GL_TEXTURE_2D, white_1x1_tex_.id());
+    glActiveTexture(GL_TEXTURE5);
+    glBindTexture(GL_TEXTURE_2D, options.lower_third_tex != 0 ? options.lower_third_tex : white_1x1_tex_.id());
+    glActiveTexture(GL_TEXTURE6);
+    glBindTexture(GL_TEXTURE_2D, options.watermark_tex != 0 ? options.watermark_tex : white_1x1_tex_.id());
+
+    glBindVertexArray(fullscreen_vao_);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glBindVertexArray(0);
+}
+
+void FrameCompositor::runPassGizmoOverlay(
+    GLuint target_fbo,
+    const render::TransformGizmoGeometry& geom
+) {
+    if (!prog_gizmo_2d_ || gizmo_vao_ == 0 || gizmo_vbo_ == 0) {
+        return;
+    }
+    const float fw = static_cast<float>(std::max(1, width_));
+    const float fh = static_cast<float>(std::max(1, height_));
+    auto toNdc = [fw, fh](Vec2 p) -> Vec2 {
+        return Vec2{(p.x / fw) * 2.0f - 1.0f, (p.y / fh) * 2.0f - 1.0f};
+    };
+
+    std::vector<float> lineVerts;
+    std::vector<float> triVerts;
+    auto pushV = [](std::vector<float>& dst, Vec2 ndc, float r, float g, float b, float a) {
+        dst.push_back(ndc.x);
+        dst.push_back(ndc.y);
+        dst.push_back(r);
+        dst.push_back(g);
+        dst.push_back(b);
+        dst.push_back(a);
+    };
+    auto addLine = [&](Vec2 aPx, Vec2 bPx, float r, float g, float b, float a) {
+        pushV(lineVerts, toNdc(aPx), r, g, b, a);
+        pushV(lineVerts, toNdc(bPx), r, g, b, a);
+    };
+    auto addSquare = [&](Vec2 cPx, float halfPx, float r, float g, float b, float a) {
+        const Vec2 tl = toNdc(Vec2{cPx.x - halfPx, cPx.y - halfPx});
+        const Vec2 tr = toNdc(Vec2{cPx.x + halfPx, cPx.y - halfPx});
+        const Vec2 br = toNdc(Vec2{cPx.x + halfPx, cPx.y + halfPx});
+        const Vec2 bl = toNdc(Vec2{cPx.x - halfPx, cPx.y + halfPx});
+        pushV(triVerts, tl, r, g, b, a);
+        pushV(triVerts, tr, r, g, b, a);
+        pushV(triVerts, br, r, g, b, a);
+        pushV(triVerts, tl, r, g, b, a);
+        pushV(triVerts, br, r, g, b, a);
+        pushV(triVerts, bl, r, g, b, a);
+    };
+
+    // Accent bounding box (4 edges) + rotation stalk tether
+    for (size_t i = 0; i < 4; ++i) {
+        addLine(geom.corners[i], geom.corners[(i + 1) % 4], 0.357f, 0.298f, 0.902f, 0.95f);
+    }
+    addLine(geom.rotStalkBase, geom.rotHandle, 0.973f, 0.706f, 0.796f, 0.95f);
+
+    // 4 Corner scale squares (white fill + accent border)
+    for (const auto& c : geom.corners) {
+        addSquare(c, 7.0f, 0.357f, 0.298f, 0.902f, 1.0f);
+        addSquare(c, 5.0f, 1.0f, 1.0f, 1.0f, 1.0f);
+    }
+    // 4 Edge crop handles (amber/accent)
+    for (const auto& h : geom.cropHandles) {
+        addSquare(h, 5.5f, 0.984f, 0.749f, 0.141f, 1.0f);
+        addSquare(h, 3.5f, 0.08f, 0.09f, 0.11f, 1.0f);
+    }
+    // Top-stalk rotation handle
+    addSquare(geom.rotHandle, 6.5f, 0.973f, 0.706f, 0.796f, 1.0f);
+    addSquare(geom.rotHandle, 4.0f, 1.0f, 1.0f, 1.0f, 1.0f);
+
+    glBindFramebuffer(GL_FRAMEBUFFER, target_fbo);
+    glViewport(0, 0, width_, height_);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+
+    prog_gizmo_2d_->use();
+    glBindVertexArray(gizmo_vao_);
+    glBindBuffer(GL_ARRAY_BUFFER, gizmo_vbo_);
+
+    if (!lineVerts.empty()) {
+        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(lineVerts.size() * sizeof(float)), lineVerts.data(), GL_DYNAMIC_DRAW);
+        glLineWidth(1.0f);
+        glDrawArrays(GL_LINES, 0, static_cast<GLsizei>(lineVerts.size() / 6));
+    }
+    if (!triVerts.empty()) {
+        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(triVerts.size() * sizeof(float)), triVerts.data(), GL_DYNAMIC_DRAW);
+        glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(triVerts.size() / 6));
+    }
+
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindVertexArray(0);
+    glDisable(GL_BLEND);
+}
+
 Result<void> FrameCompositor::renderFrame(
     const CompositorVideoInput& video,
     const telestration::SceneGraph* scene,
@@ -593,13 +1132,13 @@ Result<void> FrameCompositor::renderFrame(
         return Result<void>::failure(ErrorCode::HardwareError, "Failed to allocate compositor FBOs");
     }
 
-    // Save previous GL viewport & FBO state so caller (ImGui/GLFW) is unaffected.
+    // Save previous GL viewport & FBO state so caller is unaffected.
     GLint prev_fbo = 0;
     GLint prev_viewport[4] = {0, 0, 0, 0};
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
     glGetIntegerv(GL_VIEWPORT, prev_viewport);
 
-    // Pass 1: YUV -> RGB (or use pre-uploaded RGB texture).
+    // Pass 1: YUV -> RGB (or use pre-uploaded RGB texture). [E5 Stabilization Slot = identity hook]
     GLuint active_video_tex = video.existing_rgb_tex;
     if (active_video_tex == 0) {
         runPass1YuvToRgb(video);
@@ -613,11 +1152,77 @@ Result<void> FrameCompositor::renderFrame(
         runPass2TurfKey(active_video_tex, options.turf_params);
     }
 
-    // Pass 3A & 3B: Telestration 3D / 2D + Offside Plane.
+    // Pass 3A & 3B: 3D Pitch Homography + Telestration + Offside Plane (premultiplied RGBA).
     runPass3Telestration(scene, scene_time_ms, eval_ctx, use_turf_key);
 
-    // Pass 4: Final Z-order Composite.
-    runPass4Composite(active_video_tex, scene, scene_time_ms, eval_ctx, options);
+    // Determine whether any Phase E4 post-scene passes are active.
+    const bool run_xform = options.transform_2d_enabled &&
+                           !options.transform_2d.isIdentity(width_, height_, width_, height_);
+    const bool run_grade = !options.color_grade.isNeutral();
+    const bool run_cas = options.cas_sharpen_strength > 1.0e-4f;
+    const bool run_blur = options.gaussian_blur_radius > 0.05f;
+    const bool run_trans = options.transition_suite.active &&
+                           (options.transition_suite.type == 1 || options.transition_suite.to_tex != 0);
+    const bool any_e4_pass = run_xform || run_grade || run_cas || run_blur || run_trans;
+
+    if (!any_e4_pass) {
+        // Fast path: 0 extra FBO draws when no E4 transform/FX/transition is active.
+        runPass4Composite(final_output_fbo_.fboId(), active_video_tex, scene, scene_time_ms, eval_ctx, options, true);
+    } else {
+        // LOCKED PIPELINE ORDER:
+        // 3D Pitch Homography + Turf Keying + Telestration -> Transform2D ->
+        // Uber Color Grade / CAS Sharpen / Separable Blur / Overlap Transitions -> Lower-Third / Watermark
+        // Ping-pong strictly between <= 2 RGBA8 FBOs (effect_ping_fbo_ and final_output_fbo_).
+        runPass4Composite(effect_ping_fbo_.fboId(), active_video_tex, scene, scene_time_ms, eval_ctx, options, false);
+
+        GlFramebuffer* cur_src = &effect_ping_fbo_;
+        GlFramebuffer* cur_dst = &final_output_fbo_;
+        auto swapPingPong = [&]() {
+            std::swap(cur_src, cur_dst);
+        };
+
+        if (run_xform) {
+            runPassTransform2D(cur_src->textureId(), cur_dst->fboId(), options.transform_2d);
+            swapPingPong();
+        }
+        if (run_grade) {
+            runPassColorGrade(cur_src->textureId(), cur_dst->fboId(), options.color_grade);
+            swapPingPong();
+        }
+        if (run_cas) {
+            runPassCasSharpen(cur_src->textureId(), cur_dst->fboId(), options.cas_sharpen_strength);
+            swapPingPong();
+        }
+        if (run_blur) {
+            // 2-pass separable blur: cur_src -> cur_dst (H) -> cur_src (V); result stays in cur_src!
+            runPassGaussianBlur(cur_src->textureId(), cur_dst->fboId(), cur_dst->textureId(), cur_src->fboId(), options.gaussian_blur_radius);
+        }
+        if (run_trans) {
+            runPassTransitionSuite(cur_src->textureId(), cur_dst->fboId(), options.transition_suite);
+            swapPingPong();
+        }
+
+        const bool has_top_overlays = (options.overlay_tex != 0) ||
+                                      (options.lower_third_tex != 0) ||
+                                      (options.watermark_tex != 0) ||
+                                      (options.burnout_tex != 0);
+        if (has_top_overlays || cur_src != &final_output_fbo_) {
+            // Ensure final result lands in final_output_fbo_ with top overlays composited on top.
+            if (cur_src == &final_output_fbo_) {
+                // Copy final_output_fbo_ -> effect_ping_fbo_ via neutral top-overlay pass or blit
+                glBindFramebuffer(GL_READ_FRAMEBUFFER, final_output_fbo_.fboId());
+                glBindFramebuffer(GL_DRAW_FRAMEBUFFER, effect_ping_fbo_.fboId());
+                glBlitFramebuffer(0, 0, width_, height_, 0, 0, width_, height_, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+                cur_src = &effect_ping_fbo_;
+            }
+            runPassTopOverlays(cur_src->textureId(), final_output_fbo_.fboId(), options);
+        }
+    }
+
+    // Optional child_hwnd_fallback Gizmo 2D overlay pass directly inside gl_hwnd_
+    if (options.draw_gizmo_overlay) {
+        runPassGizmoOverlay(final_output_fbo_.fboId(), options.gizmo_geom);
+    }
 
     // Restore caller GL state.
     glActiveTexture(GL_TEXTURE0);

@@ -514,7 +514,9 @@ nlohmann::json OverlapTransition::toJson() const {
         {"rear_strip_id", rear_strip_id},
         {"start_ticks", start_ticks},
         {"end_ticks", end_ticks},
-        {"transition_type", transition_type}
+        {"transition_type", transition_type},
+        {"direction", direction},
+        {"feather", feather}
     };
 }
 
@@ -529,10 +531,16 @@ OverlapTransition OverlapTransition::fromJson(const nlohmann::json& j) {
     ov.end_ticks = j.value("end_ticks", Ticks90k{0});
     ov.transition_type = j.value("transition_type", std::string{"crossfade"});
     if (ov.transition_type != "crossfade" &&
+        ov.transition_type != "dissolve" &&
         ov.transition_type != "dip_to_black" &&
+        ov.transition_type != "wipe" &&
+        ov.transition_type != "slide" &&
+        ov.transition_type != "push" &&
         ov.transition_type != "equal_power") {
         ov.transition_type = "crossfade";
     }
+    ov.direction = std::clamp(j.value("direction", 0), 0, 3);
+    ov.feather = std::clamp(j.value("feather", 0.02f), 0.002f, 0.25f);
     return ov;
 }
 
@@ -837,6 +845,23 @@ std::string SequenceModel::serializeStripMetadata(const TimelineStrip& strip) {
         j["transition_out"] = strip.transition_out.toJson();
     }
 
+    // Phase E3: Per-clip audio mastering & flat EffectStack (backward-compatible).
+    if (std::abs(strip.gain_db) > 1e-4f) {
+        j["gain_db"] = std::clamp(strip.gain_db, -24.0f, 12.0f);
+    }
+    if (strip.fade_in_ticks > 0) {
+        j["fade_in_ticks"] = strip.fade_in_ticks;
+    }
+    if (strip.fade_out_ticks > 0) {
+        j["fade_out_ticks"] = strip.fade_out_ticks;
+    }
+    if (!strip.fade_curve.empty() && strip.fade_curve != "equal_power") {
+        j["fade_curve"] = strip.fade_curve;
+    }
+    if (!strip.effect_stack.empty()) {
+        j["effect_stack"] = strip.effect_stack.toJson();
+    }
+
     return j.dump();
 }
 
@@ -956,6 +981,24 @@ TimelineStrip SequenceModel::deserializeStripRow(const TimelineStripRow& row) {
             }
             if (parsed.contains("transition_out") && parsed["transition_out"].is_object()) {
                 strip.transition_out = TransitionSpec::fromJson(parsed["transition_out"]);
+            }
+            strip.gain_db = std::clamp(parsed.value("gain_db", 0.0f), -24.0f, 12.0f);
+            strip.fade_in_ticks = std::max<Ticks90k>(
+                0,
+                parsed.value("fade_in_ticks", msToTicks90k(strip.audio_clip.fade_in_ms))
+            );
+            strip.fade_out_ticks = std::max<Ticks90k>(
+                0,
+                parsed.value("fade_out_ticks", msToTicks90k(strip.audio_clip.fade_out_ms))
+            );
+            strip.fade_curve = parsed.value("fade_curve", std::string{"equal_power"});
+            if (strip.fade_curve != "equal_power" &&
+                strip.fade_curve != "linear" &&
+                strip.fade_curve != "s_curve") {
+                strip.fade_curve = "equal_power";
+            }
+            if (parsed.contains("effect_stack") && parsed["effect_stack"].is_array()) {
+                strip.effect_stack = effects::EffectStack::fromJson(parsed["effect_stack"]);
             }
             strip.group_id = parsed.value("group_id", std::string{});
             if (parsed.contains("start_ticks") && parsed.contains("duration_ticks")) {

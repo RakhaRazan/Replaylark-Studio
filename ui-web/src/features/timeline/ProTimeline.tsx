@@ -27,6 +27,8 @@ type DragOpKind =
   | "slip"
   | "slide"
   | "stop_frame"
+  | "fade_in"
+  | "fade_out"
   | "mark_in"
   | "mark_out"
   | "marquee";
@@ -40,6 +42,8 @@ interface ActiveDragState {
   startClientY: number;
   origStartMs: number;
   origDurMs: number;
+  origFadeMs?: number;
+  otherFadeMs?: number;
   deltaMs: number;
   snapped: boolean;
   guideMs: number | null;
@@ -107,6 +111,8 @@ export interface ProTimelineProps {
   releaseAirspaceLock: (id: string) => void;
   onDomainActive: () => void;
   onSequenceChange: (next: TimelineSequencePayload) => void;
+  onSelectStripId?: (id: string | null) => void;
+  onSelectOverlapId?: (overlapId: string | null) => void;
   onSelectTelestrationId: (id: string) => void;
   onOpenExportModal: () => void;
   onPushToast: (message: string, kind?: ToastKind) => void;
@@ -125,6 +131,8 @@ export function ProTimeline({
   releaseAirspaceLock,
   onDomainActive,
   onSequenceChange,
+  onSelectStripId,
+  onSelectOverlapId,
   onSelectTelestrationId,
   onOpenExportModal,
   onPushToast,
@@ -741,6 +749,64 @@ export function ProTimeline({
         ctx.fillRect(x + w - Math.min(3, handleW), y, Math.min(3, handleW), h);
       }
 
+      // Phase E3: Translucent shaded Fade-In / Fade-Out curves + drag-able corner handles on Track 0, 5, 6
+      if (!row.collapsed && (st.track === 0 || st.track === 5 || st.track === 6)) {
+        const isDraggingIn = dragState?.kind === "fade_in" && dragState.stripId === st.id;
+        const isDraggingOut = dragState?.kind === "fade_out" && dragState.stripId === st.id;
+        const fiMs = isDraggingIn
+          ? Math.max(0, Math.min(st.durationMs - (st.fadeOutMs ?? 0), (dragState.origFadeMs ?? 0) + dragState.deltaMs))
+          : (st.fadeInMs ?? 0);
+        const foMs = isDraggingOut
+          ? Math.max(0, Math.min(st.durationMs - (st.fadeInMs ?? 0), (dragState.origFadeMs ?? 0) - dragState.deltaMs))
+          : (st.fadeOutMs ?? 0);
+
+        if (fiMs > 0) {
+          const fiW = Math.min(w, (fiMs / 1000) * pps);
+          ctx.fillStyle = "rgba(15, 16, 18, 0.36)";
+          ctx.beginPath();
+          ctx.moveTo(x, y);
+          ctx.lineTo(x + fiW, y);
+          ctx.quadraticCurveTo(x + fiW * 0.35, y + h * 0.2, x, y + h);
+          ctx.closePath();
+          ctx.fill();
+          ctx.strokeStyle = "rgba(255, 255, 255, 0.72)";
+          ctx.lineWidth = 1.25;
+          ctx.beginPath();
+          ctx.moveTo(x, y + h);
+          ctx.quadraticCurveTo(x + fiW * 0.35, y + h * 0.2, x + fiW, y);
+          ctx.stroke();
+        }
+        if (foMs > 0) {
+          const foW = Math.min(w, (foMs / 1000) * pps);
+          const rx = x + w;
+          ctx.fillStyle = "rgba(15, 16, 18, 0.36)";
+          ctx.beginPath();
+          ctx.moveTo(rx, y);
+          ctx.lineTo(rx - foW, y);
+          ctx.quadraticCurveTo(rx - foW * 0.35, y + h * 0.2, rx, y + h);
+          ctx.closePath();
+          ctx.fill();
+          ctx.strokeStyle = "rgba(255, 255, 255, 0.72)";
+          ctx.lineWidth = 1.25;
+          ctx.beginPath();
+          ctx.moveTo(rx - foW, y);
+          ctx.quadraticCurveTo(rx - foW * 0.35, y + h * 0.2, rx, y + h);
+          ctx.stroke();
+        }
+        if (!ts.locked && w > 24) {
+          const fiHandleX = x + Math.min(w - 6, (fiMs / 1000) * pps);
+          const foHandleX = x + w - Math.min(w - 6, (foMs / 1000) * pps);
+          ctx.fillStyle = isDraggingIn ? "#f8b4cb" : "rgba(255,255,255,0.88)";
+          ctx.beginPath();
+          ctx.arc(fiHandleX + 3, y + 4, 3.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = isDraggingOut ? "#f8b4cb" : "rgba(255,255,255,0.88)";
+          ctx.beginPath();
+          ctx.arc(foHandleX - 3, y + 4, 3.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
       // 4-Level LOD Audio Waveform overlay (min/max envelope)
       const peaks = waveforms[st.id];
       if (!row.collapsed && peaks && peaks.length > 0 && (st.track === 0 || st.track === 5 || st.track === 6)) {
@@ -1069,7 +1135,7 @@ export function ProTimeline({
             : [initial.origStartMs, initial.origStartMs + initial.origDurMs];
 
       const snap =
-        initial.kind === "slip"
+        initial.kind === "slip" || initial.kind === "fade_in" || initial.kind === "fade_out"
           ? { snappedDeltaMs: rawDeltaMs, snapped: false, guideMs: null }
           : computeLocalSnap(movingEdges, rawDeltaMs, excluded, latest.guideMs);
 
@@ -1126,6 +1192,30 @@ export function ProTimeline({
       }
       if (latest.kind === "mark_out") {
         updateInOut(effectiveInMs, Math.max(0, latest.origStartMs + latest.deltaMs));
+        return;
+      }
+      if (latest.kind === "fade_in" && latest.stripId) {
+        const maxFi = Math.max(0, latest.origDurMs - (latest.otherFadeMs ?? 0));
+        const nextFi = Math.max(0, Math.min(maxFi, Math.round((latest.origFadeMs ?? 0) + latest.deltaMs)));
+        void rpcBridge
+          .invoke<{ sequence?: TimelineSequencePayload }>("timeline.setAudioFade", {
+            stripId: latest.stripId,
+            fadeInMs: nextFi,
+          })
+          .then((r) => r.sequence && onSequenceChange(r.sequence))
+          .catch(() => {});
+        return;
+      }
+      if (latest.kind === "fade_out" && latest.stripId) {
+        const maxFo = Math.max(0, latest.origDurMs - (latest.otherFadeMs ?? 0));
+        const nextFo = Math.max(0, Math.min(maxFo, Math.round((latest.origFadeMs ?? 0) - latest.deltaMs)));
+        void rpcBridge
+          .invoke<{ sequence?: TimelineSequencePayload }>("timeline.setAudioFade", {
+            stripId: latest.stripId,
+            fadeOutMs: nextFo,
+          })
+          .then((r) => r.sequence && onSequenceChange(r.sequence))
+          .catch(() => {});
         return;
       }
       if (latest.kind === "stop_frame" && latest.stripId) {
@@ -1277,6 +1367,7 @@ export function ProTimeline({
     });
     if (hitOverlap && toolMode === "select") {
       setOverlapPopover(hitOverlap);
+      onSelectOverlapId?.(hitOverlap.id);
       return;
     }
 
@@ -1353,10 +1444,64 @@ export function ProTimeline({
       }
       if (hit.track === 3) {
         onSelectTelestrationId(hit.id);
+      } else {
+        onSelectStripId?.(hit.id);
       }
 
       const sx = (hit.startMs / 1000) * pps - scrollX;
       const sw = Math.max(10, (hit.durationMs / 1000) * pps);
+
+      // Phase E3: Top-left Fade-In and Top-right Fade-Out corner handles on Track 0, 5, 6
+      const rowInfo = trackLayout.rows[hit.track];
+      if (rowInfo && !rowInfo.collapsed && (hit.track === 0 || hit.track === 5 || hit.track === 6) && sw > 24) {
+        const relY = ly - (rowInfo.y + 3);
+        if (relY >= -2 && relY <= 12) {
+          const fiX = sx + Math.min(sw - 6, ((hit.fadeInMs ?? 0) / 1000) * pps) + 3;
+          const foX = sx + sw - Math.min(sw - 6, ((hit.fadeOutMs ?? 0) / 1000) * pps) - 3;
+          if (Math.abs(lx - fiX) <= 8) {
+            beginDragSession({
+              kind: "fade_in",
+              stripId: hit.id,
+              track: hit.track,
+              startClientX: e.clientX,
+              startClientY: e.clientY,
+              origStartMs: hit.startMs,
+              origDurMs: hit.durationMs,
+              origFadeMs: hit.fadeInMs ?? 0,
+              otherFadeMs: hit.fadeOutMs ?? 0,
+              deltaMs: 0,
+              snapped: false,
+              guideMs: null,
+              clientX: e.clientX,
+              clientY: e.clientY,
+              shiftKey: e.shiftKey,
+              altKey: e.altKey,
+            });
+            return;
+          }
+          if (Math.abs(lx - foX) <= 8) {
+            beginDragSession({
+              kind: "fade_out",
+              stripId: hit.id,
+              track: hit.track,
+              startClientX: e.clientX,
+              startClientY: e.clientY,
+              origStartMs: hit.startMs,
+              origDurMs: hit.durationMs,
+              origFadeMs: hit.fadeOutMs ?? 0,
+              otherFadeMs: hit.fadeInMs ?? 0,
+              deltaMs: 0,
+              snapped: false,
+              guideMs: null,
+              clientX: e.clientX,
+              clientY: e.clientY,
+              shiftKey: e.shiftKey,
+              altKey: e.altKey,
+            });
+            return;
+          }
+        }
+      }
 
       // Stop-Frame right edge resize
       if (hit.track === 1 && Math.abs(lx - (sx + sw)) <= 8) {
@@ -1537,7 +1682,10 @@ export function ProTimeline({
 
   // HTML5 Drag-and-Drop from Media Bin onto Timeline tracks
   const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
-    if (!e.dataTransfer.types.includes(MEDIA_BIN_DRAG_MIME)) return;
+    const hasMedia = e.dataTransfer.types.includes(MEDIA_BIN_DRAG_MIME);
+    const hasFx = e.dataTransfer.types.includes("application/x-replaylark-fx");
+    const hasTrans = e.dataTransfer.types.includes("application/x-replaylark-transition");
+    if (!hasMedia && !hasFx && !hasTrans) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = "copy";
     const rect = canvasRef.current?.getBoundingClientRect();
@@ -1546,12 +1694,77 @@ export function ProTimeline({
     const ly = e.clientY - rect.top;
     const trackIdx = Math.max(0, trackIndexAtY(ly));
     const timeMs = Math.max(0, Math.round(((lx + scrollX) / pps) * 1000));
-    setDropPreview({ track: trackIdx, timeMs, label: formatTimecodePill(timeMs) });
+    setDropPreview({
+      track: trackIdx,
+      timeMs,
+      label: hasFx
+        ? t("fx_browser_e4.drop_fx_badge")
+        : hasTrans
+        ? t("fx_browser_e4.drop_transition_badge")
+        : formatTimecodePill(timeMs),
+    });
   };
 
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    const fxId = e.dataTransfer.getData("application/x-replaylark-fx");
+    const transType = e.dataTransfer.getData("application/x-replaylark-transition");
     const raw = e.dataTransfer.getData(MEDIA_BIN_DRAG_MIME);
     setDropPreview(null);
+
+    const rect = canvasRef.current?.getBoundingClientRect();
+    const lx = rect ? e.clientX - rect.left : 0;
+    const ly = rect ? e.clientY - rect.top : RULER_H;
+    const targetTrack = Math.max(0, trackIndexAtY(ly));
+    const dropMs = Math.max(0, Math.round(((lx + scrollX) / pps) * 1000));
+
+    if (fxId) {
+      e.preventDefault();
+      const targetStrip = sequence.strips.find(
+        (s) =>
+          s.track === targetTrack &&
+          dropMs >= s.startMs &&
+          dropMs <= s.startMs + s.durationMs
+      ) ?? sequence.strips.find((s) => dropMs >= s.startMs && dropMs <= s.startMs + s.durationMs);
+      if (targetStrip) {
+        onDomainActive();
+        void rpcBridge
+          .invoke<{ sequence?: TimelineSequencePayload }>("effects.addToStrip", {
+            stripId: targetStrip.id,
+            effectId: fxId,
+          })
+          .then((res) => {
+            if (res.sequence) onSequenceChange(res.sequence);
+            onSelectStripId?.(targetStrip.id);
+          })
+          .catch(() => {});
+      }
+      return;
+    }
+
+    if (transType) {
+      e.preventDefault();
+      const targetOv = (sequence.overlaps ?? []).find(
+        (ov) =>
+          ov.trackIndex === targetTrack &&
+          dropMs >= ov.startMs - 500 &&
+          dropMs <= ov.endMs + 500
+      ) ?? (sequence.overlaps ?? [])[0];
+      if (targetOv) {
+        onDomainActive();
+        void rpcBridge
+          .invoke<{ sequence?: TimelineSequencePayload }>("transition.setType", {
+            overlapId: targetOv.id,
+            type: transType,
+          })
+          .then((res) => {
+            if (res.sequence) onSequenceChange(res.sequence);
+            onSelectOverlapId?.(targetOv.id);
+          })
+          .catch(() => {});
+      }
+      return;
+    }
+
     if (!raw) return;
     e.preventDefault();
     try {
@@ -1561,22 +1774,18 @@ export function ProTimeline({
         mediaType: string;
         durationMs: number;
       };
-      const rect = canvasRef.current?.getBoundingClientRect();
-      const lx = rect ? e.clientX - rect.left : 0;
-      const ly = rect ? e.clientY - rect.top : RULER_H;
-      const targetTrack =
-        payload.mediaType === "audio" ? 5 : Math.max(0, trackIndexAtY(ly));
-      if (getTrackState(targetTrack).locked) {
-        triggerLockedTrackFeedback(targetTrack);
+      const mediaTrack =
+        payload.mediaType === "audio" ? 5 : targetTrack;
+      if (getTrackState(mediaTrack).locked) {
+        triggerLockedTrackFeedback(mediaTrack);
         return;
       }
-      const startMs = Math.max(0, Math.round(((lx + scrollX) / pps) * 1000));
       onDomainActive();
       void rpcBridge
         .invoke<{ sequence?: TimelineSequencePayload }>("timeline.insertMediaAsset", {
           assetId: payload.assetId,
-          trackIndex: targetTrack,
-          startMs,
+          trackIndex: mediaTrack,
+          startMs: dropMs,
           durationMs: payload.durationMs,
           label: payload.filename,
         })
@@ -2287,11 +2496,27 @@ export function ProTimeline({
             backgroundColor: "var(--rl-accent)",
           }}
         >
-          {dragState.kind === "stop_frame"
-            ? `${((dragState.origDurMs + dragState.deltaMs) / 1000).toFixed(1)}s`
-            : `${formatTimecodePill(dragState.origStartMs + dragState.deltaMs)} (${
-                dragState.deltaMs >= 0 ? "+" : ""
-              }${(dragState.deltaMs / 1000).toFixed(2)}s)`}
+          {dragState.kind === "fade_in"
+            ? `${t("audio_e3.fade_in")}: ${Math.max(
+                0,
+                Math.min(
+                  dragState.origDurMs - (dragState.otherFadeMs ?? 0),
+                  Math.round((dragState.origFadeMs ?? 0) + dragState.deltaMs)
+                )
+              )} ms`
+            : dragState.kind === "fade_out"
+              ? `${t("audio_e3.fade_out")}: ${Math.max(
+                  0,
+                  Math.min(
+                    dragState.origDurMs - (dragState.otherFadeMs ?? 0),
+                    Math.round((dragState.origFadeMs ?? 0) - dragState.deltaMs)
+                  )
+                )} ms`
+              : dragState.kind === "stop_frame"
+                ? `${((dragState.origDurMs + dragState.deltaMs) / 1000).toFixed(1)}s`
+                : `${formatTimecodePill(dragState.origStartMs + dragState.deltaMs)} (${
+                    dragState.deltaMs >= 0 ? "+" : ""
+                  }${(dragState.deltaMs / 1000).toFixed(2)}s)`}
         </div>
       )}
 
@@ -2334,9 +2559,9 @@ export function ProTimeline({
         </div>
       )}
 
-      {/* Overlap / Auto-Crossfade Transition Popover (strictly inside timeline rect) */}
+      {/* Overlap / 5-Transition Suite Popover (strictly inside timeline rect, airspace-safe) */}
       {overlapPopover && (
-        <div className="rl-glass absolute right-4 bottom-5 z-40 flex w-56 flex-col gap-2 rounded-xl p-3 text-xs">
+        <div className="rl-glass absolute right-4 bottom-5 z-40 flex w-60 flex-col gap-2 rounded-xl p-3 text-xs">
           <div className="flex items-center justify-between font-bold">
             <span>{t("timeline_e2.overlap_transition")}</span>
             <button
@@ -2347,31 +2572,118 @@ export function ProTimeline({
               x
             </button>
           </div>
-          <div className="flex flex-col gap-1">
-            {(["crossfade", "dip_to_black", "equal_power"] as const).map((tp) => (
-              <button
-                key={tp}
-                type="button"
-                className={`rl-btn justify-start px-2 py-1 text-[11px] ${
-                  overlapPopover.transitionType === tp ? "rl-btn-primary" : ""
-                }`}
-                onClick={() => {
+          <div className="grid grid-cols-2 gap-1">
+            {(
+              [
+                { id: "dissolve", label: t("transitions_e4.dissolve") },
+                { id: "dip_to_black", label: t("transitions_e4.dip_to_black") },
+                { id: "wipe", label: t("transitions_e4.wipe") },
+                { id: "slide", label: t("transitions_e4.slide") },
+                { id: "push", label: t("transitions_e4.push") },
+                { id: "equal_power", label: t("timeline_e2.ov_equal_power") },
+              ] as const
+            ).map((tp) => {
+              const isActive =
+                overlapPopover.transitionType === tp.id ||
+                (tp.id === "dissolve" && overlapPopover.transitionType === "crossfade");
+              return (
+                <button
+                  key={tp.id}
+                  type="button"
+                  className={`rl-btn justify-start px-2 py-1 text-[10px] ${
+                    isActive ? "rl-btn-primary" : ""
+                  }`}
+                  onClick={() => {
+                    onDomainActive();
+                    void rpcBridge
+                      .invoke<{ sequence?: TimelineSequencePayload }>(
+                        "transition.setType",
+                        {
+                          overlapId: overlapPopover.id,
+                          type: tp.id,
+                          direction: overlapPopover.direction ?? 0,
+                          feather: overlapPopover.feather ?? 0.02,
+                        }
+                      )
+                      .then((r) => {
+                        if (r.sequence) onSequenceChange(r.sequence);
+                        setOverlapPopover((prev) =>
+                          prev ? { ...prev, transitionType: tp.id } : null
+                        );
+                      });
+                  }}
+                >
+                  {tp.label}
+                </button>
+              );
+            })}
+          </div>
+          {(overlapPopover.transitionType === "wipe" ||
+            overlapPopover.transitionType === "slide" ||
+            overlapPopover.transitionType === "push") && (
+            <div className="flex items-center justify-between gap-2 text-[10px]">
+              <span className="text-(--rl-text-secondary)">{t("transitions_e4.direction")}</span>
+              <select
+                value={overlapPopover.direction ?? 0}
+                onChange={(e) => {
+                  const dir = Number(e.target.value);
                   onDomainActive();
                   void rpcBridge
                     .invoke<{ sequence?: TimelineSequencePayload }>(
-                      "timeline.setOverlapTransition",
-                      { overlapId: overlapPopover.id, transitionType: tp }
+                      "transition.setType",
+                      {
+                        overlapId: overlapPopover.id,
+                        type: overlapPopover.transitionType,
+                        direction: dir,
+                        feather: overlapPopover.feather ?? 0.02,
+                      }
                     )
                     .then((r) => {
                       if (r.sequence) onSequenceChange(r.sequence);
-                      setOverlapPopover(null);
+                      setOverlapPopover((prev) =>
+                        prev ? { ...prev, direction: dir } : null
+                      );
                     });
                 }}
+                className="rounded border border-(--rl-border-subtle) bg-(--rl-bg-surface) px-1.5 py-0.5 text-[10px]"
               >
-                {t(`timeline_e2.ov_${tp}`)}
-              </button>
-            ))}
-          </div>
+                <option value={0}>{t("transitions_e4.dir_lr")}</option>
+                <option value={1}>{t("transitions_e4.dir_rl")}</option>
+                <option value={2}>{t("transitions_e4.dir_tb")}</option>
+                <option value={3}>{t("transitions_e4.dir_bt")}</option>
+              </select>
+            </div>
+          )}
+          {overlapPopover.transitionType === "wipe" && (
+            <label className="flex items-center justify-between gap-2 text-[10px]">
+              <span className="text-(--rl-text-secondary)">{t("transitions_e4.feather")}</span>
+              <input
+                type="range"
+                min={0.005}
+                max={0.2}
+                step={0.005}
+                value={overlapPopover.feather ?? 0.02}
+                onChange={(e) => {
+                  const f = Number(e.target.value);
+                  setOverlapPopover((prev) => (prev ? { ...prev, feather: f } : null));
+                  void rpcBridge
+                    .invoke<{ sequence?: TimelineSequencePayload }>(
+                      "transition.setType",
+                      {
+                        overlapId: overlapPopover.id,
+                        type: "wipe",
+                        direction: overlapPopover.direction ?? 0,
+                        feather: f,
+                      }
+                    )
+                    .then((r) => {
+                      if (r.sequence) onSequenceChange(r.sequence);
+                    });
+                }}
+                className="w-28 accent-(--rl-accent)"
+              />
+            </label>
+          )}
         </div>
       )}
 

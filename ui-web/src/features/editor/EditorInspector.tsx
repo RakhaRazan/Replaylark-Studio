@@ -1,12 +1,24 @@
 import { useState } from "react";
-import type {
-  BrandingStatePayload,
-  GraphicObjectItem,
-  PitchModeId,
-  SceneDimmingState,
-  TurfKeyingState,
+import {
+  rpcBridge,
+  type AudioDuckingState,
+  type AudioFadeCurve,
+  type BrandingStatePayload,
+  type EffectDescriptorItem,
+  type EffectInstanceItem,
+  type GraphicObjectItem,
+  type KeyframeInterpMode,
+  type PitchModeId,
+  type SceneDimmingState,
+  type TimelineSequencePayload,
+  type TimelineStripItem,
+  type TurfKeyingState,
 } from "../../bridge/rpc";
 import { useI18n } from "../../i18n/useI18n";
+import { DragNumber } from "./DragNumber";
+import { KeyframeCurveDrawer } from "./KeyframeCurveDrawer";
+
+const TICKS_PER_MS = 90;
 
 const QUICK_SWATCHES = [
   "#F8B4CB",
@@ -43,6 +55,18 @@ export interface EditorInspectorProps {
   onPickWatermarkImage: () => void;
   onUpsertLowerThird: (lt: Record<string, unknown>) => void;
   onDeleteLowerThird: (id: string) => void;
+  // Phase E3: Selected timeline strip EffectStack & Audio Mastering
+  selectedStrip?: TimelineStripItem | null;
+  audioDucking?: AudioDuckingState;
+  effectDescriptors?: EffectDescriptorItem[];
+  playheadMsRef?: React.MutableRefObject<number>;
+  onSequenceChange?: (next: TimelineSequencePayload) => void;
+  onSeekTimelineMs?: (timelineMs: number) => void;
+  // Phase E4: Video Transform2D Gizmo toggle & Auto-Keyframe state
+  gizmoActive?: boolean;
+  autoKeyframe?: boolean;
+  onToggleGizmo?: () => void;
+  onToggleAutoKeyframe?: () => void;
 }
 
 export function EditorInspector({
@@ -67,15 +91,428 @@ export function EditorInspector({
   onPickWatermarkImage,
   onUpsertLowerThird,
   onDeleteLowerThird,
+  selectedStrip = null,
+  audioDucking,
+  effectDescriptors = [],
+  playheadMsRef,
+  onSequenceChange,
+  onSeekTimelineMs,
+  gizmoActive = false,
+  autoKeyframe = false,
+  onToggleGizmo,
+  onToggleAutoKeyframe,
 }: EditorInspectorProps) {
   const { t } = useI18n();
   const [turfOpen, setTurfOpen] = useState(false);
   const [ltTitle, setLtTitle] = useState("");
   const [ltSub, setLtSub] = useState("");
+  const [addFxOpen, setAddFxOpen] = useState(false);
+  const [openCurveKeys, setOpenCurveKeys] = useState<Record<string, boolean>>({});
 
   const selectedObjects = objects.filter((o) => selectedIds.includes(o.id));
   const single = selectedObjects.length === 1 ? selectedObjects[0] : null;
   const is2D = pitchMode === "2d";
+
+  const isAudioBearingStrip =
+    selectedStrip !== null &&
+    (selectedStrip.track === 0 || selectedStrip.track === 5 || selectedStrip.track === 6);
+
+  const descriptorById = new Map<string, EffectDescriptorItem>();
+  for (const d of effectDescriptors) {
+    descriptorById.set(d.effectId, d);
+  }
+
+  const getClipLocalMs = () => {
+    if (!selectedStrip) return 0;
+    const playhead = playheadMsRef?.current ?? selectedStrip.startMs;
+    return Math.max(0, Math.min(selectedStrip.durationMs, Math.round(playhead - selectedStrip.startMs)));
+  };
+
+  const commitAudioFade = (patch: {
+    gainDb?: number;
+    fadeInMs?: number;
+    fadeOutMs?: number;
+    fadeCurve?: AudioFadeCurve;
+  }) => {
+    if (!selectedStrip) return;
+    void rpcBridge
+      .invoke<{ sequence?: TimelineSequencePayload }>("timeline.setAudioFade", {
+        stripId: selectedStrip.id,
+        ...patch,
+      })
+      .then((res) => {
+        if (res.sequence) onSequenceChange?.(res.sequence);
+      })
+      .catch(() => {});
+  };
+
+  const invokeEffectRpc = (method: string, params: Record<string, unknown>) => {
+    void rpcBridge
+      .invoke<{ sequence?: TimelineSequencePayload }>(method, params)
+      .then((res) => {
+        if (res.sequence) onSequenceChange?.(res.sequence);
+      })
+      .catch(() => {});
+  };
+
+  const renderEffectCard = (inst: EffectInstanceItem, idx: number, all: EffectInstanceItem[]) => {
+    const desc = descriptorById.get(inst.effectId);
+    const title = desc ? t(desc.labelKey) : inst.effectId;
+    const paramsList = desc?.params ?? [];
+
+    return (
+      <div
+        key={inst.instanceId}
+        className="space-y-2 rounded-lg border border-(--rl-border-subtle) bg-(--rl-bg-elevated) p-2"
+      >
+        <div className="flex items-center justify-between gap-1">
+          <span className="truncate text-[11px] font-bold text-(--rl-text-primary)">
+            {title}
+          </span>
+          <div className="flex shrink-0 items-center gap-0.5">
+            <button
+              type="button"
+              title={inst.enabled ? t("effects_e3.bypass") : t("effects_e3.enable")}
+              aria-label={inst.enabled ? t("effects_e3.bypass") : t("effects_e3.enable")}
+              onClick={() =>
+                selectedStrip &&
+                invokeEffectRpc("effects.setEnabled", {
+                  stripId: selectedStrip.id,
+                  instanceId: inst.instanceId,
+                  enabled: !inst.enabled,
+                })
+              }
+              className={`rl-btn rl-btn-ghost px-1 py-0.5 text-[10px] ${
+                inst.enabled ? "text-(--rl-accent-text)" : "text-(--rl-text-muted) line-through"
+              }`}
+            >
+              {inst.enabled ? t("common.on") : t("common.off")}
+            </button>
+            <button
+              type="button"
+              disabled={idx === 0}
+              title={t("effects_e3.move_up")}
+              aria-label={t("effects_e3.move_up")}
+              onClick={() => {
+                if (!selectedStrip || idx === 0) return;
+                const ids = all.map((e) => e.instanceId);
+                [ids[idx - 1], ids[idx]] = [ids[idx], ids[idx - 1]];
+                invokeEffectRpc("effects.reorder", {
+                  stripId: selectedStrip.id,
+                  orderedInstanceIds: ids,
+                });
+              }}
+              className="rl-btn rl-btn-ghost px-1 py-0.5 text-[10px] disabled:opacity-40"
+            >
+              ^
+            </button>
+            <button
+              type="button"
+              disabled={idx === all.length - 1}
+              title={t("effects_e3.move_down")}
+              aria-label={t("effects_e3.move_down")}
+              onClick={() => {
+                if (!selectedStrip || idx >= all.length - 1) return;
+                const ids = all.map((e) => e.instanceId);
+                [ids[idx], ids[idx + 1]] = [ids[idx + 1], ids[idx]];
+                invokeEffectRpc("effects.reorder", {
+                  stripId: selectedStrip.id,
+                  orderedInstanceIds: ids,
+                });
+              }}
+              className="rl-btn rl-btn-ghost px-1 py-0.5 text-[10px] disabled:opacity-40"
+            >
+              v
+            </button>
+            <button
+              type="button"
+              title={t("effects_e3.reset_all")}
+              aria-label={t("effects_e3.reset_all")}
+              onClick={() =>
+                selectedStrip &&
+                invokeEffectRpc("effects.resetInstance", {
+                  stripId: selectedStrip.id,
+                  instanceId: inst.instanceId,
+                })
+              }
+              className="rl-btn rl-btn-ghost px-1 py-0.5 text-[10px]"
+            >
+              R
+            </button>
+            <button
+              type="button"
+              title={t("mini_toolbar.delete")}
+              aria-label={t("mini_toolbar.delete")}
+              onClick={() =>
+                selectedStrip &&
+                invokeEffectRpc("effects.removeFromStrip", {
+                  stripId: selectedStrip.id,
+                  instanceId: inst.instanceId,
+                })
+              }
+              className="rl-btn rl-btn-ghost px-1 py-0.5 text-[10px] text-red-400"
+            >
+              x
+            </button>
+          </div>
+        </div>
+
+        {inst.enabled && (
+          <div className="space-y-2">
+            {inst.effectId === "transform_2d" && onToggleGizmo && (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={onToggleGizmo}
+                  className={`rl-btn flex-1 py-1 text-[10px] ${
+                    gizmoActive ? "rl-btn-primary" : ""
+                  }`}
+                >
+                  {t("transform_e4.gizmo_btn")}
+                </button>
+                {onToggleAutoKeyframe && (
+                  <button
+                    type="button"
+                    onClick={onToggleAutoKeyframe}
+                    title={t("transform_e4.auto_kf_tip")}
+                    className={`rl-btn px-2 py-1 text-[10px] ${
+                      autoKeyframe ? "rl-btn-primary" : ""
+                    }`}
+                  >
+                    {t("transform_e4.auto_kf")}
+                  </button>
+                )}
+              </div>
+            )}
+            {paramsList.map((pd) => {
+              const rawVal = inst.params[pd.id] ?? pd.defaultVal;
+              const numVal = typeof rawVal === "number" ? rawVal : Number(pd.defaultVal ?? 0);
+              const defNum = typeof pd.defaultVal === "number" ? pd.defaultVal : 0;
+              const curve = inst.curves?.[pd.id] ?? [];
+              const curveKey = `${inst.instanceId}:${pd.id}`;
+              const curveOpen = Boolean(openCurveKeys[curveKey]);
+
+              if (pd.type === "enum") {
+                return (
+                  <div key={pd.id} className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="truncate text-(--rl-text-secondary)">{t(pd.labelKey)}</span>
+                    <select
+                      value={Math.round(numVal)}
+                      onChange={(e) =>
+                        selectedStrip &&
+                        invokeEffectRpc("effects.setParam", {
+                          stripId: selectedStrip.id,
+                          instanceId: inst.instanceId,
+                          paramId: pd.id,
+                          value: Number(e.target.value),
+                        })
+                      }
+                      className="rounded border border-(--rl-border-subtle) bg-(--rl-bg-surface) px-1.5 py-0.5 text-[11px] text-(--rl-text-primary)"
+                    >
+                      {pd.enumLabels.map((lbl, i) => (
+                        <option key={lbl} value={i}>
+                          {lbl}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                );
+              }
+
+              return (
+                <div key={pd.id} className="space-y-1">
+                  <div className="flex items-center justify-between gap-1 text-[11px]">
+                    <span className="truncate text-(--rl-text-secondary)">{t(pd.labelKey)}</span>
+                    <div className="flex items-center gap-1">
+                      <DragNumber
+                        value={numVal}
+                        min={pd.minVal}
+                        max={pd.maxVal}
+                        step={pd.step}
+                        defaultValue={defNum}
+                        unit={pd.unit}
+                        ariaLabel={t(pd.labelKey)}
+                        onChange={(v) =>
+                          selectedStrip &&
+                          invokeEffectRpc("effects.setParam", {
+                            stripId: selectedStrip.id,
+                            instanceId: inst.instanceId,
+                            paramId: pd.id,
+                            value: v,
+                          })
+                        }
+                      />
+                      <button
+                        type="button"
+                        title={t("effects_e3.reset_param")}
+                        aria-label={t("effects_e3.reset_param")}
+                        onClick={() =>
+                          selectedStrip &&
+                          invokeEffectRpc("effects.setParam", {
+                            stripId: selectedStrip.id,
+                            instanceId: inst.instanceId,
+                            paramId: pd.id,
+                            value: defNum,
+                          })
+                        }
+                        className="rl-btn rl-btn-ghost px-1 py-0.5 text-[9px] text-(--rl-text-muted)"
+                      >
+                        R
+                      </button>
+                      {pd.animatable && selectedStrip && (
+                        <div className="flex items-center">
+                          <button
+                            type="button"
+                            title={t("effects_e3.prev_keyframe")}
+                            aria-label={t("effects_e3.prev_keyframe")}
+                            onClick={() => {
+                              const curTicks = getClipLocalMs() * TICKS_PER_MS;
+                              const prev = [...curve]
+                                .sort((a, b) => a.ticks - b.ticks)
+                                .reverse()
+                                .find((k) => k.ticks < curTicks - TICKS_PER_MS * 10);
+                              if (prev) {
+                                onSeekTimelineMs?.(
+                                  selectedStrip.startMs + Math.round(prev.ticks / TICKS_PER_MS)
+                                );
+                              }
+                            }}
+                            className="rl-btn rl-btn-ghost px-0.5 py-0.5 text-[10px]"
+                          >
+                            &lt;
+                          </button>
+                          <button
+                            type="button"
+                            title={t("effects_e3.toggle_keyframe")}
+                            aria-label={t("effects_e3.toggle_keyframe")}
+                            onClick={() => {
+                              const localMs = getClipLocalMs();
+                              const curTicks = localMs * TICKS_PER_MS;
+                              const exists = curve.find(
+                                (k) => Math.abs(k.ticks - curTicks) <= TICKS_PER_MS * 20
+                              );
+                              if (exists) {
+                                invokeEffectRpc("effects.deleteKeyframe", {
+                                  stripId: selectedStrip.id,
+                                  instanceId: inst.instanceId,
+                                  paramId: pd.id,
+                                  timeMs: Math.round(exists.ticks / TICKS_PER_MS),
+                                });
+                              } else {
+                                invokeEffectRpc("effects.upsertKeyframe", {
+                                  stripId: selectedStrip.id,
+                                  instanceId: inst.instanceId,
+                                  paramId: pd.id,
+                                  timeMs: localMs,
+                                  value: numVal,
+                                  interp: "linear",
+                                });
+                              }
+                            }}
+                            className={`rl-btn rl-btn-ghost px-1 py-0.5 text-[10px] ${
+                              curve.length > 0 ? "text-(--rl-accent-text)" : "text-(--rl-text-muted)"
+                            }`}
+                          >
+                            ◆
+                          </button>
+                          <button
+                            type="button"
+                            title={t("effects_e3.next_keyframe")}
+                            aria-label={t("effects_e3.next_keyframe")}
+                            onClick={() => {
+                              const curTicks = getClipLocalMs() * TICKS_PER_MS;
+                              const next = [...curve]
+                                .sort((a, b) => a.ticks - b.ticks)
+                                .find((k) => k.ticks > curTicks + TICKS_PER_MS * 10);
+                              if (next) {
+                                onSeekTimelineMs?.(
+                                  selectedStrip.startMs + Math.round(next.ticks / TICKS_PER_MS)
+                                );
+                              }
+                            }}
+                            className="rl-btn rl-btn-ghost px-0.5 py-0.5 text-[10px]"
+                          >
+                            &gt;
+                          </button>
+                          <button
+                            type="button"
+                            title={t("effects_e3.toggle_curve_graph")}
+                            aria-label={t("effects_e3.toggle_curve_graph")}
+                            onClick={() =>
+                              setOpenCurveKeys((prev) => ({
+                                ...prev,
+                                [curveKey]: !prev[curveKey],
+                              }))
+                            }
+                            className={`rl-btn rl-btn-ghost px-1 py-0.5 text-[9px] ${
+                              curveOpen ? "text-(--rl-accent-text)" : "text-(--rl-text-muted)"
+                            }`}
+                          >
+                            ~
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    min={pd.minVal}
+                    max={pd.maxVal}
+                    step={pd.step}
+                    value={numVal}
+                    onChange={(e) =>
+                      selectedStrip &&
+                      invokeEffectRpc("effects.setParam", {
+                        stripId: selectedStrip.id,
+                        instanceId: inst.instanceId,
+                        paramId: pd.id,
+                        value: Number(e.target.value),
+                      })
+                    }
+                    className="w-full accent-(--rl-accent)"
+                  />
+                  {curveOpen && selectedStrip && (
+                    <KeyframeCurveDrawer
+                      clipStartMs={selectedStrip.startMs}
+                      clipDurationMs={selectedStrip.durationMs}
+                      minVal={pd.minVal}
+                      maxVal={pd.maxVal}
+                      keyframes={curve}
+                      onSeekTimelineMs={(ms) => onSeekTimelineMs?.(ms)}
+                      onUpsertKeyframe={(kf: {
+                        timeMs: number;
+                        value: number;
+                        interp: KeyframeInterpMode;
+                        outTangentX: number;
+                        outTangentY: number;
+                        inTangentX: number;
+                        inTangentY: number;
+                      }) =>
+                        invokeEffectRpc("effects.upsertKeyframe", {
+                          stripId: selectedStrip.id,
+                          instanceId: inst.instanceId,
+                          paramId: pd.id,
+                          ...kf,
+                        })
+                      }
+                      onDeleteKeyframe={(timeMs) =>
+                        invokeEffectRpc("effects.deleteKeyframe", {
+                          stripId: selectedStrip.id,
+                          instanceId: inst.instanceId,
+                          paramId: pd.id,
+                          timeMs,
+                        })
+                      }
+                    />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <aside className="rl-surface flex w-68 shrink-0 flex-col border-l text-xs xl:w-77.5">
@@ -501,8 +938,172 @@ export function EditorInspector({
                 </div>
               )}
           </div>
+        ) : selectedStrip ? (
+          /* CASE C1: TIMELINE CLIP SELECTED — AUDIO MASTERING & DECLARATIVE EFFECT STACK */
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate text-xs font-bold text-(--rl-text-primary)">
+                {selectedStrip.label}
+              </span>
+              <span className="shrink-0 font-mono text-[10px] text-(--rl-text-muted)">
+                {(selectedStrip.durationMs / 1000).toFixed(1)}s
+              </span>
+            </div>
+
+            {/* Audio Mastering Card (Tracks 0, 5, 6) */}
+            {isAudioBearingStrip && (
+              <div className="space-y-2 rounded-lg border border-(--rl-border-subtle) bg-(--rl-bg-elevated) p-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold text-(--rl-text-primary)">
+                    {t("audio_e3.mastering_title")}
+                  </span>
+                  {audioDucking?.enabled && (
+                    <span className="rounded bg-(--rl-accent-soft) px-1.5 py-0.5 text-[9px] font-semibold text-(--rl-accent-text)">
+                      {t("audio_e3.vo_duck_active")} ({audioDucking.duck_db} dB)
+                    </span>
+                  )}
+                </div>
+
+                {/* Clip Gain (-24..+12 dB) */}
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-(--rl-text-secondary)">
+                      {t("audio_e3.clip_gain")}
+                    </span>
+                    <DragNumber
+                      value={selectedStrip.gainDb ?? 0}
+                      min={-24}
+                      max={12}
+                      step={0.5}
+                      defaultValue={0}
+                      unit="dB"
+                      precision={1}
+                      ariaLabel={t("audio_e3.clip_gain")}
+                      onChange={(v) => commitAudioFade({ gainDb: v })}
+                    />
+                  </div>
+                  <input
+                    type="range"
+                    min={-24}
+                    max={12}
+                    step={0.5}
+                    value={selectedStrip.gainDb ?? 0}
+                    onChange={(e) => commitAudioFade({ gainDb: Number(e.target.value) })}
+                    className="w-full accent-(--rl-accent)"
+                  />
+                </div>
+
+                {/* Fade In & Fade Out (ms) */}
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-0.5">
+                    <div className="text-[10px] text-(--rl-text-secondary)">
+                      {t("audio_e3.fade_in")}
+                    </div>
+                    <DragNumber
+                      value={selectedStrip.fadeInMs ?? 0}
+                      min={0}
+                      max={Math.max(0, selectedStrip.durationMs - (selectedStrip.fadeOutMs ?? 0))}
+                      step={25}
+                      defaultValue={0}
+                      unit="ms"
+                      precision={0}
+                      ariaLabel={t("audio_e3.fade_in")}
+                      onChange={(v) => commitAudioFade({ fadeInMs: Math.round(v) })}
+                    />
+                  </div>
+                  <div className="space-y-0.5">
+                    <div className="text-[10px] text-(--rl-text-secondary)">
+                      {t("audio_e3.fade_out")}
+                    </div>
+                    <DragNumber
+                      value={selectedStrip.fadeOutMs ?? 0}
+                      min={0}
+                      max={Math.max(0, selectedStrip.durationMs - (selectedStrip.fadeInMs ?? 0))}
+                      step={25}
+                      defaultValue={0}
+                      unit="ms"
+                      precision={0}
+                      ariaLabel={t("audio_e3.fade_out")}
+                      onChange={(v) => commitAudioFade({ fadeOutMs: Math.round(v) })}
+                    />
+                  </div>
+                </div>
+
+                {/* Fade Curve Selector */}
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-(--rl-text-secondary)">
+                    {t("audio_e3.fade_curve")}
+                  </span>
+                  <select
+                    value={selectedStrip.fadeCurve ?? "equal_power"}
+                    onChange={(e) =>
+                      commitAudioFade({
+                        fadeCurve: e.target.value as AudioFadeCurve,
+                      })
+                    }
+                    className="rounded border border-(--rl-border-subtle) bg-(--rl-bg-surface) px-1.5 py-0.5 text-[11px] text-(--rl-text-primary)"
+                  >
+                    <option value="equal_power">{t("audio_e3.curve_equal_power")}</option>
+                    <option value="linear">{t("audio_e3.curve_linear")}</option>
+                    <option value="s_curve">{t("audio_e3.curve_s_curve")}</option>
+                  </select>
+                </div>
+              </div>
+            )}
+
+            {/* Declarative Effect Stack Section */}
+            <div className="space-y-2">
+              <div className="relative flex items-center justify-between">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-(--rl-text-secondary)">
+                  {t("effects_e3.stack_title")} ({selectedStrip.effectStack?.length ?? 0})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setAddFxOpen((v) => !v)}
+                  className="rl-btn rl-btn-primary px-2 py-0.5 text-[10px]"
+                >
+                  + {t("effects_e3.add_effect")}
+                </button>
+                {addFxOpen && (
+                  <div className="absolute right-0 top-7 z-30 w-48 space-y-0.5 rounded-lg border border-(--rl-border-strong) bg-(--rl-bg-surface) p-1 shadow-lg">
+                    {effectDescriptors.map((d) => (
+                      <button
+                        key={d.effectId}
+                        type="button"
+                        onClick={() => {
+                          setAddFxOpen(false);
+                          invokeEffectRpc("effects.addToStrip", {
+                            stripId: selectedStrip.id,
+                            effectId: d.effectId,
+                          });
+                        }}
+                        className="flex w-full cursor-pointer items-center justify-between rounded px-2 py-1 text-left text-[11px] text-(--rl-text-primary) hover:bg-(--rl-bg-hover)"
+                      >
+                        <span className="truncate">{t(d.labelKey)}</span>
+                        <span className="text-[9px] uppercase text-(--rl-text-muted)">
+                          {d.category}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {(selectedStrip.effectStack?.length ?? 0) === 0 ? (
+                <div className="rounded-lg border border-dashed border-(--rl-border-subtle) p-3 text-center text-[11px] text-(--rl-text-muted)">
+                  {t("effects_e3.empty_stack")}
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {(selectedStrip.effectStack ?? []).map((inst, idx, arr) =>
+                    renderEffectCard(inst, idx, arr)
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
         ) : (
-          /* CASE C: NOTHING SELECTED — SCENE-LEVEL CONTROLS */
+          /* CASE C2: NOTHING SELECTED — SCENE-LEVEL CONTROLS */
           <div className="space-y-3">
             {/* Scene Dimming */}
             <div
